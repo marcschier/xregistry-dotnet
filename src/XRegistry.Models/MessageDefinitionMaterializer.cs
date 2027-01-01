@@ -35,6 +35,12 @@ public static partial class MessageDefinitionMaterializer
         while (true)
         {
             operation.Read(current);
+            if (references.Count != 0 && IsUnresolvedCrossReference(current))
+            {
+                unresolved = references[^1];
+                unresolvedStatus = MessageDefinitionSourceStatus.Unavailable;
+                break;
+            }
             definitions.Add(current);
             if (!current.Metadata.RootElement.TryGetProperty("basemessage", out var reference) ||
                 reference.ValueKind == JsonValueKind.Null)
@@ -93,9 +99,16 @@ public static partial class MessageDefinitionMaterializer
         }
 
         var merged = new MergeNode(definitions[^1].Metadata.RootElement, definitions[^1]);
-        for (var index = definitions.Count - 2; index >= 0; index--)
+        for (var index = definitions.Count - 1; index >= 0; index--)
         {
-            merged = operation.Merge(merged, definitions[index].Metadata.RootElement, definitions[index]);
+            if (index != definitions.Count - 1)
+            {
+                merged = operation.MergeDefinition(merged, definitions[index]);
+            }
+            if (index != 0 && definitions[index].GroupMetadata is not null)
+            {
+                operation.CheckGroupSelectors(merged);
+            }
         }
         var metadata = RegistryJson.Create(writer => operation.Write(writer, merged), options.JsonLimits);
         var obligations = new List<RegistryValidationObligation>();
@@ -103,10 +116,41 @@ public static partial class MessageDefinitionMaterializer
         {
             metadata = operation.Complete(metadata, definition, obligations);
         }
+        else
+        {
+            metadata = operation.CompleteAvailableDeclarations(metadata);
+        }
+        ValidateOwningGroup(definition, metadata.RootElement, cancellationToken);
         var propertySources = new Dictionary<string, MessageDefinition>(StringComparer.Ordinal);
         operation.CompleteSources(metadata.RootElement, "", definition, propertySources);
         return new MessageMaterializationResult(definition, metadata, definitions.AsReadOnly(), unresolved, unresolvedStatus,
             new ReadOnlyDictionary<string, MessageDefinition>(propertySources), obligations.AsReadOnly(), references.AsReadOnly());
+    }
+
+    private static void ValidateOwningGroup(MessageDefinition definition, JsonElement metadata, CancellationToken cancellationToken)
+    {
+        if (definition.GroupMetadata is not { } groupMetadata) { return; }
+        if (definition.Path is not { GroupType: { } groupName })
+        {
+            throw Error("message_context_required", "", "Supply the Message path to check its owning Group.");
+        }
+        var group = (definition.Model ?? DefinitionModel.Value).Groups[groupName];
+        RegistryDomainRules.ValidateMessageGroupConstraints(metadata, group, MessageResource(definition),
+            groupMetadata.RootElement, cancellationToken);
+    }
+
+    internal static bool IsUnresolvedCrossReference(MessageDefinition definition)
+    {
+        var root = definition.Metadata.RootElement;
+        if (!(root.TryGetProperty("xref", out var xref) ||
+            root.TryGetProperty("meta", out var meta) && meta.ValueKind == JsonValueKind.Object &&
+            meta.TryGetProperty("xref", out xref)) || xref.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+        var id = MessageResource(definition).Singular + "id";
+        return root.EnumerateObject().All(member => member.Name == id ||
+            member.Name is "xref" or "meta" or "metaurl" or "xid" or "self" or "shortself" or "versionid" or "$schema");
     }
 
     private static MessageDefinitionReference ResolveReference(MessageDefinition source, string text, int depth)
@@ -131,7 +175,7 @@ public static partial class MessageDefinitionMaterializer
             throw new RegistryException(new("invalid_attribute", "/basemessage",
                 "The local base reference must be a Message Resource or Version XID."), exception);
         }
-        if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || path.IsDetails ||
+        if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || path.HasView ||
             path.VersionId?.Value is "null" or "request")
         {
             throw Error("invalid_attribute", "/basemessage", "The local base reference must be a Message Resource or Version XID.");
@@ -184,7 +228,7 @@ public static partial class MessageDefinitionMaterializer
     private static (string Registry, string Xid)? LocalIdentity(Uri registryRoot, RegistryPath path)
     {
         if (!registryRoot.IsAbsoluteUri || registryRoot.Query.Length != 0 || registryRoot.Fragment.Length != 0 ||
-            path.IsDetails || path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
+            path.HasView || path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
         {
             return null;
         }

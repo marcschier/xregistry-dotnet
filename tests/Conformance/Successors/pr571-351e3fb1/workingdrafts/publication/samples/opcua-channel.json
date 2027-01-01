@@ -1,0 +1,18 @@
+{
+  "scope": "urn:example:manual-publication",
+  "epoch": 12,
+  "head": {
+    "reference": {
+      "registry": {
+        "binding": "opcua",
+        "endpoint": "opc.tcp://ua.example.test:4840",
+        "parameters": {
+          "registryroot": "nsu=urn:example:publication;s=Registry"
+        }
+      },
+      "version": "/publications/team/snapshots/ad51a529900c1916406b54a2852fb5d458ae899d29ac37db3059efbe5fccae23/versions/manifest"
+    },
+    "digest": "sha256:ad51a529900c1916406b54a2852fb5d458ae899d29ac37db3059efbe5fccae23",
+    "size": 1363
+  }
+}

@@ -105,7 +105,7 @@ public sealed partial class RegistryEngine
             try
             {
                 var path = RegistryPath.Parse(text);
-                if (path.IsDetails || path.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group or
+                if (path.HasView || path.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group or
                     RegistryPathKind.Resource or RegistryPathKind.Meta or RegistryPathKind.Version))
                 {
                     return text;

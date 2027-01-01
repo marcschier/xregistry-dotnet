@@ -11,5 +11,7 @@
     <PackageReference Include="TUnit" />
     <ProjectReference Include="..\..\src\XRegistry\XRegistry.csproj" />
     <Content Include="Wot\Resolution\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Conformance\Successors\pr571-351e3fb1\workingdrafts\models\wot\tests\resolution\vectors.json"
+             Link="Wot\Resolution\selected\vectors.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

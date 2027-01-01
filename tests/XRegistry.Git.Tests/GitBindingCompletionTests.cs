@@ -142,6 +142,23 @@ public class GitBindingCompletionTests
     }
 
     [Test]
+    public async Task AnHtmlFileViewIsNotARepositoryAdvertisement()
+    {
+        var requests = new List<string>();
+        await using var server = await StartAsync(async context =>
+        {
+            requests.Add(context.Request.Method + " " + context.Request.Path + context.Request.QueryString);
+            context.Response.ContentType = "text/html";
+            await context.Response.WriteAsync("<html><a href=\"/repo.git\">repository</a></html>", context.RequestAborted);
+        });
+        var repository = new Uri(new Uri(server.Urls.Single()), "/repo/blob/main/registry.json");
+        var failure = await Assert.That(async () => await GitSmartHttpClient.FetchAsync(repository,
+            "refs/heads/main", new() { AllowLoopbackHttp = true })).Throws<GitDataException>();
+        await Assert.That(failure!.Failure).IsEqualTo(GitFailure.MalformedData);
+        await Assert.That(requests.Single()).IsEqualTo("GET /repo/blob/main/registry.json/info/refs?service=git-upload-pack");
+    }
+
+    [Test]
     public async Task VersionOneServiceBannerKeepsExactSelectionAndOwnedPackBytes()
     {
         var oid = Fixtures.Id(GitHashAlgorithm.Sha256, "commit");

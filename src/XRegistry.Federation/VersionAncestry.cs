@@ -6,7 +6,7 @@ namespace XRegistry.Federation;
 internal static class VersionAncestry
 {
     internal static void Validate(IReadOnlyDictionary<string, string> ancestors, bool singleRoot,
-        FederationReadBudget budget, CancellationToken cancellationToken)
+        FederationReadBudget budget, CancellationToken cancellationToken, Func<string, bool>? isExternal = null)
     {
         var depths = new Dictionary<string, int>(StringComparer.Ordinal);
         var active = new HashSet<string>(StringComparer.Ordinal);
@@ -34,6 +34,7 @@ internal static class VersionAncestry
                 budget.CheckDepth(path.Count);
                 if (!ancestors.TryGetValue(current, out var next))
                 {
+                    if (isExternal?.Invoke(current) == true) { break; }
                     throw FederationJson.Invalid("Captured Version ancestry names an absent Version.");
                 }
                 if (next == current) { break; }

@@ -179,6 +179,10 @@ internal static partial class ModelCompiler
         {
             ChargeCompilationWork(chargeWork, cancellationToken);
             var at = Diagnostics.At(path, attribute.Name);
+            if (attribute.Name == "documenturl" && !attribute.IsSystemDefined)
+            {
+                throw Diagnostics.Error("model_error", at, "The Version documenturl is reserved for the Core Document locator.");
+            }
             if (!attribute.IsSystemDefined && resourceAttributes.ContainsKey(attribute.Name))
             {
                 throw Diagnostics.Error("model_error", at,
@@ -311,9 +315,9 @@ internal static partial class ModelCompiler
             throw Diagnostics.Error("model_error", path, "A specification-defined type or constraint cannot be weakened.");
         }
 
-        if (definition.Immutable && baseline is null)
+        if (definition.Immutable && baseline is not ({ Immutable: true } or { Name: "specversion", ReadOnly: true }))
         {
-            throw Diagnostics.Error("model_error", path + "/immutable", "The immutable aspect is reserved for system-controlled attributes.");
+            throw Diagnostics.Error("model_error", path + "/immutable", "Only fixed server-controlled attributes can be immutable.");
         }
 
         if (name == "*" && (definition.Required || definition.ReadOnly || HasValue(Member(node, "ifvalues"))))
@@ -446,7 +450,7 @@ internal static partial class ModelCompiler
                 throw Diagnostics.Error("model_error", path + "/ifvalues", "ifvalues requires a scalar discriminator.");
             }
 
-            var branches = new Dictionary<string, IReadOnlyDictionary<string, RegistryAttributeDefinition>>(StringComparer.OrdinalIgnoreCase);
+            var branches = new Dictionary<string, IReadOnlyDictionary<string, RegistryAttributeDefinition>>(RegistryCaseFolding.SelectorComparer);
             HashSet<string>? allowedBranches = null;
             foreach (var branch in conditions.EnumerateObject())
             {
@@ -461,7 +465,7 @@ internal static partial class ModelCompiler
                 {
                     if (allowedBranches is null)
                     {
-                        allowedBranches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        allowedBranches = new HashSet<string>(RegistryCaseFolding.SelectorComparer);
                         foreach (var value in definition.EnumValues)
                         {
                             ChargeCompilationWork(chargeWork, cancellationToken,
@@ -486,7 +490,7 @@ internal static partial class ModelCompiler
                     chargeWork: chargeWork, cancellationToken: cancellationToken);
             }
 
-            definition = definition with { IfValues = branches.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase) };
+            definition = definition with { IfValues = branches.ToFrozenDictionary(RegistryCaseFolding.SelectorComparer) };
         }
 
         return definition;

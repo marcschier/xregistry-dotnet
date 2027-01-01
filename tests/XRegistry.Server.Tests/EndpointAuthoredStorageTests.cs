@@ -24,6 +24,10 @@ public class EndpointAuthoredStorageTests
     [Arguments("""{"usage":["producer"],"protocol":"hls","protocoloptions":{}}""")]
     [Arguments("""{"usage":["producer"],"protocol":"hls"}""")]
     [Arguments("""{"usage":["producer"],"protocol":"webrtc"}""")]
+    [Arguments("""{"usage":["consumer"],"protocol":"WebRTC","protocoloptions":{"signaling":"WHEP/draft-ietf-wish-whep-03","endpoints":[{"uri":"http://example.test/player"}]}}""")]
+    [Arguments("""{"usage":["producer"],"protocol":"SRT","protocoloptions":{"endpoints":[{"uri":"srt://example.test"}]}}""")]
+    [Arguments("""{"usage":["producer"],"protocol":"WebRTC","protocoloptions":{"signaling":"WHIP/RFC9725","ssrc":37}}""")]
+    [Arguments("""{"usage":["consumer"],"protocol":"SRT","protocoloptions":{"passphrase":"not-public"}}""")]
     public async Task MediaDeclarationFailuresAreAtomicAcrossDirectPatchAndNestedWrites(string invalid)
     {
         foreach (var kind in new[] { RegistryModelKind.Endpoint, RegistryModelKind.Media })
@@ -160,6 +164,72 @@ public class EndpointAuthoredStorageTests
     }
 
     [Test]
+    [Arguments("SRT", """{"streamid":"camera"}""", "mpegts", "AAC")]
+    [Arguments("WebRTC", """{"signaling":"WHIP/RFC9725"}""", "srtp", "Opus")]
+    [Arguments("RTSP/1.0", "{}", "rtp", "AAC")]
+    [Arguments("RTP/2", """{"sessiondescription":"https://example.org/camera.sdp"}""", "rtp", "AAC")]
+    [Arguments("MPEGTS-UDP", "{}", "mpegts", "AAC")]
+    [Arguments("RTMP/1.0", """{"application":"live","streamname":"camera"}""", "flv", "AAC")]
+    [Arguments("RIST-Simple/2020", "{}", "rtp-mpegts", "AAC")]
+    [Arguments("RIST-Main/2024", "{}", "rtp-mpegts", "AAC")]
+    public async Task MediaPatchRetainsOmittedOptionsAndDeletesOnlyOptionalDeclarations(
+        string protocol, string options, string format, string audio)
+    {
+        const string path = "/endpoints/camera";
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = Domain(RegistryModelKind.Media, persistence);
+        var authored = JsonNode.Parse(options)!.AsObject();
+        authored["videocodec"] = "none";
+        await Send(engine, RegistryAction.Replace, path, Definition(protocol, authored.ToJsonString()));
+        await Send(engine, RegistryAction.Patch, path, """{"name":"changed"}""");
+        var retained = (await Send(engine, RegistryAction.Read, path)).Metadata!;
+        await Assert.That(retained.RootElement.GetProperty("protocoloptions").GetProperty("videocodec").GetString())
+            .IsEqualTo("none");
+        var effective = EndpointDefinition.MaterializeMedia(retained);
+        await Assert.That(effective.GetProtocolOption("streamformat").GetString()).IsEqualTo(format);
+        await Assert.That(effective.GetProtocolOption("audiocodec").GetString()).IsEqualTo(audio);
+
+        const string deletion = """{"protocoloptions":null}""";
+        var required = protocol is "RTP/2" or "RTMP/1.0" or "WebRTC";
+        if (required)
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Patch, path, deletion), "invalid_attribute");
+        }
+        else
+        {
+            await Send(engine, RegistryAction.Patch, path, deletion);
+        }
+        var restarted = Domain(RegistryModelKind.Media, persistence);
+        var stored = (await Send(restarted, RegistryAction.Read, path)).Metadata!;
+        await Assert.That(stored.RootElement.TryGetProperty("protocoloptions", out _)).IsEqualTo(required);
+        if (required) { await Assert.That(MetadataEqual(stored.RootElement, retained.RootElement)).IsTrue(); }
+        var result = EndpointDefinition.MaterializeMedia(stored);
+        await Assert.That(result.GetProtocolOption("videocodec").GetString()).IsEqualTo(required ? "none" : "H264");
+        await Assert.That(result.GetProtocolOption("streamid").ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That((await restarted.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(required ? 2 : 3);
+    }
+
+    [Test]
+    [Arguments("streamformat", "mpegts")]
+    [Arguments("videocodec", "VendorVideo")]
+    [Arguments("audiocodec", "none")]
+    public async Task ChangingMediaUsageChecksRetainedProducerOptions(string name, string value)
+    {
+        var engine = Domain(RegistryModelKind.Media);
+        const string path = "/endpoints/camera";
+        await Send(engine, RegistryAction.Replace, path, Definition("SRT", new JsonObject { [name] = value }.ToJsonString()));
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path, """{"usage":["consumer"]}"""), "invalid_attribute");
+        var unchanged = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(unchanged.GetProperty("usage")[0].GetString()).IsEqualTo("producer");
+        await Assert.That(unchanged.GetProperty("protocoloptions").GetProperty(name).GetString()).IsEqualTo(value);
+        await Send(engine, RegistryAction.Patch, path, """{"usage":["consumer"],"protocoloptions":null}""");
+        var stored = (await Send(engine, RegistryAction.Read, path)).Metadata!;
+        await Assert.That(stored.RootElement.GetProperty("usage")[0].GetString()).IsEqualTo("consumer");
+        await Assert.That(EndpointDefinition.MaterializeMedia(stored).GetProtocolOption(name).ValueKind)
+            .IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
     public async Task MetadataRoundTripPreservesValuesWithoutRequiringJsonEscapeSpelling()
     {
         var engine = Create("""
@@ -202,6 +272,105 @@ public class EndpointAuthoredStorageTests
     {
         var expected = RegistryJson.Parse("""{"key+>":[9007199254740993,false,null,"orders.>"]}""");
         await Assert.That(MetadataEqual(RegistryJson.Parse(actual).RootElement, expected.RootElement)).IsFalse();
+    }
+
+    [Test]
+    [Arguments(RegistryModelKind.Endpoint)]
+    [Arguments(RegistryModelKind.CloudEvents)]
+    public async Task PublicationAndConsumerCheckEveryAuthorizationAlternativeAgainstApprovedProviders(RegistryModelKind kind)
+    {
+        const string authority = "https://issuer.example/.well-known/oauth-authorization-server";
+        const string path = "/endpoints/public";
+        var providers = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            [authority] = RegistryJson.Parse("""
+                {"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/authorize",
+                 "token_endpoint":"https://issuer.example/token","response_types_supported":["code"]}
+                """).RootElement
+        };
+        EndpointAuthorizationDecision Evaluate(JsonElement entry)
+        {
+            if (!entry.TryGetProperty("type", out var type)) { return EndpointAuthorizationDecision.Invalid; }
+            if (type.ValueEquals("Vendor/1") && entry.EnumerateObject().Count() == 2 &&
+                entry.TryGetProperty("profile", out var profile) && profile.ValueKind == JsonValueKind.String &&
+                profile.ValueEquals("plant"))
+            {
+                return EndpointAuthorizationDecision.Unsupported;
+            }
+            if (!type.ValueEquals("OAuth2") || entry.EnumerateObject().Count() != 2 ||
+                !entry.TryGetProperty("authorityuri", out var location) ||
+                !providers.TryGetValue(location.GetString()!, out var provider) ||
+                !provider.GetProperty("issuer").ValueEquals("https://issuer.example") ||
+                !provider.GetProperty("token_endpoint").ValueEquals("https://issuer.example/token") ||
+                !provider.GetProperty("authorization_endpoint").ValueEquals("https://issuer.example/authorize") ||
+                !provider.GetProperty("response_types_supported").EnumerateArray().Any(item => item.ValueEquals("code")))
+            {
+                return EndpointAuthorizationDecision.Invalid;
+            }
+            return EndpointAuthorizationDecision.Supported;
+        }
+
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "endpoints", PublicRoot = new("https://registry.example/catalog"),
+            Model = BuiltInRegistryModels.Compile(kind),
+            ApproveEndpointAuthorization = (group, entry, _) =>
+                group.ToXid() == path && Evaluate(entry) != EndpointAuthorizationDecision.Invalid
+        };
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        const string oauth = """{"type":"OAuth2","authorityuri":"https://issuer.example/.well-known/oauth-authorization-server"}""";
+        var valid = Definition("HTTP", $$$"""{"authorization":[{"type":"Vendor/1","profile":"plant"},{{{oauth}}}]}""");
+        await Send(engine, RegistryAction.Replace, path, valid);
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var before = await store.ReadSnapshotAsync();
+        foreach (var invalid in new[]
+        {
+            """{"type":"OAuth2"}""",
+            """{"type":"OAuth2","authorityuri":"https://other.example/metadata"}""",
+            """{"type":"Vendor/1","profile":"plant","unrelated":"private-value"}""",
+            """{"unrelated":"private-value"}"""
+        })
+        {
+            var patch = $$$$"""
+                {"protocoloptions":{"authorization":[{{{{oauth}}}},{{{{invalid}}}}]},"messages":{"m":{"name":"must roll back"}}}
+                """;
+            await ExpectCode(() => Send(engine, RegistryAction.Patch, path, patch), "invalid_attribute");
+        }
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var reopened = new RegistryEngine(options, store, new PermitPolicy());
+        var stored = (await Send(reopened, RegistryAction.Read, path)).Metadata!;
+        await Assert.That(stored.RootElement.GetProperty("messagescount").GetInt32()).IsZero();
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        var endpoint = EndpointDefinition.Materialize(stored);
+        var selected = endpoint.SelectAuthorization(Evaluate);
+        await Assert.That(selected.GetProperty("authorityuri").GetString()).IsEqualTo(authority);
+        providers[authority] = RegistryJson.Parse("""{"issuer":"https://other.example"}""").RootElement;
+        var rejected = await Assert.That(() => endpoint.SelectAuthorization(Evaluate)).Throws<RegistryException>();
+        await Assert.That(rejected!.Diagnostic.Path).IsEqualTo("/protocoloptions/authorization/1");
+        await ExpectCode(() => Send(reopened, RegistryAction.Patch, path, """{"name":"changed"}"""), "invalid_attribute");
+    }
+
+    [Test]
+    [Arguments("""{"authorization":[{"type":"Plain","password":"private-value"}]}""")]
+    [Arguments("""{"headers":[{"name":"Authorization","value":"Bearer private-value"}]}""")]
+    [Arguments("""{"apikeyin":"query","apikeyname":"device-key","query":{"device-key":"private-value"}}""")]
+    [Arguments("""{"authorization":[{"type":"OAuth2","authorityuri":"https://example.test/?access_token=private-value"}]}""")]
+    public async Task CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents(string options)
+    {
+        const string path = "/endpoints/public";
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = Domain(RegistryModelKind.Endpoint, persistence);
+        await Send(engine, RegistryAction.Replace, path, Definition("HTTP",
+            """{"authorization":[{"type":"APIKey","authorityuri":"../docs"}],"apikeyname":"X-Device-Key"}"""));
+        var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path, "{\"protocoloptions\":" + options + "}"),
+            "invalid_attribute");
+        var reopened = Domain(RegistryModelKind.Endpoint, persistence);
+        var after = (await Send(reopened, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(MetadataEqual(after, before)).IsTrue();
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(1);
     }
 
     [Test]
@@ -334,9 +503,12 @@ public class EndpointAuthoredStorageTests
     [Test]
     [Arguments("HTTP", """{"endpoints":[{"uri":"not an absolute HTTP URI"}]}""", "endpoints/0/uri", "not an absolute HTTP URI")]
     [Arguments("AMQP/1.0", """{"distribution-mode":"invalid"}""", "distribution-mode", "invalid")]
+    [Arguments("AMQP/1.0", """{"node":"orders","endpoints":[{"uri":"amqp://broker/queue%00"}]}""", "endpoints/0/uri", "amqp://broker/queue%00")]
+    [Arguments("MQTT/3.1.1", """{"topic":"orders/+"}""", "topic", "orders/+")]
     [Arguments("MQTT/5.0", """{"topic":"orders/#"}""", "topic", "orders/#")]
     [Arguments("MQTT/5.0", """{"topic":"orders","topicfilter":"orders/+"}""", "topicfilter", "orders/+")]
     [Arguments("KAFKA", """{"autooffsetreset":"earliest","enableautocommit":false}""", "autooffsetreset", "earliest")]
+    [Arguments("KAFKA", """{"endpoints":[{"bootstrap.servers":["one:9092,two:9092"]}]}""", "endpoints/0/bootstrap.servers/0", "one:9092,two:9092")]
     [Arguments("NATS", """{"subject":"orders.*"}""", "subject", "orders.*")]
     public async Task PassiveStorageLeavesConsumerOnlyViolationsToMaterialization(string protocol, string options, string field, string expected)
     {

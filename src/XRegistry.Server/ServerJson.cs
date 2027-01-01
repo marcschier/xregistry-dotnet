@@ -106,7 +106,7 @@ internal static class ServerJson
 
     internal static string Key(RegistryPath path)
     {
-        var result = path.GroupType is null ? path.EscapedPath : "/" + path.GroupType;
+        var result = path.GroupType is null ? path.PathWithoutView : "/" + path.GroupType;
         if (path.GroupId is not null)
         {
             result += "/" + Uri.EscapeDataString(path.GroupId.Value);

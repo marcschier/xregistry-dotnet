@@ -40,7 +40,7 @@ public sealed partial class XRegistryHttpClient
         ArgumentNullException.ThrowIfNull(responseRequestUri);
         ArgumentNullException.ThrowIfNull(reference);
         if (!_policy.IsOriginAllowed(responseRequestUri) ||
-            !responseRequestUri.AbsolutePath.StartsWith(_root.AbsolutePath, StringComparison.Ordinal))
+            !ContainsPath(responseRequestUri.AbsolutePath))
         {
             throw new ArgumentException("The link context is outside the configured Registry.", nameof(responseRequestUri));
         }

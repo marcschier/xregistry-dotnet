@@ -52,12 +52,13 @@ public class CatalogDeclarationValidationTests
     [Test]
     [Arguments("mqtts://broker.example", "{}", FederationErrorCode.InvalidPackage)]
     [Arguments("mqtts://broker.example", """{"future":true}""", FederationErrorCode.UnsupportedOperation)]
-    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/+"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/#"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtt://broker.example", """{"requesttopic":"factory/read"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example/", """{"requesttopic":"factory/read"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example:0", """{"requesttopic":"factory/read"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/\u0000"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/read"}""", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory/+"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory/#"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory//line"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"./factory"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory/.."}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory/\u0000"}""", FederationErrorCode.InvalidPackage)]
     public async Task SelectedMqttAdvertisementRejectsInvalidDeclarationsWithoutFallingBack(
         string endpoint, string parameters, FederationErrorCode error)
     {
@@ -72,22 +73,54 @@ public class CatalogDeclarationValidationTests
     [Arguments("mqtts://broker.example:65535")]
     public async Task SelectedMqttAdvertisementRetainsTheExactTopic(string endpoint)
     {
-        var selected = Description("mqtt", endpoint, """{"requesttopic":"Factory/%2F/\u00E9"}""").Select(new(["mqtt"]));
-        await Assert.That(selected.Parameters.GetProperty("requesttopic").GetString()).IsEqualTo("Factory/%2F/\u00E9");
+        var selected = Description("mqtt", endpoint, """{"topicbase":"Factory/%2F/\u00E9"}""").Select(new(["mqtt"]));
+        await Assert.That(selected.Parameters.GetProperty("topicbase").GetString()).IsEqualTo("Factory/%2F/\u00E9");
         await Assert.That(selected.Endpoint).IsEqualTo(endpoint);
     }
 
     [Test]
-    [Arguments("oci://host/team/../repo")]
-    [Arguments("oci://host/team/%72epo")]
-    [Arguments("urn:x")]
-    public async Task OciDeclarationErrorsAreReportedOnlyAtSelectedBindingValidation(string endpoint)
+    public async Task MqttTopicBaseReservesTheCapabilitiesSuffixInUtf8Bytes()
     {
-        var description = Description("oci", endpoint, """{"reference":"stable"}""");
-        await Assert.That(description.Advertisements[0].Endpoint).IsEqualTo(endpoint);
-        await Check.Error(description.Advertisements[0].ValidateBinding, FederationErrorCode.InvalidPackage);
-        await Check.Error(() => description.Select(new(["oci", "http"])), FederationErrorCode.InvalidPackage);
-        await Assert.That(description.Select(new(["http"])).OriginalIndex).IsEqualTo(1);
+        const string suffix = "/capabilities/read";
+        var topic = new string('\u00e9', (ushort.MaxValue - suffix.Length) / 2) + "x";
+        await Assert.That(Encoding.UTF8.GetByteCount(topic + suffix)).IsEqualTo((int)ushort.MaxValue);
+        CatalogDescription WithBase(string value) =>
+            Description("mqtt", "mqtts://broker.example", $$"""{"topicbase":"{{value}}"}""");
+        var selected = WithBase(topic).Select(new(["mqtt"]));
+        await Assert.That(selected.Parameters.GetProperty("topicbase").GetString()).IsEqualTo(topic);
+        await Check.Error(() => WithBase(topic + "x").Select(new(["mqtt", "http"])), FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
+    [Arguments("http", "https://registry.example/root?")]
+    [Arguments("http", "https://registry.example/root#fragment")]
+    [Arguments("http", "urn:registry")]
+    [Arguments("oci", "oci://host/team/../repo")]
+    [Arguments("oci", "oci://host/team/%72epo")]
+    [Arguments("oci", "oci://host/team/name:tag")]
+    [Arguments("oci", "urn:x")]
+    [Arguments("git", "http://git.example/repo")]
+    [Arguments("file", "https://host/directory")]
+    [Arguments("opcua", "opc.tcp://host:4840/#")]
+    [Arguments("opcua", "ftp://host/registry")]
+    [Arguments("opcua", "xregistry-unregistered://host/")]
+    [Arguments("opcua", "urn:example:application")]
+    [Arguments("opcua", "1")]
+    [Arguments("mqtt", "mqtt://broker.example")]
+    [Arguments("mqtt", "mqtts://broker.example/")]
+    [Arguments("mqtt", "mqtts://broker.example:0")]
+    [Arguments("mqtt", "mqtts://broker.example:65536")]
+    [Arguments("mqtt", "mqtts://user@broker.example")]
+    public async Task InvalidBuiltInEndpointsFailBeforeFilteringOrCallingPolicy(string binding, string endpoint)
+    {
+        var calls = 0;
+        await Check.Error(() => Description(binding, endpoint, """{"future":true}""").Select(
+            new(["http"], originalIndex: 1, accessPolicy: _ =>
+            {
+                calls++;
+                return AdvertisementAccess.Allow;
+            })), FederationErrorCode.InvalidPackage);
+        await Assert.That(calls).IsEqualTo(0);
     }
 
     [Test]
@@ -96,7 +129,7 @@ public class CatalogDeclarationValidationTests
     [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"https://user@registry.example/root"}]}""")]
     [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"https://@registry.example/root"}]}""")]
     [Arguments("""{"xregurl":"https://@registry.example/root"}""")]
-    [Arguments("""{"federationprofiles":[{"binding":"mqtt","endpoint":"mqtts://broker.example:65536","parameters":{"requesttopic":"factory/read"}}]}""")]
+    [Arguments("""{"federationprofiles":[{"binding":"mqtt","endpoint":"mqtts://broker.example:65536","parameters":{"topicbase":"factory/read"}}]}""")]
     public async Task MalformedCommonDataFailsBeforeSelectionPolicy(string json)
     {
         var policyCalls = 0;

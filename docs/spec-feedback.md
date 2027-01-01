@@ -1,5 +1,37 @@
 # Specification corrections and verification
 
+## Current composition
+
+The implementation targets [upstream `04cfc2b2`](https://github.com/xregistry/spec/commit/04cfc2b222d22809ccbf24a4c15c661c460a47fb)
+and the 19 open proposals captured on December 30, 2026, including the draft
+corrections in [xregistry/spec#723](https://github.com/xregistry/spec/pull/723).
+The [successor manifest](../eng/specification/successors.json) identifies
+each input and the exact clause replacements. Earlier findings below describe
+their original snapshots, not the current selection.
+
+Two proposals specify different ways to select the same response.
+[xregistry/spec#873](https://github.com/xregistry/spec/pull/873) takes
+precedence over [xregistry/spec#827](https://github.com/xregistry/spec/pull/827):
+use `/$doc` or `/$bare`, not `?doc` or `?bare`. For OpenUSD,
+[xregistry/spec#571](https://github.com/xregistry/spec/pull/571) defines the
+normalized Group-relative identifiers and imports the `usdassets` Resource
+type into Schema Plugin Groups. [xregistry/spec#796](https://github.com/xregistry/spec/pull/796)
+supplies the Descriptor model. W85 and W86 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) track the
+conflicting Resource type declarations and export links in the drafts. W87
+tracks the missing `changed` member in the event payload outline: the
+Resource update rule and JSON Schema still refer to it. W88 tracks the
+conflicting `shortself` rules. Document View omits the field even when the
+capability is enabled. W89 covers creation responses: the HTTP headers use
+the retrievable URL with the requested view suffix, not a response-local
+JSON Pointer or a field removed from Bare View.
+W90 asks whether the top-level `mutable` array has any meaning independent
+of `available`. The HTTP example lists `model` in that array while declaring
+`available.model.mutable: false`. The server uses the nested Boolean for
+editability and keeps the effective Model read-only.
+
+## Historical baseline
+
 The original specification baseline remains byte-identical under
 `tests/Conformance/Sources`. Reviewed successor artifacts are stored separately
 under `tests/Conformance/Corrections`; the ordered manifest
@@ -28,13 +60,15 @@ manifest chain, and retained license. It rejects missing, unlisted, linked,
 aliased, colliding, reordered, or changed evidence. `check` additionally rejects
 stale generated requirements and `docs/conformance.md`.
 
-`eng\test-specification.ps1` installs the independent Python oracle dependencies
-from `eng/requirements-oracles.lock` with `--require-hashes`, then runs the
-original and corrected corpora as separate pytest invocations. The runner
-disables ambient plugins/options, uses the fixed in-scope module inventory and
-`-k "not opcua"` selector, requires nonempty explicit case identities, and
-reconciles collection and XML accounting. Original and corrected pass counts
-are never added together or converted into .NET conformance credit.
+Install the independent Python oracle dependencies from
+`eng/requirements-oracles.lock` with `--require-hashes` first.
+`eng\test-specification.ps1` runs the original, corrected and working-draft
+corpora separately. The historical runs use `-k "not opcua"`; the selected
+draft modules run in full on Windows. Other hosts exclude only the
+[inapplicable Publication filesystem cases](../eng/specification/README.md).
+The runner disables ambient plugins
+and options, requires nonempty case identities, and reconciles collection
+and XML accounting. These counts do not establish .NET conformance.
 
 ## Correction capture
 
@@ -554,9 +588,10 @@ the no-matrix decision for #571. W65 records the conflicting #716 rule and the
 
 Proposed correction: reconcile the two validator requirements and their vectors
 before either draft is treated as a shared conformance contract. The local
-validator follows the #571 codec and format boundary and separately rejects two
-`none` codecs as required by #716. The pinned codec vectors and model tests
-verify that boundary. The [#571 model](https://github.com/xregistry/spec/blob/2d072a03bc8647f1d07efddede571076e8cf6553/workingdrafts/models/media-endpoints/model.json#L11-L23)
+validator follows #716 for known incompatibilities. The historical FLV
+mapping does not imply enhanced RTMP signaling, so the validator rejects
+AV1, H265, VP8, VP9 and Opus there. It also rejects two `none` codecs but
+keeps unknown identifiers open. The [#571 model](https://github.com/xregistry/spec/blob/2d072a03bc8647f1d07efddede571076e8cf6553/workingdrafts/models/media-endpoints/model.json#L11-L23)
 defines `usage` as an optional array of `subscriber`, `consumer` and
 `producer` roles and prefers single-role declarations, while #716 requires one
 `producer` or `consumer` role. The model's optional shape and the
@@ -569,6 +604,12 @@ Each bulleted conflict names the
 [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) item that
 records its proposal.
 
+- **Creating a dangling cross-reference (W91).** [Resource creation](https://github.com/xregistry/spec/blob/996c62d130becee9efcf830dfe3f5149db715826/core/events.md#L431-L440)
+  requires a `version.created` event, but [Core](https://github.com/xregistry/spec/blob/cbce9e42d867398e27a6aaed924952883e7bb8d9/core/spec.md#L3194-L3213)
+  allows a missing target and does not follow a second hop. Neither case
+  exposes a Version to name in the event. Emit `resource.created` and
+  `group.updated` at creation, then `version.created` at each source XID
+  when its Version becomes visible.
 - **Required complex metadata in HTTP (W80).** The [required aspect](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/model.md#L389-L391)
   requires serialization, but [raw HTTP Document responses](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/http.md#L1625-L1647)
   forbid complex metadata headers. Require those attributes in the metadata
@@ -593,7 +634,8 @@ records its proposal.
   Clarify whether an authored model supplied at startup counts as a model
   source even if no client has sent `PUT /modelsource`.
 - **Equal Group and Resource enums (W75).** The [Core model](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/model.md#L669-L674)
-  says a Group enum must be a proper subset of a strict Resource enum. Specify
+  says a Group enum must be a proper subset of a strict Resource enum. The
+  compiler rejects equality, including reordered or repeated values. Specify
   whether identical sets are valid, and use "subset" if equality is allowed.
 - **Required-attribute diagnostics (W39).** The [Core model](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/model.md#L376-L384)
   requires `invalid_attribute` when a required value is absent after processing.
@@ -741,7 +783,10 @@ proposals, not selected requirements.
   uses `xRegistry-xregcorrelationid` for an interaction ID, while
   [document serialization](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/http.md#L1605-L1610)
   uses the same prefix for admitted scalar attributes. Proposed: distinguish
-  interaction-control headers from colliding Resource attribute names.
+  interaction-control headers from colliding Resource attribute names. With
+  the selected `xRegistry-txid` and `xRegistry-detailsurl` controls, this
+  implementation rejects ambiguous document responses with `header_error`
+  instead of overwriting the extension. The JSON metadata view retains it.
 - **Document-view validation reasons (W37).** The [document-view rule](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/spec.md#L3903-L3907)
   removes the two Version validation statuses, while the corresponding
   [reason attributes](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/spec.md#L3493-L3506)
@@ -807,6 +852,36 @@ proposals, not selected requirements.
   identifies the companion model as Version `0.11.0` without listing an
   artifact for that version. Proposed: identify how implementers obtain the
   reviewed dependency when it is available without implying publication.
+- **OPC UA HTTPS endpoint scheme (W92).** The [catalog](https://github.com/xregistry/spec/blob/e1584f3b90b507a79e17279a542378aaf2f6ccdc/workingdrafts/models/registry/spec.md#L779-L787)
+  requires a native endpoint. The [binding](https://github.com/xregistry/spec/blob/e1584f3b90b507a79e17279a542378aaf2f6ccdc/workingdrafts/bindings/opcua.md#L2975-L2983)
+  mentions `https`, but [Part 6](https://reference.opcfoundation.org/specs/OPC-10000-6/v1.05.07/7.4.1)
+  specifies `opc.https` for the UA endpoint. This implementation follows
+  Part 6. [xregistry/spec#721](https://github.com/xregistry/spec/issues/721)
+  asks whether the catalog also accepts the underlying `https` scheme.
+- **Authored WoT replay pins (W93).** [Floors and Pins](https://github.com/xregistry/spec/blob/351e3fb1d5860c2c8c10ec0ec178958f9130d7bb/workingdrafts/models/wot/spec.md#L1427-L1437)
+  prohibits replay pins in authored references without defining their
+  expanded member IRIs or a validation diagnostic. The resolver accepts
+  replay pins only as caller inputs. It does not reserve arbitrary vendor
+  fields named `versionid` or `digest`. A captured exact Version URI is
+  a separate identity mapping. [xregistry/spec#721](https://github.com/xregistry/spec/issues/721)
+  asks which authored representations require rejection.
+- **Document request headers (W94).** The [Resource PUT outline](https://github.com/xregistry/spec/blob/cbce9e42d867398e27a6aaed924952883e7bb8d9/core/http.md#L2183-L2211)
+  and the corresponding Resource POST and Version PUT outlines omit optional
+  markers on the two navigation headers. Version PUT also shows `isdefault`
+  without a marker. The [update rule](https://github.com/xregistry/spec/blob/cbce9e42d867398e27a6aaed924952883e7bb8d9/core/http.md#L1712-L1718)
+  and creation examples allow omission. The client leaves those values to
+  the server, which accepts replay without trusting the submitted links.
+  [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) asks
+  for consistent request notation. W44 covers explicit extension collisions.
+- **Repeated deployment `begin` after a model change (W95).** The
+  [descriptor rule](https://github.com/xregistry/spec/blob/e1584f3b90b507a79e17279a542378aaf2f6ccdc/workingdrafts/federation/spec.md#L1562-L1570)
+  requires `validation_error` when the descriptor conflicts with `hasdocument`.
+  The [stage reuse rule](https://github.com/xregistry/spec/blob/e1584f3b90b507a79e17279a542378aaf2f6ccdc/workingdrafts/federation/spec.md#L1593-L1597)
+  returns the live stage for the same mode and descriptor. The receiver checks
+  the current model first without consuming or extending the stage. An old
+  commit token still fails with `stale_precondition` before revalidation.
+  [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) asks
+  which rule takes precedence on `begin`.
 
 The grouped header example needs no correction. Markdown code spans remove one
 leading and one trailing space, so the rendered grouped values match the

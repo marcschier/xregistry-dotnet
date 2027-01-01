@@ -3,10 +3,18 @@
 For an application-specific worked example, start with
 [Define a custom xRegistry model](custom-models.md).
 
+Use a namespace you control for vendor-defined entities. `io.xregistry`
+and all its descendants are reserved for specification-defined entities.
+The built-in event types and their OPC UA mappings use the Events names;
+`io.xregistry.oci.*` names come from the OCI binding. Neither is a prefix
+for application extensions. For vendor-owned Avro declarations, use the
+[explicit namespace checks](validation.md) rather than inferring ownership
+from a document's syntax.
+
 `XRegistry.Models` embeds seven model sources from the pinned specification
 baseline and explicit [source corrections](spec-feedback.md): Core, Endpoint,
 Message, Schema, CloudEvents, Registry-of-Registries, and OpenUSD. It also
-embeds separately pinned working-draft API, Publication, WoT, and Media Endpoint models.
+embeds separately pinned API, Publication, WoT, Descriptor and Media Endpoint models.
 Model-source loading does not require a filesystem, network connection, or
 domain runtime.
 
@@ -26,12 +34,12 @@ source intentionally retains its relative `$includes`; a model compiler needs
 an explicitly configured resolver. Loading a source does not claim to enforce
 model, lifecycle, format, compatibility, or application-protocol behavior.
 
-The packaged API source comes from PR #571 at `b6a3e152`. For format
-comparison, it follows the case-insensitive rule in the prose of
-[xregistry/spec#715](https://github.com/xregistry/spec/pull/715). The pinned
-#715 model uses Core `equals` and `matchversions` for that comparison.
-The packaged source instead delegates Group and Version format comparison to
-the API domain rules; it does not change Core equality for other models.
+The packaged API source comes from
+[xregistry/spec#715](https://github.com/xregistry/spec/pull/715) at `e86c3b4c`.
+Its `equals` constraint applies when the Group declares `format`. The
+`matchversions` rule compares the complete format across all Versions of an
+API Resource, ignoring case. Different language versions require separate
+Resources.
 
 `BuiltInRegistryModels.Compile(kind)` compiles an effective core model using only
 the explicitly packaged model-source resolver. It resolves relative model
@@ -48,7 +56,19 @@ metadata without retrieving linked documents.
 Enable `RegistryEngineOptions.ProtectPublishedDescriptors` for a Registry
 whose committed Descriptor Versions are published for use. It prevents
 reassigning a published Resource URL or changing a published Version's
-entity type or entries. History uses the configured metadata depth limit,
+processing properties. Descriptor properties such as `endpoint`, `message`,
+`thingdescription`, `thingmodel`, `opcua` and `usdasset` appear directly on
+the Version. For producer-defined properties, use an organization prefix
+such as `acme_` in `acme_servicekind`. The prefix is recommended, not
+required. The complete name must be a Core attribute name: 1 to 63
+lowercase ASCII letters, digits or underscores, without a leading digit.
+For example, `acme.servicekind` cannot be a Version attribute. This rule
+does not change the keys inside a property of type `any`.
+When selecting an entry in a standalone CloudEvents Descriptor document,
+the selector does not interpret other properties as Registry attributes.
+
+`entitytype` requires an `entityid`; an `entityid` cannot
+contain a fragment. History uses the configured metadata depth limit,
 is committed atomically with the metadata, and survives deletion.
 Enable protection before exposing the Registry and
 keep it enabled across restarts; it cannot recover earlier deleted history.
@@ -56,15 +76,65 @@ Use `DescriptorPublicationValidator` with that protection to check required
 dependencies before committing a new or restored local Version. The host
 selects the applicable profile and authorizes and validates its dependencies.
 A failed check commits neither the Version nor its publication history.
+
+For a replay period, configure `RegistryEngineOptions.DescriptorRetention`
+before publishing. The callback receives each newly published or restored
+Descriptor Version. Return `null` to skip it, or a `RegistryDescriptorRetention`
+with an exclusive UTC deadline and the complete list of direct and transitive
+Thing Model Version paths pinned by the publisher. The list is local to this
+Registry. The engine does not infer dependencies from authored documents.
+
+The engine records the Registry root and exact Version paths outside the
+documents, in the same commit as the Descriptor. It includes local WoT
+Version document URLs in `thingdescription`, `thingmodel` and classified
+`entries` maps. Resource URLs do not pin their defaults, even if sticky.
+Remote URLs are not fetched or protected. The publisher must separately
+ensure the availability of any required representations outside this scope.
+
+Until the deadline, ordinary operations cannot delete the Descriptor or
+replace or remove pinned bytes, including through a cascade or pruning.
+Shared pins use the latest deadline. Existing protection survives a restart
+without the enrollment callback. Expiry does not delete documents, grant
+access or override Publication snapshot or resolved-view protection.
+Use a trusted clock and keep the configured public root stable.
+
+For an event Descriptor, call `check.ValidateEventDocumentationAsync`
+from the validator. An absent link needs no check. For an absolute HTTP(S)
+link, the supplied callback must authorize retrieval and verify that one
+document describes both the Descriptor Version and its events. Do not apply
+this additional rule to catalog-only publications.
 This hook is not a cross-Registry transaction or a retention guarantee.
 A Descriptor cross-reference written under this policy retains its target
 Resource path. Deleting the alias does not permit retargeting it or replacing
 it with a local Version. The original target can still publish new Versions
 for the same entity.
-ASP.NET hosts can enable bundle negotiation at the ordinary Descriptor URL
+
+For event consumption, `DescriptorBundleAcquirer.AcquireForUseAsync` checks
+retrieval, media type and the Descriptor object before calling your profile.
+The profile receives the whole object. Return `null` to reject it, or select
+the required links in processing order. An empty list means the event needs
+only inline information. The reader must authorize each request and redirect.
+The validator checks each representation against its domain rules. A missing
+link, unresolved WoT selector or failed validation prevents use of the entire
+result. Optional projection plans are not fetched unless selected.
+
+For publication, call `VerifyRequiredLinksAsync` with the candidate metadata
+and a reader that can access staged documents. Reject the write on failure.
+These checks establish availability at validation time, not throughout replay.
+
+Call `RegistryDomainRules.MatchesDescriptorEventSource` only when the
+event stream rules identify the CloudEvent `source` with the described
+entity. Pass the Descriptor Version those rules designate. It need not
+be the Descriptor at `describedby`. The comparison uses the decoded
+strings without URI normalization. A missing `entityid`, invalid Version
+metadata or malformed `source` raises `RegistryException`. Only unequal
+valid values return `false`. If the designated Version is unavailable,
+the caller cannot make the comparison.
+
+For the separate `entries` extension, ASP.NET hosts can enable bundle negotiation
 with `RegistryHttpOptions.DescriptorBundleReader`. Set
 `AuthorizeDescriptorResponse` to check the selected route's Core properties and
-inline entries before serving API-view metadata, `?doc` metadata, or a bundle.
+inline entries before serving API-view metadata, `$doc` metadata, or a bundle.
 For a bundle, the adapter checks again after assembling linked content and
 supplies the exact representation as `AssembledBundle`. A denial returns 403 without
 returning the representation or its ETag. The Core engine also checks
@@ -97,6 +167,13 @@ Descriptor and captured OpenUSD container roots must agree on their bytes
 and captured base, and on media type when both declare one.
 An external Descriptor asset may omit its media type; if supplied, it must
 be concrete and have no repeated parameters before the stage is opened.
+
+For OPC UA stream metadata, pass the prepared structured CloudEvent and
+the selected Descriptor Version path to `RegistryEngine.BindOpcUaStreamDescriptorAsync`.
+It reads that Version under the caller's authorization and sets `describedby`
+to the fixed URL under the configured public root. A Resource path, conflicting
+`describedby` or missing Version fails rather than selecting the current default.
+The producer must still check the event profile and its payload.
 
 `ResolveDescriptorOpcUaWotJsonBinding` reconciles retained DataSetMessage
 `MetaDataVersion` or standalone `MinorVersion` with Descriptor and event
@@ -162,8 +239,17 @@ acquire the built-in HTTP behavior.
 
 `CompileAll()` and `CompileAllForServer()` retain the general messaging
 Endpoint model rather than replacing it with the Media model.
+For Media Endpoint Groups, use the [publisher review policy](catalog.md#publication-and-consumption)
+to admit only public addresses and provider-specific values. This includes
+HTTP Groups selected by `IsMediaEndpoint`. A query or path can grant access
+even if its name does not resemble a credential. Keep such session URLs
+out of the Registry, its change events and logs.
 Media protocol identifiers also match without regard to case. Authored
 identifiers retain their spelling, and codec identifiers remain case-sensitive.
+The historical `RTMP/1.0` mapping uses FLV 10.1 tag bodies. It does not
+imply enhanced RTMP signaling. Producers cannot use `AV1`, `H265`, `VP8`,
+`VP9` or `Opus` with that carriage. An unknown codec name alone is not an
+error.
 
 The compiled Media model retains the source's `subscriber` role enumeration
 and Message collection inheritance. Compilation does not make those declarations
@@ -171,6 +257,11 @@ valid media behavior: use `EndpointDefinition.MaterializeMedia` or
 `RegistryDomainRules.ValidateMediaEndpointMetadata` for the draft's
 single producer/consumer role, message-association and protocol-specific rules.
 Successful metadata validation does not establish receiver compatibility.
+For a mixed HTTP Registry, set `RegistryEngineOptions.IsMediaEndpoint` to
+a stable host predicate such as `path => path.ToXid() == "/endpoints/live"`.
+The engine applies the Media rules to the completed Group, including retained
+fields, direct Messages and aliases. Use the same predicate after restart.
+Other HTTP Endpoints retain their messaging roles.
 Tests across all eleven Media protocols check the common option types,
 deployment defaults and explicit flags, ordered addresses, authorization
 records and open extensions through both Media entry points. Absent or empty
@@ -184,7 +275,21 @@ the 18 August 2025 Internet-Draft and its 19 February 2026 expiration; the
 selector does not follow newer WHEP revisions. Producers also retain
 `media_input_compatibility` at `/protocoloptions`: the receiving path and
 encoder must support the effective format and codecs without silently
-substituting defaults. Supplied signaling
+substituting defaults. Before starting a producer, call `ValidateMediaInput`
+with the configured carriage, one codec identifier per actual video and
+audio stream, and a host admission policy. A disabled kind requires an empty
+list, not a stream named `none`. The policy must confirm codec definitions,
+receiver support and downstream compatibility. Sharing a `channel` does
+not imply a transcoder. For WHEP output, call
+`MediaWhepSignaling.ValidateChannelPlayback` with the producer, the player,
+both descriptions and the provider's delivery policy. It requires an exact
+channel match and checks the negotiated answer against the offer. For a
+counter-offer, the player supplies the answer. The policy receives only
+active answer mappings and must confirm that the provider can deliver every
+selected track from the admitted input. Reject or close an incompatible
+session before starting playback.
+
+Supplied signaling
 and SDP references retain `media_description` at their option paths. These
 checks require connector or deployment evidence; materialization does not
 perform them. Missing addresses and `deployed: false` do not discharge them.
@@ -200,10 +305,14 @@ and stream command arguments unchanged. It selects `publish` with type
 or non-root path is rejected by this helper. It does not connect or supply
 credentials.
 
-`GetSrtLiveCallerRoute(addressIndex)` returns the selected listener and
-authored Stream ID for either media role. It does not substitute `channel`
-or read native settings from the URI query. The caller still configures an
-SRT socket in live caller mode and supplies credentials separately.
+`GetSrtLiveCallerRoute(addressIndex, authorizeRoute)` checks the selected
+listener and resolved public Stream ID together before returning the route.
+The policy receives `null` for an omitted ID and `""` for an empty one. It can
+require a specific route for a listener that uses the ID to select a stream.
+Denial raises `UnauthorizedAccessException` without including either value.
+The helper does not substitute `channel`, read socket settings from the URI
+query or open a socket. Both media roles use a live SRT caller and supply
+credentials separately.
 
 `MediaRtspSignaling.CreateDescribeRequest` prepares a native `DESCRIBE` for
 RTSP/1.0 or RTSP/2.0 playback. `CreateAnnounceRequest` prepares RTSP/1.0
@@ -226,9 +335,16 @@ For RTSP/1.0 publishing over interleaved RTP/AVP/TCP, the helpers prepare
 `SETUP` and `RECORD` requests and read the selected session and channel
 assignments. `WriteInterleavedPacket` wraps an existing RTP or RTCP packet
 for one of those channels without inspecting the packet. The caller owns
-the connection and track allocation. The opt-in FFmpeg fixture verifies
-`ANNOUNCE`, `SETUP`, and `RECORD`, then decodes PCMU audio sent over the
-selected RTP channel. It does not exercise RTCP or playback.
+the connection and track allocation. For elementary RTP, announce each
+supplied stream with its own payload mapping. For `rtp-mpegts`, announce
+one `MP2T/90000` track with static payload type 33 and configure the receiver
+to demultiplex the program. `WriteRtspMpegTsRtpPacket` wraps whole 188-byte
+packets in clear RFC 2250 RTP. The muxer supplies PAT, PMT and codec framing;
+the packet writer does not generate or validate those tables.
+The opt-in FFmpeg recording fixture verifies `ANNOUNCE`, `SETUP` and `RECORD`,
+then decodes elementary PCMU or demultiplexes and decodes an AAC program.
+It checks the PAT, PMT and AAC stream type before transmission. It does not
+exercise RTCP or playback.
 For playback over the same interleaved transport, RTSP/1.0 and RTSP/2.0
 helpers prepare `SETUP` and `PLAY` and read the selected session and channel
 assignments. `TryReadInterleavedPacket` returns one complete packet without
@@ -376,10 +492,12 @@ and after the pause, an RTCP Sender Report with the same stream identifier
 on the separate negotiated RTCP channel, and `TEARDOWN` on the same connection.
 The RTSP/2.0 teardown reader distinguishes a terminated session from a
 track-only teardown by checking whether the reply retains the session ID.
-With native SRT support in FFmpeg, an opt-in loopback fixture uses that
-route to verify both roles. The caller sends packet-selected MPEG-TS as a
-producer or receives and decodes audio as a consumer. FFmpeg owns the
-socket setup and transport in both directions.
+With native SRT support in FFmpeg, the loopback fixtures exercise both roles.
+FFmpeg sends packet-selected MPEG-TS as a producer or receives and decodes
+audio as a consumer. With MediaMTX configured, two FFmpeg callers supply the
+draft's `#!::r=studio-main,m=publish` and `#!::r=studio-main,m=request`
+Stream IDs as native options. The fixture checks the listener's selected
+path and decodes the received AAC audio.
 
 For `WHIP/RFC9725`, `MediaWhipSignaling` prepares the selected producer's
 `application/sdp` POST and reads the session URL and answer from `201 Created`.
@@ -470,6 +588,10 @@ Separately, `XREGISTRY_TEST_AIORTC` enables opt-in WHIP and WHEP fixtures
 using `aiortc` and `aiohttp`. They exchange real SDP over certificate-pinned
 HTTPS, establish DTLS/SRTP on loopback, decode a video frame, and tear down
 the session. WHEP exercises both its direct answer and counter-offer paths.
+The shared-channel case uses the received WHIP video track as the only
+input to a separate WHEP connection. Both connections negotiate H.264
+and establish DTLS; the playback peer decodes a frame before teardown.
+This fixture re-encodes video and does not assert byte-for-byte forwarding.
 For a reproducible Linux loopback run, install the peer into a dedicated test
 directory and set `XREGISTRY_TEST_AIORTC` to that directory:
 
@@ -492,6 +614,9 @@ They also check the signaling response's TURN Link parameters, but configure
 the relay before the offer rather than discovering it dynamically.
 Packet loss and ICE transport restart are not exercised.
 
+`GetMpegTsUdpDestination` requires a local decision for the selected
+destination. It does not bind a socket or join a multicast group. Authorize
+any source selection and group membership separately before setup.
 `SelectMpegTsPayload` prepares one payload for an `MPEGTS-UDP` or `SRT`
 producer. It selects at most seven whole 188-byte packets within the
 caller's UDP payload limit or SRT live transport limit and checks each
@@ -501,9 +626,12 @@ using the selected transport.
 For a consumer, `ReadMpegTsPayload` checks a whole received datagram or SRT
 live message against the same packet count, alignment, sync-byte and byte
 limits. It rejects an invalid payload without returning a partial result.
-The opt-in FFmpeg fixtures verify both directions over loopback UDP:
-the consumer accepts FFmpeg datagrams and FFmpeg decodes audio from producer
-datagrams.
+The opt-in FFmpeg fixtures verify both directions over loopback UDP.
+They check the PAT, PMT and the single AAC-LC stream with ADTS framing.
+The unicast receiver listens before the producer sends. The multicast
+fixture joins only after authorization and uses the loopback interface
+with a zero multicast TTL. Both producer paths exercise payload limits
+below seven transport packets.
 
 Use `CreatePublicRtpSessionDescriptionRequest` to prepare a GET for an
 authorized, advertised HTTPS URI. Send it with `ResponseHeadersRead` and
@@ -562,14 +690,37 @@ applying wildcard feedback to that payload, and the same media-level
 `ptime`, `maxptime`, and `framerate` attributes.
 The reader does not infer an RTCP endpoint or treat a multiplexing
 advertisement as a negotiated result. It rejects
-SDP key and inline crypto fields and requires
+SDP key, key-management and inline crypto fields and requires
 each dynamic payload type to have a mapping in its own media section.
 For producers, it checks that a receiving media section maps each
-recognized effective codec or the MPEG-TS carriage. It checks the standard
+required codec or the MPEG-TS carriage. An unknown elementary RTP codec
+requires another connector; the built-in reader reports `unsupported_operation`
+instead of ignoring that track. For AAC over RTP,
+`MPEG4-GENERIC` is required; `MP4A-LATM` is not a substitute. It checks the standard
 RTP clock rates for H.264, Opus and MPEG-TS, Opus's channel signaling, and
 the syntax of H.264 `packetization-mode` and `profile-level-id`. It does
 not fetch SDP, verify encoder agreement or MPEG-TS elementary streams,
 interpret extension codecs, or negotiate a session.
+
+For a native `RTP/2` session requiring SRTP, use
+`AuthorizeProtectedRtpSession`. Every enabled section must use `RTP/SAVP`
+or `RTP/SAVPF`. A clear alternative or unknown active payload fails before
+the policy runs. The policy must approve the complete set of applicable
+mappings, including RTP and RTCP destinations and an independent key
+management agreement. Provision session keys through that agreement, never
+through public metadata. A denial is terminal; do not retry with clear RTP.
+The native transport owns packet protection. The `pylibsrtp` fixture
+uses separate ephemeral send and return keys to protect media and a compound
+receiver report over a multiplexed loopback socket. It checks the recovered
+bytes for both profiles. WebRTC uses its own DTLS-SRTP negotiation instead.
+
+`WriteAacRtpPacket` sends no network traffic. It writes one raw AAC-LC
+access unit per clear RTP packet using the receiver's dynamic payload type.
+It supports mono and stereo AAC-hbr with 13/3/3 size and index fields,
+1024 samples per frame and a two-byte AudioSpecificConfig. Supply the
+encoder's profile-level ID when the receiver declares one. The writer
+checks the configuration, clock and channels before writing. Strip ADTS
+framing first. Fragmentation and interleaving are not supported.
 
 For `RTP/2` producers using `rtp-mpegts`, `WriteMpegTsRtpPacket` writes a
 clear RTP header and whole MPEG-TS packets within the caller's UDP payload
@@ -617,8 +768,33 @@ emitted SDP and checks that consecutive 20 ms packets advance the RTP
 timestamp by 960 units. In the reverse direction FFmpeg decodes audio
 from the xRegistry Opus packet writer.
 
+For external WebRTC signaling, materialize the Media Endpoint and pass a
+trusted `IMediaSessionMapping<TSession>` to `OpenMappedMediaSessionAsync`.
+Match `WebRTC`, the single usage and the exact HTTPS `signalingreference`
+including its revision. The reference identifies a specification, not the
+session address. The library does not fetch it or infer WHIP or WHEP.
+Authorize the selected entry separately. The connector must authenticate
+the peer, authorize subsequent destinations, negotiate protected media and
+clean up failed setup. Dispose the returned session to end it.
+
+For an additional protocol, use ordinary `Materialize` with the extended
+Endpoint model and supply a mapping for the exact selector and usage with
+a null `SignalingReference`. This does not register a new built-in protocol.
+The mapping must define the native address, permitted directions, security
+and teardown. Use existing Endpoint fields before adding setup options.
+For example, the test-only `Studio/1` consumer joins a room at the selected
+`wss` entry using the preconfigured `room` option and leaves on disposal.
+The fixture checks dispatch, not a WebSocket transport. An extension cannot
+override an existing messaging or fixed Media mapping.
+
 WebRTC `signalingreference` and RTP `sessiondescription` require absolute HTTPS
-URIs without embedded credentials. Both Media entry points reject malformed
+URIs without embedded credentials. The Registry rejects recognized credential
+fields and query names, including percent-encoded names. WebRTC options cannot
+store negotiated state such as SDP offers, ICE candidates, fingerprints, SSRCs
+or session URLs. The WHIP and WHEP session objects omit the session location
+and signaling data from `ToString()`. Providers still have to determine
+whether an otherwise opaque routing value grants access.
+Both Media entry points reject malformed
 URI text before platform URI parsing can normalize it, including raw spaces,
 control characters, backslashes and invalid percent escapes. Valid escaped
 references retain their authored spelling; validation does not fetch them.
@@ -643,8 +819,11 @@ in [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) asks the
 draft to define the size unit, the template rule, literal braces, U+0000 and
 empty values.
 
-Materialized Media addresses must use a scheme that matches their selector.
-Authored validation checks only the shape of each address record.
+Literal Media addresses must use a scheme that matches their selector and
+include an explicit port where required. These checks apply before publication
+and again after binding templates. An absent address list still leaves
+connection setup to the caller. An address record without a URI cannot
+be used as a materialized network address.
 
 | Selector | Address schemes | Explicit port |
 | --- | --- | --- |
@@ -677,10 +856,11 @@ SPEC-008 aligns Message declaration names and shapes with the domain prose:
 `basemessage`, HTTP `status`, NATS `reply-to`, optional AMQP `subject`, and
 Endpoint Group-target references. SPEC-008 also replaced the merged HTTP
 `query` array with a string map. The packaged Message model now restores the
-merged array of objects with `name` and `value` members to follow
-[xregistry/spec#774](https://github.com/xregistry/spec/pull/774). Its SPEC-021
-correction record is not yet captured. The standalone Endpoint and Message
-models use the corrected source bytes directly. The Media include uses the
+array of objects with `name` and `value` members. The selected protocol
+definitions use `stringtemplate` for text such as HTTP status and MQTT topic,
+`key_binary` for a binary Kafka key, and `correlation_data_binary` for MQTT.
+The domain validator processes native declaration objects before their JSON
+kinds or literal nulls can be lost. The Media include uses the
 corrected Group target as described above. No compatibility alias bypasses
 validation. W20 in
 [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
@@ -852,9 +1032,8 @@ Concrete Message `dataschemauri` selection is available through
 [`SchemaObjectSelector`](schema-selection.md): JSON Pointer, Avro record,
 Protobuf message and bounded XSD structural selectors retain the complete
 authorized document context. When `dataschemaxid` identifies a local Schema
-Resource, any `dataschemauri` must have the exact same document URI as that
-Resource's self URL; its fragment remains available to select a format-specific
-object. Message inheritance and Endpoint authoring/consumer
+Resource, any `dataschemauri` must equal that Resource's complete self URL.
+Use a URI alone for a fragment-selected object. Message inheritance and Endpoint authoring/consumer
 materialization have separate [Message](message-materialization.md) and
 [Endpoint](endpoint-templates.md) APIs. Neither definition materialization nor
 schema selection sends runtime application messages or implicitly acquires a URI.

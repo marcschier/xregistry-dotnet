@@ -121,7 +121,7 @@ internal static class OciFormat
             }
             if (item.Name == Prefix + "kind" && text is not ("registry" or "group" or "resource" or "meta" or "version" or "collections" or "collection"))
             {
-                throw new FederationException(FederationErrorCode.UnsupportedBinding, "Unsupported required OCI artifact kind.");
+                throw new FederationException(FederationErrorCode.UnsupportedVersion, "Unsupported required OCI artifact kind.");
             }
         }
     }
@@ -148,6 +148,10 @@ internal static class OciFormat
         if (artifact is not null && mediaType is not (Index or Manifest))
         {
             throw OciJson.Invalid("Blob descriptors cannot carry artifactType.");
+        }
+        if (mediaType == Manifest && artifact is not null && artifact != Config)
+        {
+            throw OciJson.Invalid("A manifest descriptor's artifactType must name the entity config media type.");
         }
         var lower = annotations.TryGetProperty(Prefix + "lower", out _) ? Annotation(value, "lower") : null;
         var upper = annotations.TryGetProperty(Prefix + "upper", out _) ? Annotation(value, "upper") : null;
@@ -212,7 +216,7 @@ internal static class OciFormat
         var xid = Annotation(value, "xid");
         if (kind is not ("registry" or "group" or "resource" or "meta" or "version" or "collections" or "collection"))
         {
-            throw new FederationException(FederationErrorCode.UnsupportedBinding, "Unsupported required OCI artifact kind.");
+            throw new FederationException(FederationErrorCode.UnsupportedVersion, "Unsupported required OCI artifact kind.");
         }
         RequireCanonicalXid(xid, kind == "collection");
         var artifact = OciJson.Text(value, "artifactType");

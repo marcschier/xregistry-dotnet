@@ -21,9 +21,95 @@ namespace XRegistry.AspNetCore.Tests;
 public sealed class MediaSignalingHttpTests
 {
     [Test]
+    [Arguments("RTP/SAVP")]
+    [Arguments("RTP/SAVPF")]
+    public async Task NativePeerProtectsMediaAndControlOnlyAfterOutOfBandAdmission(string profile)
+    {
+        var packages = Environment.GetEnvironmentVariable("XREGISTRY_TEST_AIORTC");
+        if (string.IsNullOrEmpty(packages))
+        {
+            throw new TUnit.Core.Exceptions.SkipTestException("Set XREGISTRY_TEST_AIORTC to the directory containing pylibsrtp.");
+        }
+        const string script = """
+            import base64, json, secrets, socket, sys
+            from pylibsrtp import Policy, Session
+
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+                for peer in (sender, receiver):
+                    peer.bind(("127.0.0.1", 0))
+                    peer.settimeout(5)
+                print(receiver.getsockname()[1], flush=True)
+                request = json.loads(sys.stdin.readline())
+                sender.connect(("127.0.0.1", request["port"]))
+                receiver.connect(sender.getsockname())
+                def provision():
+                    key = secrets.token_bytes(30)
+                    def session(direction):
+                        return Session(Policy(key=key, ssrc_type=direction,
+                                              srtp_profile=Policy.SRTP_PROFILE_AES128_CM_SHA1_80))
+                    return session(Policy.SSRC_ANY_OUTBOUND), session(Policy.SSRC_ANY_INBOUND)
+
+                send_media, receive_media = provision()
+                send_control, receive_control = provision()
+                rtp = base64.b64decode(request["media"])
+                rtcp = base64.b64decode(request["control"])
+                sender.send(send_media.protect(rtp))
+                protected_media = receiver.recv(2048)
+                receiver.send(send_control.protect_rtcp(rtcp))
+                protected_control = sender.recv(2048)
+                print(json.dumps(dict(media=base64.b64encode(receive_media.unprotect(protected_media)).decode(),
+                                      control=base64.b64encode(receive_control.unprotect_rtcp(protected_control)).decode(),
+                                      mediaSize=len(protected_media), controlSize=len(protected_control))))
+            """;
+        var start = new ProcessStartInfo("python")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, ArgumentList = { "-c", script }
+        };
+        start.Environment["PYTHONPATH"] = packages;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var peer = Process.Start(start) ?? throw new InvalidOperationException("The native RTP peer did not start.");
+        var errors = peer.StandardError.ReadToEndAsync(deadline.Token);
+        try
+        {
+            var line = await peer.StandardOutput.ReadLineAsync(deadline.Token) ?? throw new InvalidOperationException(await errors);
+            var port = ushort.Parse(line, System.Globalization.CultureInfo.InvariantCulture);
+            var producer = EndpointDefinition.MaterializeMedia(RegistryJson.Parse("""
+                {"protocol":"RTP/2","usage":["producer"],"protocoloptions":{
+                  "videocodec":"none","audiocodec":"PCMU","sessiondescription":"https://example.test/receiver.sdp"}}
+                """));
+            var description = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Studio\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
+                FormattableString.Invariant($"m=audio {port} {profile} 0\r\na=recvonly\r\na=rtcp-mux\r\na=rtcp-mux-only\r\n");
+            var selected = producer.AuthorizeProtectedRtpSession(description, mappings =>
+                mappings.Single() is { PayloadType: 0, Encoding: "PCMU", RequiresRtcpMultiplexing: true } audio &&
+                audio.Profile == profile && audio.Port == port && audio.Connections.Single().Host == "127.0.0.1", deadline.Token).Single();
+            var media = Convert.FromHexString("80000001000000A01122334480808080");
+            var control = MediaRtcp.CreateReceiverReport(0x44332211, "receiver");
+            var input = FormattableString.Invariant(
+                $$$"""{"port":{{{selected.Port}}},"media":"{{{Convert.ToBase64String(media)}}}","control":"{{{Convert.ToBase64String(control)}}}"}""");
+            await peer.StandardInput.WriteLineAsync(input.AsMemory(), deadline.Token);
+            peer.StandardInput.Close();
+            var reply = await peer.StandardOutput.ReadLineAsync(deadline.Token);
+            await peer.WaitForExitAsync(deadline.Token);
+            await Assert.That(peer.ExitCode).IsZero().Because(await errors);
+            using var result = JsonDocument.Parse(reply!);
+            await Assert.That(result.RootElement.GetProperty("mediaSize").GetInt32()).IsEqualTo(media.Length + 10);
+            await Assert.That(result.RootElement.GetProperty("controlSize").GetInt32()).IsEqualTo(control.Length + 14);
+            await Assert.That(result.RootElement.GetProperty("media").GetBytesFromBase64().SequenceEqual(media)).IsTrue();
+            await Assert.That(result.RootElement.GetProperty("control").GetBytesFromBase64().SequenceEqual(control)).IsTrue();
+        }
+        finally
+        {
+            if (!peer.HasExited) { peer.Kill(); }
+            await peer.WaitForExitAsync();
+        }
+    }
+
+    [Test]
     [Arguments("whip", false)]
     [Arguments("whep", false)]
     [Arguments("whep-counter", false)]
+    [Arguments("channel", false)]
     [Arguments("whip", true)]
     [Arguments("whep", true)]
     public async Task SignalsAnIndependentWebRtcPeerThatReceivesVideo(string mode, bool relay)
@@ -91,13 +177,13 @@ public sealed class MediaSignalingHttpTests
             using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(10));
             await using var proxy = await HttpsDeploymentEndpointTests.TlsProxy.StartAsync(staging.FullName,
                 new Uri($"http://127.0.0.1:{port}"), certificate, key);
-            var whip = mode == "whip";
+            var whip = mode is "whip" or "channel";
             var uri = new Uri(proxy.Address, "/signaling");
             var usage = whip ? "producer" : "consumer";
             var signaling = whip ? "WHIP/RFC9725" : "WHEP/draft-ietf-wish-whep-03";
             var codec = whip ? ",\"audiocodec\":\"none\"" : "";
             var endpoint = EndpointDefinition.MaterializeMedia(RegistryJson.Parse($$$"""
-                {"protocol":"WebRTC","usage":["{{{usage}}}"],"protocoloptions":{
+                {"channel":"studio","protocol":"WebRTC","usage":["{{{usage}}}"],"protocoloptions":{
                  "signaling":"{{{signaling}}}","endpoints":[{"uri":"{{{uri.AbsoluteUri}}}"}]
                  {{{codec}}}
                  }}
@@ -124,10 +210,20 @@ public sealed class MediaSignalingHttpTests
             using var delete = whip
                 ? await CompleteWhipAsync(MediaWhipSignaling.ReadCreatedSession(uri, response, responseSdp))
                 : await CompleteWhepAsync(MediaWhepSignaling.ReadOfferResponse(uri, response, responseSdp, postStartedAt));
+            using var closePlayback = mode == "channel" ? await OpenPlaybackAsync() : null;
             using var frame = JsonDocument.Parse(await ReadPeerLineAsync());
             await Assert.That(frame.RootElement.GetProperty("width").GetInt32()).IsEqualTo(640);
             await Assert.That(frame.RootElement.GetProperty("height").GetInt32()).IsEqualTo(480);
             await Assert.That(frame.RootElement.GetProperty("dtls").GetString()).IsEqualTo("connected");
+            if (closePlayback is not null)
+            {
+                await Assert.That(frame.RootElement.GetProperty("playbackDtls").GetString()).IsEqualTo("connected");
+                var feedback = frame.RootElement.GetProperty("feedback");
+                await Assert.That(feedback.GetArrayLength()).IsEqualTo(2);
+                await Assert.That(feedback.EnumerateArray().All(static count => count.GetInt32() > 0)).IsTrue();
+                using var closed = await client.SendAsync(closePlayback, deadline.Token);
+                await Assert.That(closed.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            }
             if (relay)
             {
                 var pairs = frame.RootElement.GetProperty("pairs").EnumerateArray().Select(static pair => pair.GetString()).ToArray();
@@ -141,10 +237,33 @@ public sealed class MediaSignalingHttpTests
 
             async ValueTask<HttpRequestMessage> CompleteWhipAsync(MediaWhipSession session)
             {
+                _ = endpoint.ValidateMediaInput("srtp", ["H264"], [], static input =>
+                    input is { Protocol: "WebRTC", VideoCodec: "H264", AudioCodec: null });
                 var mappings = MediaWhipSignaling.ReadReceivingMappings(endpoint, session, offerSdp, deadline.Token);
                 await Assert.That(mappings.Any(static mapping => mapping.CanReceive && mapping.Encoding == "H264")).IsTrue();
                 await SendPeerSdpAsync(session.AnswerSdp);
                 return MediaWhipSignaling.CreateTerminationRequest(session);
+            }
+
+            async Task<HttpRequestMessage> OpenPlaybackAsync()
+            {
+                var playback = new Uri(proxy.Address, "/play");
+                var player = EndpointDefinition.MaterializeMedia(RegistryJson.Parse($$$"""
+                    {"channel":"studio","protocol":"WebRTC","usage":["consumer"],"protocoloptions":{
+                     "signaling":"WHEP/draft-ietf-wish-whep-03","endpoints":[{"uri":"{{{playback.AbsoluteUri}}}"}]}}
+                    """));
+                using var readyPlayer = JsonDocument.Parse(await ReadPeerLineAsync());
+                var sdp = readyPlayer.RootElement.GetProperty("offer").GetBytesFromBase64();
+                using var request = MediaWhepSignaling.CreateOfferRequest(player, 0, sdp);
+                var started = DateTimeOffset.UtcNow;
+                using var reply = await client.SendAsync(request, deadline.Token);
+                var session = MediaWhepSignaling.ReadOfferResponse(playback, reply,
+                    await reply.Content.ReadAsByteArrayAsync(deadline.Token), started);
+                MediaWhepSignaling.ValidateChannelPlayback(endpoint, player, session, sdp, static mappings =>
+                    mappings.Count > 0 && mappings.All(static item =>
+                        item.CanSend && item.MediaKind == "video" && item.Encoding == "H264"), deadline.Token);
+                await SendPeerSdpAsync(session.Sdp);
+                return MediaWhepSignaling.CreateTerminationRequest(session);
             }
 
             async ValueTask<HttpRequestMessage> CompleteWhepAsync(MediaWhepOfferResponse offerResponse)
@@ -208,7 +327,8 @@ public sealed class MediaSignalingHttpTests
         aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"] if use_ipv4 and not turn_url else []
 
         async def main():
-            whip = sys.argv[1] == "whip"
+            channel = sys.argv[1] == "channel"
+            whip = sys.argv[1] == "whip" or channel
             counter = sys.argv[1] == "whep-counter"
             servers = []
             if turn_url:
@@ -221,7 +341,7 @@ public sealed class MediaSignalingHttpTests
             client = sender if whip else receiver
             server = receiver if whip else sender
             stream = asyncio.get_running_loop().create_future()
-            video_codec = os.environ.get("XREGISTRY_TEST_WEBRTC_VIDEO_CODEC")
+            video_codec = "video/H264" if channel else os.environ.get("XREGISTRY_TEST_WEBRTC_VIDEO_CODEC")
             if video_codec:
                 codecs = [codec for codec in RTCRtpSender.getCapabilities("video").codecs if codec.mimeType == video_codec]
                 if not codecs:
@@ -264,6 +384,23 @@ public sealed class MediaSignalingHttpTests
             app.router.add_post("/signaling", offer)
             app.router.add_patch("/session", accept)
             app.router.add_delete("/session", delete)
+            if channel:
+                output = RTCPeerConnection(configuration)
+                viewer = RTCPeerConnection(configuration)
+                viewer.addTransceiver("video", direction="recvonly").setCodecPreferences(codecs)
+
+                async def play(request):
+                    await output.setRemoteDescription(RTCSessionDescription(await request.text(), "offer"))
+                    await output.setLocalDescription(await output.createAnswer())
+                    return web.Response(status=201, content_type="application/sdp",
+                                        headers={"Location": "/view"}, text=output.localDescription.sdp)
+
+                async def stop_playback(request):
+                    await output.close()
+                    return web.Response(status=200)
+
+                app.router.add_post("/play", play)
+                app.router.add_delete("/view", stop_playback)
             runner = web.AppRunner(app)
             await runner.setup()
             try:
@@ -287,6 +424,13 @@ public sealed class MediaSignalingHttpTests
                     await client.setLocalDescription(await client.createAnswer())
                     print(json.dumps(dict(answer=base64.b64encode(client.localDescription.sdp.encode()).decode())), flush=True)
                 track = await asyncio.wait_for(stream, 10)
+                if channel:
+                    output.addTransceiver(track, direction="sendonly").setCodecPreferences(codecs)
+                    await viewer.setLocalDescription(await viewer.createOffer())
+                    print(json.dumps(dict(offer=base64.b64encode(viewer.localDescription.sdp.encode()).decode())), flush=True)
+                    answer = base64.b64decode(await asyncio.to_thread(sys.stdin.readline)).decode()
+                    await viewer.setRemoteDescription(RTCSessionDescription(answer, "answer"))
+                    track = viewer.getReceivers()[0].track
                 try:
                     frame = await asyncio.wait_for(track.recv(), 10)
                 except TimeoutError:
@@ -316,9 +460,24 @@ public sealed class MediaSignalingHttpTests
                         ice = peer.getTransceivers()[0].receiver.transport.transport
                         pair = ice._connection._nominated[1]
                         pairs.append(f"{pair.local_candidate.type}/{pair.remote_candidate.type}")
-                print(json.dumps(dict(width=frame.width, height=frame.height, dtls=dtls, pairs=pairs)), flush=True)
+                playback = viewer.getReceivers()[0].transport.state if channel else None
+                async def wait_for_report(connection):
+                    while True:
+                        report = await connection.getStats()
+                        for item in report.values():
+                            if item.type == "remote-inbound-rtp" and item.kind == "video" and item.packetsReceived > 0:
+                                return item.packetsReceived
+                        await asyncio.sleep(0.05)
+                feedback = []
+                if channel:
+                    feedback = await asyncio.wait_for(asyncio.gather(wait_for_report(sender), wait_for_report(output)), 8)
+                print(json.dumps(dict(width=frame.width, height=frame.height, dtls=dtls, playbackDtls=playback,
+                                      feedback=feedback, pairs=pairs)), flush=True)
                 await asyncio.to_thread(sys.stdin.readline)
             finally:
+                if channel:
+                    await viewer.close()
+                    await output.close()
                 await sender.close()
                 await receiver.close()
                 await runner.cleanup()

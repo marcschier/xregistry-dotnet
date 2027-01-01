@@ -4,13 +4,35 @@
 using System.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 using XRegistry.Bindings.File;
 using XRegistry.Federation;
+using XRegistry.Federation.Tests;
 
 namespace XRegistry.File.Tests;
 
 public class FileDocumentTreeReaderTests
 {
+    [Test]
+    [RunOn(OS.Windows)]
+    public async Task LockedOciIndexIsUnavailableAndCanBeOpenedAfterRelease()
+    {
+        var root = FileIntegrationFixture.CreateDirectory();
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, FileRegistryLayout.OciLayout);
+            var endpoint = FileIntegrationFixture.Uri(root.FullName);
+            using (System.IO.File.Open(Path.Combine(root.FullName, "index.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                await FileIntegrationFixture.Error(() => FileRegistrySource.OpenAsync(endpoint,
+                    FileRegistryLayout.OciLayout, "offline", endpoint).AsTask(), FederationErrorCode.Unavailable);
+            }
+            await using var source = await FileRegistrySource.OpenAsync(endpoint, FileRegistryLayout.OciLayout, "offline", endpoint);
+            await Assert.That(source.Context.FileOrigin!.Layout).IsEqualTo("oci-layout");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Test]
     public async Task ActualFilesystemMappingReturnsPinnedBinaryBytesAndNoImmutableClaim()
     {
@@ -30,6 +52,180 @@ public class FileDocumentTreeReaderTests
     }
 
     [Test]
+    public async Task PreparedPublicationReopensAsAnIndependentFileRegistry()
+    {
+        var source = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Mapping");
+        PreparedDirectoryMapping prepared;
+        using (var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(source)))
+        {
+            prepared = await DirectoryMapping.PreparePublicationAsync(reader);
+        }
+
+        var destination = FileIntegrationFixture.CreateDirectory("xregistry-prepared-tree-");
+        try
+        {
+            var parent = FileIntegrationFixture.Uri(destination.FullName);
+            var endpoint = await FileDocumentTreePublisher.PublishAsync(prepared, parent, "snapshot");
+            var installed = Path.Combine(destination.FullName, "snapshot");
+            await Assert.That(endpoint).IsEqualTo(FileIntegrationFixture.Uri(installed));
+            var paths = Directory.EnumerateFiles(installed, "*", SearchOption.AllDirectories)
+                .Select(path => Path.GetRelativePath(installed, path).Replace('\\', '/')).ToArray();
+            await Assert.That(paths).IsEquivalentTo(prepared.Paths, StringComparer.Ordinal);
+            foreach (var path in paths)
+            {
+                var target = Path.Combine(installed, path);
+                await Assert.That(new FileInfo(target).LinkTarget).IsNull();
+                using var input = await prepared.OpenReadAsync(path);
+                using var expected = new MemoryStream();
+                await input!.CopyToAsync(expected);
+                await Assert.That((await System.IO.File.ReadAllBytesAsync(target)).SequenceEqual(expected.ToArray())).IsTrue();
+            }
+            await using var published = await FileRegistrySource.OpenAsync(
+                endpoint.AbsoluteUri, "document-tree", authorizedRoot: parent);
+            var result = await published.ReadAsync(new(FederationOperation.Document,
+                "/documents/main/assets/CON/versions/a:b@c."));
+            await Assert.That(result.Context.RootSha256).IsEqualTo(prepared.Validation.RootSha256);
+            using var stream = result.Document!.OpenRead();
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer);
+            await Assert.That(Convert.ToHexString(buffer.ToArray())).IsEqualTo("0001FF7F0A");
+        }
+        finally { destination.Delete(recursive: true); }
+    }
+
+    [Test]
+    public async Task PublishedMixedTreeMatchesBothDraftSchemasAndRejectsInvalidInlineObjects()
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-mixed-");
+        try
+        {
+            var original = MappingUriFixture.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Mapping"));
+            foreach (var scenario in new[] { "valid", "index", "record", "semantic" })
+            {
+                var files = MappingUriFixture.Inline(original, path => path is "indexes/n3.json" or "records/nb.json", node =>
+                {
+                    if (scenario == "index" && node["xid"]?.GetValue<string>() == "/documents") { node.Remove("count"); }
+                    if (node["entity"]?["xid"]?.GetValue<string>() != "/documents/main/assets/item/versions/v2") { return; }
+                    if (scenario == "record") { node["entity"]!.AsObject().Remove("ancestorid"); }
+                    if (scenario == "semantic") { node["entity"]!["ancestorid"] = "missing"; }
+                });
+                var source = root.CreateSubdirectory(scenario);
+                foreach (var (path, bytes) in files)
+                {
+                    var target = Path.Combine(source.FullName, path);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    await System.IO.File.WriteAllBytesAsync(target, bytes);
+                }
+                using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(source.FullName));
+                var inspected = source.FullName;
+                if (scenario == "valid")
+                {
+                    var prepared = await DirectoryMapping.PreparePublicationAsync(reader);
+                    var published = await FileDocumentTreePublisher.PublishAsync(prepared, FileIntegrationFixture.Uri(root.FullName), "published");
+                    inspected = published.LocalPath;
+                    await Assert.That(prepared.Paths.Contains("indexes/n3.json")).IsFalse();
+                    await Assert.That(prepared.Paths.Contains("records/nb.json")).IsFalse();
+                }
+                else
+                {
+                    await FileIntegrationFixture.Error(() => DirectoryMapping.PreparePublicationAsync(reader).AsTask(),
+                        FederationErrorCode.InvalidPackage);
+                }
+                var start = new ProcessStartInfo("python") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+                start.ArgumentList.Add("-B");
+                start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ValidateDocumentTree.py"));
+                start.ArgumentList.Add(inspected);
+                using var process = Process.Start(start) ?? throw new InvalidOperationException("The schema validator did not start.");
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                try { await process.WaitForExitAsync(timeout.Token); }
+                finally { if (!process.HasExited) { process.Kill(entireProcessTree: true); } }
+                await Assert.That(process.ExitCode).IsEqualTo(0).Because(await stderr);
+                await Assert.That((await stdout).Trim()).IsEqualTo(scenario switch
+                {
+                    "index" => """["registry.json"]""",
+                    "record" => """["indexes/n6.json"]""",
+                    _ => "[]"
+                });
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    public async Task CompetingDocumentTreePublicationsLeaveOneCompleteSnapshot()
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-tree-race-");
+        try
+        {
+            var parent = FileIntegrationFixture.Uri(root.FullName);
+            var source = root.CreateSubdirectory("source");
+            FileIntegrationFixture.CopyFixture(source.FullName, FileRegistryLayout.DocumentTree);
+            var input = FileIntegrationFixture.Uri(source.FullName);
+            using var reader = FileDocumentTreeReader.Open(input);
+            var offline = await DirectoryMapping.PreparePublicationAsync(reader);
+            var entry = Path.Combine(source.FullName, "registry.json");
+            var json = System.Text.Json.Nodes.JsonNode.Parse(await System.IO.File.ReadAllBytesAsync(entry))!;
+            json["snapshot"]!["completeness"] = "linked";
+            await System.IO.File.WriteAllTextAsync(entry, json.ToJsonString());
+            await System.IO.File.WriteAllTextAsync(Path.Combine(source.FullName, "unreferenced"), "skip");
+            var linked = await DirectoryMapping.PreparePublicationAsync(reader);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task<PreparedDirectoryMapping?> Publish(PreparedDirectoryMapping package)
+            {
+                await gate.Task;
+                try
+                {
+                    await FileDocumentTreePublisher.PublishAsync(package, parent, "selected");
+                    return package;
+                }
+                catch (FederationException error) when (error.Code == FederationErrorCode.Unavailable) { return null; }
+            }
+            var first = Publish(offline);
+            var second = Publish(linked);
+            gate.SetResult();
+            var winner = (await Task.WhenAll(first, second)).Single(package => package is not null)!;
+            var destination = Path.Combine(root.FullName, "selected");
+            using var installed = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(destination));
+            await using var mapping = await DirectoryMapping.OpenAsync(installed);
+            await Assert.That(await mapping.ValidateAsync()).IsEqualTo(winner.Validation);
+            await Assert.That(await installed.OpenReadAsync("unreferenced")).IsNull();
+            await Assert.That(root.GetDirectories().Select(dir => dir.Name)).IsEquivalentTo(["source", "selected"], StringComparer.Ordinal);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    public async Task DocumentTreePublicationNeverReplacesAnExistingSnapshotOrLeavesAStage()
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-publish-");
+        try
+        {
+            var parent = FileIntegrationFixture.Uri(root.FullName);
+            var existing = root.CreateSubdirectory("snapshot");
+            var marker = Path.Combine(existing.FullName, "registry.json");
+            await System.IO.File.WriteAllTextAsync(marker, "previous");
+            using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(
+                Path.Combine(AppContext.BaseDirectory, "Fixtures", "Mapping")));
+            var prepared = await DirectoryMapping.PreparePublicationAsync(reader);
+            await FileIntegrationFixture.Error(() => FileDocumentTreePublisher.PublishAsync(prepared, parent, "snapshot").AsTask(),
+                FederationErrorCode.Unavailable);
+            await Assert.That(await System.IO.File.ReadAllTextAsync(marker)).IsEqualTo("previous");
+            await Assert.That(existing.GetFileSystemInfos().Single().Name).IsEqualTo("registry.json");
+            foreach (var name in new[] { "../other", "nested/child", "CON", "name:stream", ".xregistry-stage-reserved" })
+            {
+                await FileIntegrationFixture.Error(() => FileDocumentTreePublisher.PublishAsync(prepared, parent, name).AsTask(),
+                    FederationErrorCode.PolicyDenied);
+            }
+            _ = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+                await FileDocumentTreePublisher.PublishAsync(prepared, parent, "cancelled", new CancellationToken(true)));
+            await Assert.That(root.GetFileSystemInfos().Single().Name).IsEqualTo("snapshot");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
     [Arguments("../outside")]
     [Arguments("a/../outside")]
     [Arguments("a/%2e%2e/outside")]
@@ -42,6 +238,15 @@ public class FileDocumentTreeReaderTests
     {
         using var reader = FileDocumentTreeReader.Open(new Uri(AppContext.BaseDirectory));
         await Assert.That(async () => await reader.OpenReadAsync(href)).Throws<FederationException>();
+    }
+
+    [Test]
+    public async Task UnrepresentableNativeComponentIsALimitNotAMissingFile()
+    {
+        using var reader = FileDocumentTreeReader.Open(new Uri(AppContext.BaseDirectory));
+        var failure = await Assert.That(async () => await reader.OpenReadAsync(new string('a', 1024)))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
     }
 
     [Test]

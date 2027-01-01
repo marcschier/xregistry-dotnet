@@ -4,12 +4,69 @@
 using System.Text.Json;
 using TUnit.Assertions;
 using TUnit.Core;
+using XRegistry.Models;
 using XRegistry.Queries;
 
 namespace XRegistry.Federation.Tests;
 
 public class ProducerModelCatalogOriginTests
 {
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ComposingCatalogsRetainsCyclicAdvertisementsAsDescriptionsOnly(bool producerOwned)
+    {
+        var model = BuiltInRegistryModels.Compile(RegistryModelKind.Registry);
+        var left = new ProducerModelDataSource("left", model);
+        var right = new ProducerModelDataSource("right", model) { ProducerOwned = producerOwned };
+        AddCategory(left, "public", "right", right.Context.Source);
+        AddCategory(right, "public", "left", left.Context.Source);
+        AddCategory(right, "private", "third", "https://unopened.test/registry");
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view",
+            [left.Registration(), right.Registration()], new(new(maxSources: 2)));
+
+        var categories = await view.ReadAsync(RegistryPath.Parse("/categories"));
+        await Assert.That(categories.Metadata.EnumerateObject().Select(p => p.Name))
+            .IsEquivalentTo(["public", "private"], StringComparer.Ordinal);
+        const string collection = "/categories/public/registries";
+        var entries = await view.ReadAsync(RegistryPath.Parse(collection));
+        await Assert.That(entries.Metadata.EnumerateObject().Select(p => p.Name))
+            .IsEquivalentTo(["left", "right"], StringComparer.Ordinal);
+        foreach (var (id, supplier, advertised) in new[] { ("right", left, right), ("left", right, left) })
+        {
+            await Assert.That(entries.Metadata.GetProperty(id).GetProperty("xregurl").GetString())
+                .IsEqualTo(advertised.Context.Source);
+            await Assert.That(entries.MemberOrigins[collection + "/" + id].Context).IsEqualTo(supplier.Context);
+            await Assert.That(supplier.Opens).IsEqualTo(1);
+            await Assert.That(supplier.Reads.All(read => read.Target == "/" ||
+                read.Target.StartsWith("/categories", StringComparison.Ordinal))).IsTrue();
+        }
+    }
+
+    private static void AddCategory(ProducerModelDataSource source, string category, string id, string endpoint)
+    {
+        var group = "/categories/" + category;
+        var path = group + "/registries/" + id;
+        var entities = source.Entities;
+        entities[group] = source.Common(group, "categoryid", category);
+        entities[group]["registriescount"] = 1;
+        entities[group]["registriesurl"] = source.Context.Source + group + "/registries";
+        entities[path] = source.Common(path, "registryid", id);
+        entities[path]["metaurl"] = source.Context.Source + path + "/meta";
+        entities[path]["versionsurl"] = source.Context.Source + path + "/versions";
+        entities[path]["versionscount"] = 1;
+        var meta = entities[path + "/meta"] = source.Common(path + "/meta", "registryid", id);
+        meta["readonly"] = false;
+        meta["defaultversionsticky"] = false;
+        meta["defaultversionid"] = "v1";
+        meta["defaultversionurl"] = source.Context.Source + path + "/versions/v1";
+        var version = entities[path + "/versions/v1"] = source.Common(path + "/versions/v1", "registryid", id);
+        version["versionid"] = "v1";
+        version["isdefault"] = true;
+        version["ancestorid"] = "v1";
+        version["xregurl"] = endpoint;
+    }
+
     [Test]
     public async Task CatalogOriginSurvivesProducerMetadataDocumentAndQueryResultsOutsideCoreMetadata()
     {
@@ -50,8 +107,7 @@ public class ProducerModelCatalogOriginTests
         await using (var view = new ProducerRegistryView(model, root, "view", [registration]))
         {
             var api = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
-            var doc = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"),
-                new ProducerViewOptions { DocumentView = true });
+            var doc = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$doc"));
             var document = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1"));
             using var queryBudget = new RegistryQueryBudget();
             var query = await view.ReadQueryAsync(new RegistryQueryRequest(RegistryPath.Parse("/gs/g/rs"), root),

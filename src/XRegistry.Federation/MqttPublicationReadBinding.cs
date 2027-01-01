@@ -26,15 +26,15 @@ public sealed class MqttPublicationReadBinding : IPublicationReadBinding
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(verifiedModel);
         if (access.Binding != "mqtt" || access.Parameters.Count != 1 ||
-            !access.Parameters.TryGetValue("requesttopic", out var topic) ||
+            !access.Parameters.TryGetValue("topicbase", out var topic) ||
             !reader.MatchesPublicationAccess(access.Endpoint, topic))
         {
             throw new FederationException(FederationErrorCode.PolicyDenied,
-                "Publication access must match the configured MQTT broker and request topic.");
+                "Publication access must match the configured MQTT broker and topic base.");
         }
 
         Access = new("mqtt", access.Endpoint, new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["requesttopic"] = topic }));
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["topicbase"] = topic }));
         _reader = reader;
         _model = verifiedModel;
         _trustRoot = trustRoot;
@@ -49,7 +49,7 @@ public sealed class MqttPublicationReadBinding : IPublicationReadBinding
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var channel = RegistryPath.Parse(channelResource);
-        if (channel is not { Kind: RegistryPathKind.Resource, IsDetails: false, ResourceType: "channels" })
+        if (channel is not { Kind: RegistryPathKind.Resource, HasView: false, ResourceType: "channels" })
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "A Publication channel Resource XID is required.");
         }
@@ -64,13 +64,19 @@ public sealed class MqttPublicationReadBinding : IPublicationReadBinding
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var target = RegistryPath.Parse(version);
-        if (target is not { Kind: RegistryPathKind.Version, IsDetails: false })
+        if (target is not { Kind: RegistryPathKind.Version, HasView: false })
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "A Publication document requires an exact Version XID.");
         }
+        FederationPublicationReadBinding.ValidateDocumentVersion(target, _model);
         var (value, document) = await ReadAsync(version, document: true, cancellationToken).ConfigureAwait(false);
         if (document is null)
         {
+            if (value.TryGetProperty("document", out var wrapper) && wrapper.TryGetProperty("url", out _))
+            {
+                throw new FederationException(FederationErrorCode.PolicyDenied,
+                    "The MQTT publication reader does not follow external document locators.");
+            }
             throw new FederationException(FederationErrorCode.Unavailable, "The MQTT Publication Version did not return retained bytes.");
         }
         RequireSelectedXid(value.GetProperty("metadata"), version);
@@ -106,10 +112,13 @@ public sealed class MqttPublicationReadBinding : IPublicationReadBinding
                 "not_found" => FederationErrorCode.NotFound,
                 "unsupported_operation" => FederationErrorCode.UnsupportedOperation,
                 "invalid_package" => FederationErrorCode.InvalidPackage,
+                "inconsistent_snapshot" => FederationErrorCode.InconsistentSnapshot,
+                "integrity_error" => FederationErrorCode.IntegrityError,
+                "limit_exceeded" => FederationErrorCode.LimitExceeded,
                 _ => FederationErrorCode.Unavailable
             }, "The MQTT Registry rejected the Publication read.");
         }
-        if (reply.MrpcStatus != "200")
+        if (reply.Status != "200")
         {
             throw new FederationException(FederationErrorCode.Unavailable, "The MQTT exchange did not return a Publication result.");
         }

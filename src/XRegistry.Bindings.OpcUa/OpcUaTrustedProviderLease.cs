@@ -59,6 +59,12 @@ public sealed class OpcUaTrustedProviderLease : IOpcUaTrustedProviderLease
         {
             throw new ArgumentException("The target context binding must be 'opcua'.", nameof(context));
         }
+        if (connection.Session.SessionId != connection.VerifiedSessionId ||
+            connection.Session.Endpoint?.SecurityMode is not (MessageSecurityMode.Sign or MessageSecurityMode.SignAndEncrypt))
+        {
+            throw new FederationException(FederationErrorCode.PolicyDenied,
+                "A trusted provider requires the approved Session on a signed channel.");
+        }
 
         this.connection = connection;
         Context = context;

@@ -1,0 +1,254 @@
+{
+  "$schema": "https://xregistry.io/xregistryspecs/core-v1/schemas/model.schema.json",
+  "attributes": {
+    "wotversionprofile": {
+      "type": "string",
+      "required": true,
+      "readonly": true,
+      "strict": true,
+      "enum": ["semver"],
+      "default": "semver"
+    }
+  },
+  "groups": {
+    "thingdescriptiongroups": {
+      "singular": "thingdescriptiongroup",
+      "modelversion": "0.1",
+      "modelcompatiblewith": "https://xregistry.io/xreg/domains/wot/specs/model.json",
+      "description": "Thing Description containers. Each Group holds Thing Descriptions that are related in some application-defined way, such as all Things of a tenant, a fleet or a physical site",
+
+      "attributes": {
+        "*": {
+          "name": "*",
+          "type": "any"
+        }
+      },
+
+      "resources": {
+        "thingdescriptions": {
+          "singular": "thingdescription",
+          "versionmode": "semver",
+          "singleversionroot": true,
+          "modelversion": "0.1",
+          "modelcompatiblewith": "https://xregistry.io/xreg/domains/wot/specs/model.json",
+          "validateformat": true,
+          "validatecompatibility": true,
+          "strictvalidation": false,
+          "description": "A W3C WoT Thing Description, served as a document. Each Version holds one complete WoT-TD 1.1 JSON-LD document; its versionid follows version.instance or is server-generated",
+
+          "attributes": {
+            "versionorigin": {
+              "name": "versionorigin",
+              "type": "string",
+              "required": true,
+              "enum": [ "authored", "generated" ],
+              "strict": true,
+              "readonly": true,
+              "default": "authored",
+              "description": "Server-set origin of the Version id: authored from a SemVer version.instance, or generated as 0.0.0-N."
+            },
+            "format": {
+              "name": "format",
+              "type": "string",
+              "required": true,
+              "enum": [ "JSON-LD/1.1" ],
+              "strict": true,
+              "default": "JSON-LD/1.1",
+              "matchversions": true,
+              "description": "The document format. All Versions of a Thing Description share one format"
+            },
+            "wotid": {
+              "name": "wotid",
+              "type": "string",
+              "required": true,
+              "matchversions": true,
+              "description": "The Producer MUST supply the Version's wotid on creation. If the TD contains id, wotid MUST equal its decoded string without normalization. Otherwise the Producer supplies a stable WoT identifier. All Versions of the Resource share one exact wotid, including case. It MUST NOT encode a revision and is distinct from the Resource's thingdescriptionid."
+            },
+            "derivedfrom": {
+              "name": "derivedfrom",
+              "type": "array",
+              "item": {
+                "type": "string"
+              },
+              "description": "An advisory index of the wotid of the Thing Model identified by this TD's type link. The document's link is authoritative."
+            },
+            "manufacturer": {
+              "type": "string",
+              "readonly": true,
+              "description": "Manufacturer name derived from the stored Thing Description."
+            },
+            "modelname": {
+              "type": "string",
+              "readonly": true,
+              "description": "Textual model identifier derived from the stored Thing Description."
+            },
+            "license": {
+              "name": "license",
+              "type": "string",
+              "description": "The license the document is offered under, as an SPDX license expression or a URL. Advisory provenance metadata"
+            },
+            "publisher": {
+              "name": "publisher",
+              "type": "string",
+              "description": "The organization that published the document. Advisory provenance metadata"
+            },
+            "standardsbody": {
+              "name": "standardsbody",
+              "type": "string",
+              "description": "The standards organization that defines or endorses the document, where one does, for example 'W3C' or 'OPC Foundation'. Advisory provenance metadata"
+            },
+            "canonicalurl": {
+              "name": "canonicalurl",
+              "type": "url",
+              "description": "The canonical upstream location of the document, where it is also published outside this registry. Advisory provenance metadata"
+            },
+            "maturity": {
+              "name": "maturity",
+              "type": "string",
+              "enum": [ "Standard", "Vendor", "Community", "Experimental" ],
+              "strict": true,
+              "description": "How established the document is, letting a Consumer prefer an official definition over an ad hoc one. Advisory provenance metadata that does not affect the semantic identity of the document"
+            },
+            "discovery": {
+              "type": "object",
+              "readonly": true,
+              "description": "An observation of the stored Thing Description bytes.",
+              "attributes": {
+                "url": {
+                  "type": "url",
+                  "required": true,
+                  "description": "The effective source URL at which the stored bytes were observed."
+                },
+                "observedat": {
+                  "type": "timestamp",
+                  "required": true,
+                  "description": "When the observer obtained the stored bytes."
+                },
+                "observerid": {
+                  "type": "string",
+                  "description": "A deployment-assigned identifier for the observing service or system."
+                },
+                "sourcekey": {
+                  "type": "string",
+                  "description": "An opaque stable source key scoped to the identified observer."
+                }
+              }
+            },
+            "*": {
+              "name": "*",
+              "type": "any"
+            }
+          }
+        }
+      }
+    },
+
+    "thingmodelgroups": {
+      "singular": "thingmodelgroup",
+      "modelversion": "0.1",
+      "modelcompatiblewith": "https://xregistry.io/xreg/domains/wot/specs/model.json",
+      "description": "Thing Model containers. Each Group holds Thing Models that are related in some application-defined way, such as all Thing Models published by one vendor or belonging to one product family",
+
+      "attributes": {
+        "*": {
+          "name": "*",
+          "type": "any"
+        }
+      },
+
+      "resources": {
+        "thingmodels": {
+          "singular": "thingmodel",
+          "versionmode": "semver",
+          "singleversionroot": true,
+          "modelversion": "0.1",
+          "modelcompatiblewith": "https://xregistry.io/xreg/domains/wot/specs/model.json",
+          "validateformat": true,
+          "validatecompatibility": true,
+          "strictvalidation": false,
+          "description": "A W3C WoT Thing Model, served as a document. Each Version holds one complete WoT-TM 1.1 JSON-LD document",
+
+          "metaattributes": {
+            "compatibility": {
+              "name": "compatibility",
+              "type": "string",
+              "required": true,
+              "enum": [ "backward", "backward_transitive", "forward", "forward_transitive", "full", "full_transitive" ],
+              "strict": true,
+              "default": "backward"
+            }
+          },
+
+          "attributes": {
+            "versionorigin": {
+              "name": "versionorigin",
+              "type": "string",
+              "required": true,
+              "enum": [ "authored", "generated" ],
+              "strict": true,
+              "readonly": true,
+              "default": "authored",
+              "description": "Server-set origin of the Version id: authored from a SemVer version.model, or generated as 0.0.0-N."
+            },
+            "format": {
+              "name": "format",
+              "type": "string",
+              "required": true,
+              "enum": [ "JSON-LD/1.1" ],
+              "strict": true,
+              "default": "JSON-LD/1.1",
+              "matchversions": true,
+              "description": "The document format. All Versions of a Thing Model share one format"
+            },
+            "wotid": {
+              "name": "wotid",
+              "type": "string",
+              "required": true,
+              "matchversions": true,
+              "description": "The Producer MUST supply the Version's wotid on creation. If the TM contains id, wotid MUST equal its decoded string without normalization. Otherwise the Producer supplies a stable WoT identifier. All Versions of the Resource share one exact wotid, including case. In the SemVer profile, it includes the major version. It is distinct from the Resource's thingmodelid."
+            },
+            "derivedfrom": {
+              "name": "derivedfrom",
+              "type": "array",
+              "item": {
+                "type": "string"
+              },
+              "description": "An advisory index of the wotid values of the Thing Models this TM extends, imports or composes through tm:extends, tm:ref or tm:submodel. The document's references are authoritative."
+            },
+            "license": {
+              "name": "license",
+              "type": "string",
+              "description": "The license the document is offered under, as an SPDX license expression or a URL. Advisory provenance metadata"
+            },
+            "publisher": {
+              "name": "publisher",
+              "type": "string",
+              "description": "The organization that published the document. Advisory provenance metadata"
+            },
+            "standardsbody": {
+              "name": "standardsbody",
+              "type": "string",
+              "description": "The standards organization that defines or endorses the document, where one does, for example 'W3C' or 'OPC Foundation'. Advisory provenance metadata"
+            },
+            "canonicalurl": {
+              "name": "canonicalurl",
+              "type": "url",
+              "description": "The canonical upstream location of the document, where it is also published outside this registry. Advisory provenance metadata"
+            },
+            "maturity": {
+              "name": "maturity",
+              "type": "string",
+              "enum": [ "Standard", "Vendor", "Community", "Experimental" ],
+              "strict": true,
+              "description": "How established the document is, letting a Consumer prefer an official definition over an ad hoc one. Advisory provenance metadata that does not affect the semantic identity of the document"
+            },
+            "*": {
+              "name": "*",
+              "type": "any"
+            }
+          }
+        }
+      }
+    }
+  }
+}

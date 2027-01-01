@@ -32,9 +32,8 @@ public sealed partial class OpcUaSessionAdapter
             throw Invalid("The OPC UA Deployment component must have a local TypeDefinition.");
         }
         var type = Local(component.TypeDefinition);
-        var typeName = await ReadDeploymentTypeNameAsync(type, cancellationToken).ConfigureAwait(false);
-        if (typeName.NamespaceIndex != ns || typeName.Name != "FederationDeploymentType" ||
-            !await IsTypeOrSubtypeAsync(type, ObjectTypeIds.BaseObjectType, cancellationToken).ConfigureAwait(false))
+        if (!await IsTypeOrSubtypeAsync(type, ObjectTypeIds.BaseObjectType, NodeClass.ObjectType, cancellationToken,
+            new QualifiedName("FederationDeploymentType", ns), verifiedSessionId).ConfigureAwait(false))
         {
             throw Invalid("The OPC UA Deployment component has an unexpected ObjectType.");
         }
@@ -95,15 +94,6 @@ public sealed partial class OpcUaSessionAdapter
             throw Invalid("The selected OPC UA deployment component or Method has an unexpected node class or server.");
         }
         return selected[0];
-    }
-
-    private async ValueTask<QualifiedName> ReadDeploymentTypeNameAsync(NodeId node, CancellationToken cancellationToken)
-    {
-        var response = await InvokeAsync(() => session.ReadAsync(new RequestHeader(), 0, TimestampsToReturn.Neither,
-            [new ReadValueId { NodeId = node, AttributeId = Attributes.BrowseName }], cancellationToken)).ConfigureAwait(false);
-        var result = Single(response.Results, static value => value.StatusCode, response.DiagnosticInfos, response.ResponseHeader);
-        return result.WrappedValue.TryGetValue(out QualifiedName name) ? name :
-            throw Invalid("The OPC UA Deployment type has no qualified BrowseName.");
     }
 
     private static ushort FindDeploymentNamespace(NamespaceTable namespaces)

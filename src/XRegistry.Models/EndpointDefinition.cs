@@ -9,6 +9,25 @@ using static XRegistry.Models.EndpointTemplateExpansion;
 
 namespace XRegistry.Models;
 
+/// <summary>Effective encoder and carriage requirements. A null codec means no stream of that kind.</summary>
+public sealed record MediaProducerInput(string Protocol, string StreamFormat, string? VideoCodec, string? AudioCodec);
+
+/// <summary>A trusted connector for one external WebRTC signaling revision or one extension protocol and direction.</summary>
+/// <remarks>The connector defines entry semantics, supported options, authentication, protected transport,
+/// negotiation and teardown. It must check each subsequent destination independently and release partial
+/// sessions on failure. The caller disposes a successfully returned session.</remarks>
+public interface IMediaSessionMapping<TSession> where TSession : class, IAsyncDisposable
+{
+    /// <summary>The exact protocol selector, including any revision.</summary>
+    string Protocol { get; }
+    /// <summary>The supported direction, producer or consumer.</summary>
+    string Usage { get; }
+    /// <summary>The exact HTTPS signaling specification identifier for external WebRTC, otherwise null.</summary>
+    string? SignalingReference { get; }
+    /// <summary>Checks mapping-specific requirements and opens the authorized entry under the connector's policy.</summary>
+    ValueTask<TSession> OpenAsync(EndpointDefinition endpoint, Uri entry, CancellationToken cancellationToken);
+}
+
 /// <summary>An authored Endpoint definition and its independently owned, consumer-resolved metadata.</summary>
 public sealed class EndpointDefinition
 {
@@ -49,6 +68,42 @@ public sealed class EndpointDefinition
     /// <summary>Gets immutable Message candidates from inline and explicitly supplied referenced collections.</summary>
     public IReadOnlyList<EndpointDefinitionMessage> Messages { get; }
 
+    /// <summary>Checks each declared alternative with host policy and returns the first supported one.</summary>
+    /// <remarks>The evaluator must verify configuration sufficiency, including provider-specific extensions,
+    /// independently of runtime credentials. Undefined means no alternatives were supplied, not permission
+    /// to send anonymously. No discovery request is made.</remarks>
+    public JsonElement SelectAuthorization(Func<JsonElement, EndpointAuthorizationDecision> evaluate,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(evaluate);
+        cancellationToken.ThrowIfCancellationRequested();
+        var alternatives = GetProtocolOption("authorization");
+        if (alternatives.ValueKind == JsonValueKind.Undefined || alternatives.GetArrayLength() == 0) { return default; }
+        JsonElement selected = default;
+        var index = 0;
+        foreach (var option in alternatives.EnumerateArray())
+        {
+            var decision = evaluate(option);
+            cancellationToken.ThrowIfCancellationRequested();
+            switch (decision)
+            {
+                case EndpointAuthorizationDecision.Supported:
+                    if (selected.ValueKind == JsonValueKind.Undefined) { selected = option; }
+                    break;
+                case EndpointAuthorizationDecision.Unsupported:
+                    break;
+                case EndpointAuthorizationDecision.Invalid:
+                    throw Error("invalid_attribute", "/protocoloptions/authorization/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        "The alternative must identify an authorization mechanism and provider without unrelated data.");
+                default:
+                    throw new InvalidOperationException("The authorization evaluator returned an unknown decision.");
+            }
+            index++;
+        }
+        return selected.ValueKind != JsonValueKind.Undefined ? selected :
+            throw Error("unsupported_operation", "/protocoloptions/authorization", "No authorization alternative is supported.");
+    }
+
     /// <summary>Selects an exact Message ID without fetching, inheritance, or runtime-message inference.</summary>
     /// <remarks>
     /// Null searches the complete combined set; an empty Group reference selects the inline collection.
@@ -84,6 +139,41 @@ public sealed class EndpointDefinition
         return selected ?? throw Error("message_not_found", "/messages", "The requested Message ID does not exist in the selected complete set.");
     }
 
+    /// <summary>Checks a producer's selected Message, representation type and payload before the host sends it.</summary>
+    /// <remarks>Materialize the exact metadata returned by SelectMessage. Supply decoded payload bytes, not a
+    /// structured envelope. The validator must authorize and resolve the selected schema object and check the
+    /// payload against it. Keep the bytes stable through validation and delivery. No transport is invoked.</remarks>
+    public async ValueTask ValidatePublicationAsync(string messageId, MessagePropertyBinding binding,
+        ReadOnlyMemory<byte> payload, string? contentType,
+        Func<MessagePropertyBinding, ReadOnlyMemory<byte>, CancellationToken, ValueTask<bool>>? validatePayload = null,
+        string? groupReference = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        cancellationToken.ThrowIfCancellationRequested();
+        var endpoint = Resolved.RootElement;
+        if (!endpoint.GetProperty("usage").EnumerateArray().Any(static role => role.ValueEquals("producer")))
+        {
+            throw Error("invalid_attribute", "/usage", "Only a producer Endpoint accepts a Message for publication.");
+        }
+        var selected = SelectMessage(messageId, groupReference, cancellationToken);
+        EndpointDefinitionMessageSet.ValidatePublication(endpoint, selected, binding, contentType, cancellationToken);
+        var metadata = binding.Constraints.Metadata.RootElement;
+        if (validatePayload is null)
+        {
+            if (binding.Constraints.DataSchema.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ||
+                binding.Constraints.DataSchemaUri is not null ||
+                metadata.TryGetProperty("dataschemaxid", out var xid) && xid.ValueKind != JsonValueKind.Null ||
+                binding.Values.RootElement.TryGetProperty("/envelopemetadata/dataschema", out _))
+            {
+                throw Error("invalid_attribute", "/dataschema", "A schema-bound Message requires a payload validator.");
+            }
+            return;
+        }
+        var valid = await validatePayload(binding, payload, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!valid) { throw Error("invalid_attribute", "/dataschema", "The payload does not satisfy the selected Message definition."); }
+    }
+
     /// <summary>Gets a resolved option or its specified default; an unspecified option without a default is Undefined.</summary>
     public JsonElement GetProtocolOption(string name)
     {
@@ -110,21 +200,135 @@ public sealed class EndpointDefinition
         return (tcUrl, application, streamName, producer ? "publish" : "play", producer ? "live" : null);
     }
 
-    /// <summary>Gets the listener address and optional Stream ID for an SRT live caller.</summary>
+    /// <summary>Prepares the authorized listener address and optional Stream ID for an SRT live caller.</summary>
+    /// <param name="addressIndex">The selected address in the materialized Endpoint.</param>
+    /// <param name="authorizeRoute">Checks the listener and public Stream ID together, including any routing requirement.</param>
     /// <remarks>
     /// Both producers and consumers initiate the connection. A null Stream ID means the option
     /// was omitted; a present string is passed unchanged. No credentials or native options are inferred.
     /// </remarks>
-    public (Uri Listener, string? StreamId) GetSrtLiveCallerRoute(int addressIndex)
+    public (Uri Listener, string? StreamId) GetSrtLiveCallerRoute(int addressIndex, Func<Uri, string?, bool> authorizeRoute)
     {
+        ArgumentNullException.ThrowIfNull(authorizeRoute);
         if (Protocol != "SRT")
         {
             throw Error("invalid_attribute", "/protocol", "An SRT live caller route requires the SRT selector.");
         }
         var entry = GetMediaEntryUri(addressIndex);
-        var listener = EndpointDefinitionSemantics.GetMediaListenerAuthority(entry, addressIndex, "SRT");
+        var authority = EndpointDefinitionSemantics.GetMediaListenerAuthority(entry, addressIndex, "SRT");
+        var listener = new Uri(authority, UriKind.Absolute);
         var streamId = GetProtocolOption("streamid");
-        return (new Uri(listener, UriKind.Absolute), streamId.ValueKind == JsonValueKind.Undefined ? null : streamId.GetString());
+        var id = streamId.ValueKind == JsonValueKind.Undefined ? null : streamId.GetString();
+        if (!authorizeRoute(listener, id))
+        {
+            throw new UnauthorizedAccessException("The SRT listener and Stream ID are not authorized.");
+        }
+        return (listener, id);
+    }
+
+    /// <summary>Opens an explicitly bound external signaling or extension session. Never discovers a connector from a URL.</summary>
+    /// <remarks>Supply a trusted implementation and a separate entry authorization policy. A fixed Media
+    /// or messaging protocol cannot be reinterpreted as an extension. No alternative is tried on failure.</remarks>
+    public async ValueTask<TSession> OpenMappedMediaSessionAsync<TSession>(int addressIndex,
+        IMediaSessionMapping<TSession> mapping, Func<Uri, bool> authorizeEntry,
+        CancellationToken cancellationToken = default) where TSession : class, IAsyncDisposable
+    {
+        ArgumentNullException.ThrowIfNull(mapping);
+        ArgumentNullException.ThrowIfNull(authorizeEntry);
+        cancellationToken.ThrowIfCancellationRequested();
+        var protocol = Protocol;
+        if (string.IsNullOrEmpty(protocol) || protocol != mapping.Protocol ||
+            protocol != "WebRTC" && EndpointDefinitionSemantics.IsKnownProtocol(protocol))
+        {
+            throw Error("unsupported_operation", "/protocol", "The supplied mapping cannot handle this protocol.");
+        }
+        if (protocol == "WebRTC")
+        {
+            if (!GetProtocolOption("signaling").ValueEquals("external") ||
+                !GetProtocolOption("signalingreference").ValueEquals(mapping.SignalingReference))
+            {
+                throw Error("unsupported_operation", "/protocoloptions/signalingreference",
+                    "An exact external signaling revision is required.");
+            }
+        }
+        else if (mapping.SignalingReference is not null)
+        {
+            throw Error("unsupported_operation", "/protocol", "External WebRTC signaling does not define this protocol.");
+        }
+        if (MediaEndpointSemantics.ValidateMediaUsage(Resolved.RootElement, cancellationToken) != mapping.Usage)
+        {
+            throw Error("unsupported_operation", "/usage", "The mapping does not support the selected media direction.");
+        }
+        if (Resolved.RootElement.TryGetProperty("protocoloptions", out var options))
+        {
+            EndpointDefinitionSemantics.RejectNestedCredentials(options, "/protocoloptions", cancellationToken);
+        }
+        if (!Uri.TryCreate(GetMediaEntryUri(addressIndex), UriKind.Absolute, out var entry))
+        {
+            throw Error("invalid_attribute", "/protocoloptions/endpoints", "The mapping requires an absolute entry URI.");
+        }
+        if (!authorizeEntry(entry)) { throw new UnauthorizedAccessException("The media session entry is not authorized."); }
+        cancellationToken.ThrowIfCancellationRequested();
+        return await mapping.OpenAsync(this, entry, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The media connector returned no session.");
+    }
+
+    /// <summary>Checks the actual outgoing stream inventory against the materialized producer and host admission policy.</summary>
+    /// <remarks>Supply one identifier per elementary stream. The policy must recognize each identifier and
+    /// confirm native carriage, receiver support and downstream compatibility. It must not substitute codecs.
+    /// This does not negotiate signaling, open a connection or inspect encoded bytes.</remarks>
+    public MediaProducerInput ValidateMediaInput(string streamFormat, IReadOnlyList<string> videoStreams,
+        IReadOnlyList<string> audioStreams, Func<MediaProducerInput, bool> admit)
+    {
+        ArgumentNullException.ThrowIfNull(streamFormat);
+        ArgumentNullException.ThrowIfNull(videoStreams);
+        ArgumentNullException.ThrowIfNull(audioStreams);
+        ArgumentNullException.ThrowIfNull(admit);
+        var protocol = Protocol;
+        if (protocol is null || !MediaEndpointSemantics.IsDraftMediaProtocol(protocol) ||
+            !MediaEndpointSemantics.IsProducer(Resolved.RootElement))
+        {
+            throw Error("invalid_attribute", "/usage", "A Media producer Endpoint is required.");
+        }
+        if (!GetProtocolOption("streamformat").ValueEquals(streamFormat))
+        {
+            throw Error("invalid_attribute", "/protocoloptions/streamformat", "The configured carriage differs from the Endpoint.");
+        }
+        var input = new MediaProducerInput(protocol, streamFormat,
+            Check("videocodec", videoStreams), Check("audiocodec", audioStreams));
+        if (!admit(input))
+        {
+            throw Error("unsupported_operation", "/protocoloptions", "The configured media input is not supported by this path.");
+        }
+        return input;
+
+        string? Check(string option, IReadOnlyList<string> streams)
+        {
+            var codec = GetProtocolOption(option).GetString()!;
+            if (codec == "none" ? streams.Count != 0 : streams.Count != 1 || streams[0] != codec)
+            {
+                throw Error("invalid_attribute", "/protocoloptions/" + option,
+                    "The stream count or codec differs from the effective producer declaration.");
+            }
+            return codec == "none" ? null : codec;
+        }
+    }
+
+    /// <summary>Authorizes the selected MPEG-TS UDP destination without opening a socket or joining a group.</summary>
+    public Uri GetMpegTsUdpDestination(int addressIndex, Func<Uri, bool> authorizeDestination)
+    {
+        ArgumentNullException.ThrowIfNull(authorizeDestination);
+        if (Protocol != "MPEGTS-UDP")
+        {
+            throw Error("invalid_attribute", "/protocol", "A UDP transport stream requires the MPEGTS-UDP selector.");
+        }
+        var address = EndpointDefinitionSemantics.GetMediaListenerAuthority(GetMediaEntryUri(addressIndex), addressIndex, Protocol);
+        var destination = new Uri(address, UriKind.Absolute);
+        if (!authorizeDestination(destination))
+        {
+            throw new UnauthorizedAccessException("The MPEG-TS UDP destination is not authorized.");
+        }
+        return destination;
     }
 
     internal string GetMediaEntryUri(int addressIndex)
@@ -134,7 +338,11 @@ public sealed class EndpointDefinition
         {
             throw new ArgumentOutOfRangeException(nameof(addressIndex), "Select an address declared by the Endpoint.");
         }
-        return addresses[addressIndex].GetProperty("uri").GetString()!;
+        if (!addresses[addressIndex].TryGetProperty("uri", out var uri) || uri.ValueKind != JsonValueKind.String)
+        {
+            throw Error("invalid_attribute", "/protocoloptions/endpoints", "The selected address must supply a URI.");
+        }
+        return uri.GetString()!;
     }
 
     /// <summary>Returns the leading whole transport packets for one MPEG-TS UDP datagram or SRT live payload.</summary>
@@ -203,6 +411,28 @@ public sealed class EndpointDefinition
         {
             throw new ArgumentException("The receiver must advertise an active, clear RTP mapping for MPEG-TS.", nameof(mapping));
         }
+        return WriteTransportStreamPacket(mapping.PayloadType, packets, destination, sequenceNumber, timestamp,
+            synchronizationSource, timestampDiscontinuity);
+    }
+
+    /// <summary>Writes clear RFC 2250 RTP for a recording track announced as static MP2T payload 33.</summary>
+    /// <remarks>Use after RTSP/1.0 SETUP and RECORD. The caller supplies a muxed program including PAT and
+    /// PMT, the 90 kHz timestamp of the first payload byte, and a receiver configured for the program.</remarks>
+    public int WriteRtspMpegTsRtpPacket(ReadOnlySpan<byte> packets, Span<byte> destination, ushort sequenceNumber,
+        uint timestamp, uint synchronizationSource, bool timestampDiscontinuity)
+    {
+        if (Protocol != "RTSP/1.0" || !MediaEndpointSemantics.IsProducer(Resolved.RootElement) ||
+            !GetProtocolOption("streamformat").ValueEquals("rtp-mpegts"))
+        {
+            throw Error("invalid_attribute", "/protocoloptions/streamformat", "This operation requires an RTSP/1.0 MPEG-TS producer.");
+        }
+        return WriteTransportStreamPacket(33, packets, destination, sequenceNumber, timestamp,
+            synchronizationSource, timestampDiscontinuity);
+    }
+
+    private static int WriteTransportStreamPacket(int payloadType, ReadOnlySpan<byte> packets, Span<byte> destination,
+        ushort sequenceNumber, uint timestamp, uint synchronizationSource, bool timestampDiscontinuity)
+    {
         const int headerBytes = 12;
         if (destination.Length < headerBytes + 188)
         {
@@ -211,7 +441,7 @@ public sealed class EndpointDefinition
 
         var payload = SelectMpegTsPackets(packets, destination.Length - headerBytes, int.MaxValue);
         payload.CopyTo(destination[headerBytes..]);
-        WriteRtpHeader(destination, mapping.PayloadType, sequenceNumber, timestamp, synchronizationSource, timestampDiscontinuity);
+        WriteRtpHeader(destination, payloadType, sequenceNumber, timestamp, synchronizationSource, timestampDiscontinuity);
         return headerBytes + payload.Length;
     }
 
@@ -293,6 +523,37 @@ public sealed class EndpointDefinition
         BinaryPrimitives.WriteUInt16BigEndian(destination[2..4], sequenceNumber);
         BinaryPrimitives.WriteUInt32BigEndian(destination[4..8], timestamp);
         BinaryPrimitives.WriteUInt32BigEndian(destination[8..12], synchronizationSource);
+    }
+
+    /// <summary>Writes one complete AAC-LC access unit in a clear RFC 3640 AAC-hbr packet.</summary>
+    /// <remarks>Pass raw encoded audio without ADTS headers and the encoder's two-byte AudioSpecificConfig.
+    /// Supports mono or stereo, 1024 samples per frame and no interleaving or fragmentation.</remarks>
+    public int WriteAacRtpPacket(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> audioSpecificConfig,
+        ReadOnlySpan<byte> accessUnit, Span<byte> destination, ushort sequenceNumber, uint timestamp, uint synchronizationSource,
+        byte? profileLevelId = null)
+    {
+        ArgumentNullException.ThrowIfNull(mapping);
+        if (Protocol != "RTP/2" || !MediaEndpointSemantics.IsProducer(Resolved.RootElement) ||
+            GetProtocolOption("streamformat").GetString() != "rtp" || GetProtocolOption("audiocodec").GetString() != "AAC")
+        {
+            throw Error("invalid_attribute", "/protocoloptions/audiocodec", "This operation requires an RTP/2 AAC producer.");
+        }
+        var clockRate = MediaRtpSessionDescription.ValidateAacHighBitRate(mapping, audioSpecificConfig, profileLevelId);
+        if (!mapping.CanReceive || mapping.MediaKind != "audio" || mapping.PayloadType < 96 ||
+            !IsClearRtpMapping(mapping, "MPEG4-GENERIC", clockRate))
+        {
+            throw new ArgumentException("The receiver must advertise an active clear MPEG4-GENERIC audio mapping.", nameof(mapping));
+        }
+        if (accessUnit.Length is 0 or > 8191) { throw new ArgumentOutOfRangeException(nameof(accessUnit)); }
+        if (destination.Length < 16 + accessUnit.Length)
+        {
+            throw new ArgumentException("The destination must fit one complete AAC access unit and its headers.", nameof(destination));
+        }
+        accessUnit.CopyTo(destination[16..]);
+        WriteRtpHeader(destination, mapping.PayloadType, sequenceNumber, timestamp, synchronizationSource, true);
+        BinaryPrimitives.WriteUInt16BigEndian(destination[12..], 16);
+        BinaryPrimitives.WriteUInt16BigEndian(destination[14..], (ushort)(accessUnit.Length << 3));
+        return 16 + accessUnit.Length;
     }
 
     /// <summary>Writes one clear RTP packet carrying one encoded Opus packet.</summary>
@@ -558,7 +819,35 @@ public sealed class EndpointDefinition
     /// Does not fetch SDP.
     /// </remarks>
     public IReadOnlyList<MediaRtpPayloadMapping> ReadPublicRtpSessionDescription(string description,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ReadRtpMappings(description, MediaRtpSessionDescription.Mode.Rtp, cancellationToken);
+
+    /// <summary>Checks a public RTP/2 description for native SRTP and SRTCP setup under an independent key agreement.</summary>
+    /// <remarks>Only RTP/SAVP and RTP/SAVPF are accepted for enabled sections. The caller must authorize
+    /// every media and control destination and confirm out-of-band key provisioning for the entire session.
+    /// No keys are read from the description and no packet protection or network I/O is performed here.</remarks>
+    public IReadOnlyList<MediaRtpPayloadMapping> AuthorizeProtectedRtpSession(string description,
+        Func<IReadOnlyList<MediaRtpPayloadMapping>, bool> authorizeSetup, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(authorizeSetup);
+        var mappings = ReadRtpMappings(description, MediaRtpSessionDescription.Mode.Srtp, cancellationToken);
+        var producer = MediaEndpointSemantics.IsProducer(Resolved.RootElement);
+        var active = mappings.Where(mapping => producer ? mapping.CanReceive : mapping.CanSend).ToArray();
+        if (active.Length == 0)
+        {
+            throw Error("unsupported_operation", "/protocoloptions/sessiondescription",
+                "The protected RTP session has no active mapping for this direction.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var selected = Array.AsReadOnly(active);
+        var authorized = authorizeSetup(selected);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!authorized) { throw new UnauthorizedAccessException("The protected RTP session setup is not authorized."); }
+        return selected;
+    }
+
+    private IReadOnlyList<MediaRtpPayloadMapping> ReadRtpMappings(string description, MediaRtpSessionDescription.Mode mode,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(description);
         RequireRtpDescriptionProtocol();
@@ -567,7 +856,7 @@ public sealed class EndpointDefinition
             producer ? GetProtocolOption("streamformat").GetString() : null,
             producer ? GetProtocolOption("videocodec").GetString() : null,
             producer ? GetProtocolOption("audiocodec").GetString() : null,
-            MediaRtpSessionDescription.Mode.Rtp, cancellationToken);
+            mode, cancellationToken);
     }
 
     /// <summary>Prepares a GET for the advertised public RTP session description.</summary>
@@ -639,8 +928,8 @@ public sealed class EndpointDefinition
     /// <summary>Checks bounded authored Endpoint metadata without bindings, substitution, defaults, or acquisition.</summary>
     /// <remarks>
     /// Applies common Endpoint rules, literal known option JSON kinds, structural record names, and Level-1
-    /// expression syntax. String enums, numeric protocol constraints, addresses and other consumer-only
-    /// obligations remain the responsibility of <see cref="Materialize"/>.
+    /// expression syntax. Media selectors also check literal addresses. Consumer protocol constraints
+    /// and addresses containing templates are checked by <see cref="Materialize"/>.
     /// </remarks>
     public static void ValidateAuthored(RegistryJson authored, EndpointTemplateOptions? options = null,
         CancellationToken cancellationToken = default)
@@ -654,12 +943,12 @@ public sealed class EndpointDefinition
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(authored);
-        ValidateAuthored(authored, options, cancellationToken);
+        ValidateAuthoredElement(authored.RootElement, options, cancellationToken, media: true);
         MediaEndpointSemantics.Validate(authored.RootElement, resolved: false, cancellationToken);
     }
 
     internal static void ValidateAuthoredElement(JsonElement authored, EndpointTemplateOptions? options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool media = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         options ??= new EndpointTemplateOptions();
@@ -670,8 +959,8 @@ public sealed class EndpointDefinition
         EndpointDefinitionSemantics.ValidateCommonEnvelopeOptions(bounded.RootElement);
         EndpointTemplateExpansion.ValidateAuthored(bounded, options, cancellationToken);
         EndpointDefinitionSemantics.ValidateOptionShapes(bounded.RootElement, options.JsonLimits, resolved: false, cancellationToken);
-        EndpointDefinitionSemantics.ValidateAuthoredAddressShapes(bounded.RootElement,
-            new EndpointDefinitionEvaluation(options, cancellationToken));
+        EndpointDefinitionSemantics.ValidateAuthoredConnectionOptions(bounded.RootElement,
+            new EndpointDefinitionEvaluation(options, cancellationToken), media);
         cancellationToken.ThrowIfCancellationRequested();
     }
 

@@ -11,6 +11,55 @@ namespace XRegistry.Server.Tests;
 public class LifecycleTests
 {
     [Test]
+    [Arguments("/teams", """{"g":{"notes":{"":{}}}}""")]
+    [Arguments("/teams/g/notes", """{"n":{"versions":{"":{}}}}""")]
+    [Arguments("/teams/g/notes/n/versions", """{"v":{"noteid":false,"versionid":"v"}}""")]
+    public async Task CollectionDeleteIgnoresUnrelatedAttributes(string path, string body)
+    {
+        var engine = Create();
+        await Send(engine, RegistryAction.Replace, "/teams/g/notes/n/versions/v", "{}");
+        await Send(engine, RegistryAction.Delete, path, body);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/teams/g/notes/n/versions/v"), "not_found");
+    }
+
+    [Test]
+    [Arguments("/teams", "teamid")]
+    [Arguments("/teams/g/notes", "noteid")]
+    [Arguments("/teams/g/notes/n/versions", "versionid")]
+    public async Task CollectionDeleteChecksMemberIdentityEvenWhenTheKeyIsAbsent(string path, string id)
+    {
+        var engine = Create();
+        const string version = "/teams/g/notes/n/versions/v";
+        await Send(engine, RegistryAction.Replace, version, "{}");
+        await ExpectCode(() => Send(engine, RegistryAction.Delete, path,
+            $$$"""{"absent":{"{{{id}}}":"other"}}"""), "mismatched_id");
+        await Send(engine, RegistryAction.Delete, path, $$$"""{"absent":{"{{{id}}}":"absent"}}""");
+        await Assert.That((await Send(engine, RegistryAction.Read, version)).Metadata!.RootElement.GetProperty("versionid").GetString())
+            .IsEqualTo("v");
+    }
+
+    [Test]
+    [Arguments("/teams/g", "inline", "missing", "bad_inline")]
+    [Arguments("/teams/g", "filter", "name!x", "bad_filter")]
+    [Arguments("/teams/g", "sort", "name", "sort_noncollection")]
+    [Arguments("/teams", "sort", "name=sideways", "bad_sort")]
+    public async Task InvalidProjectionFlagsCannotBypassValidationWithoutAResponseBody(
+        string path, string name, string value, string code)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: store);
+        await Send(engine, RegistryAction.Replace, "/teams/g", "{}");
+        using var before = await store.ReadSnapshotAsync();
+        foreach (var action in new[] { RegistryAction.Options, RegistryAction.Delete })
+        {
+            await ExpectCode(() => Send(engine, action, path, null, new KeyValuePair<string, string?>(name, value)), code);
+        }
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find("/teams/g")).IsNotNull();
+    }
+
+    [Test]
     public async Task PostCollectionsReturnsOnlyProcessedChildrenAndDeleteGuardsAreAtomic()
     {
         var engine = Create();
@@ -532,14 +581,27 @@ public class LifecycleTests
     [Test]
     public async Task ResponsePreparationFailureDoesNotCommit()
     {
-        var engine = Create();
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: store);
+        using var before = await store.ReadSnapshotAsync();
+        string? candidateId = null;
         await ExpectCode(() => engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/teams/g"))
         {
-            Metadata = RegistryJson.Parse("{}")
+            Metadata = RegistryJson.Parse("""{"notes":{"n":{"name":"nested"}}}""")
         }, new RegistryOperationContext(Writer().Caller)
         {
-            PrepareResponseAsync = static (_, _) => throw new RegistryException(new("header_error", "", "Rejected pre-publication."))
+            PrepareResponseAsync = (response, _) =>
+            {
+                candidateId = response.CorrelationId;
+                throw new RegistryException(new("header_error", "", "Rejected pre-publication."));
+            }
         }), "header_error");
+        await Assert.That(candidateId).IsNotNull();
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find("/teams/g/notes/n")).IsNull();
+        await Assert.That(after.Find("$events/" + candidateId)).IsNull();
+        await Assert.That(after.Find("$correlations/" + candidateId)).IsNull();
         await Assert.That((await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement.GetProperty("teamscount").GetInt32()).IsEqualTo(0);
     }
 

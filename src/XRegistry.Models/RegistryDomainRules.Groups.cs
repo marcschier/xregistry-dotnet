@@ -36,7 +36,7 @@ public static partial class RegistryDomainRules
         {
             var selected = OptionalText(message, "protocol", "/protocol");
             // An unbound Message can use the Group's protocol without materializing its own selector.
-            if (selected is not null && !string.Equals(CanonicalProtocol(protocol), CanonicalProtocol(selected), StringComparison.OrdinalIgnoreCase))
+            if (selected is not null && !RegistryCaseFolding.SelectorComparer.Equals(protocol, selected))
             {
                 throw Invalid("The Message protocol must agree with its owning Group.", "/protocol");
             }
@@ -46,7 +46,7 @@ public static partial class RegistryDomainRules
             var selected = OptionalText(message, "envelope", "/envelope");
             var matches = selected is not null && (group.Annotations.ModelCompatibleWith == EndpointModelUri
                 ? RefinesEnvelope(envelope, selected)
-                : string.Equals(envelope, selected, StringComparison.OrdinalIgnoreCase));
+                : RegistryCaseFolding.SelectorComparer.Equals(envelope, selected));
             if (!matches)
             {
                 throw Invalid("The Message envelope must satisfy its owning Group's envelope constraint.", "/envelope");
@@ -54,20 +54,13 @@ public static partial class RegistryDomainRules
         }
     }
 
-    private static string CanonicalProtocol(string protocol) => AsciiCase.ToUpper(protocol) switch
-    {
-        "AMQP" => "AMQP/1.0",
-        "MQTT" => "MQTT/5.0",
-        _ => protocol
-    };
-
     private static bool RefinesEnvelope(string parent, string child)
     {
         var parentSeparator = parent.IndexOf('/', StringComparison.Ordinal);
         var childSeparator = child.IndexOf('/', StringComparison.Ordinal);
         var parentName = parentSeparator < 0 ? parent : parent[..parentSeparator];
         var childName = childSeparator < 0 ? child : child[..childSeparator];
-        if (!string.Equals(parentName, childName, StringComparison.OrdinalIgnoreCase))
+        if (!RegistryCaseFolding.SelectorComparer.Equals(parentName, childName))
         {
             return false;
         }
@@ -81,7 +74,8 @@ public static partial class RegistryDomainRules
         }
         var parentVersion = parent[(parentSeparator + 1)..];
         var childVersion = child[(childSeparator + 1)..];
-        return string.Equals(parentVersion, childVersion, StringComparison.OrdinalIgnoreCase) ||
-            childVersion.StartsWith(parentVersion + ".", StringComparison.OrdinalIgnoreCase);
+        return RegistryCaseFolding.SelectorComparer.Equals(parentVersion, childVersion) ||
+            childVersion.Length > parentVersion.Length && childVersion[parentVersion.Length] == '.' &&
+            RegistryCaseFolding.SelectorComparer.Equals(parentVersion, childVersion[..parentVersion.Length]);
     }
 }

@@ -27,8 +27,8 @@ internal static partial class EndpointDefinitionSemantics
 
     internal static string CanonicalProtocol(string value) => AsciiCase.ToUpper(value) switch
     {
-        "AMQP" or "AMQP/1.0" => "AMQP/1.0",
-        "MQTT" or "MQTT/5.0" => "MQTT/5.0",
+        "AMQP/1.0" => "AMQP/1.0",
+        "MQTT/5.0" => "MQTT/5.0",
         "MQTT/3.1.1" => "MQTT/3.1.1",
         "HTTP" => "HTTP",
         "KAFKA" => "KAFKA",

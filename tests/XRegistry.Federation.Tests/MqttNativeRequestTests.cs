@@ -11,10 +11,66 @@ namespace XRegistry.Federation.Tests;
 public sealed class MqttNativeRequestTests
 {
     [Test]
-    [Arguments("""{"operation":"read","target":"invalid","body":null}""", "bad_request")]
-    [Arguments("""{"operation":"options","target":"invalid","body":{}}""", "bad_request")]
+    [Arguments("read/", "{}", "/", null, false)]
+    [Arguments("model/read", """{"body":null}""", "/", "model", false)]
+    [Arguments("document/read/gs/%67/rs/r", """{"body":{}}""", "/gs/%67/rs/r", null, true)]
+    [Arguments("read/discovery/main", "", "/discovery/main", null, false)]
+    public async Task RoutingRetainsTheExactTargetAndOmitsEmptyArguments(string route, string body, string target,
+        string? surface, bool document)
+    {
+        var request = MqttNativeRequest.Decode("site/Line%2F1", "site/Line%2F1/" + route, Encoding.UTF8.GetBytes(body), new());
+        await Assert.That(request.AuthoredTarget).IsEqualTo(target);
+        await Assert.That(request.Surface).IsEqualTo(surface);
+        await Assert.That(request.DocumentView).IsEqualTo(document);
+        await Assert.That(request.Body.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task NativeTopicLimitCountsTheCompleteUtf8RouteWithoutReencodingTheTarget()
+    {
+        const string suffix = "/read/gs/g/rs/%41/versions/v";
+        var prefix = "\u00e9/" + new string('a', ushort.MaxValue - 3 - suffix.Length);
+        var target = "/gs/g/rs/%41/versions/v";
+        var exact = MqttNativeRequest.Topic(prefix, "read", target, null, false);
+        await Assert.That(exact).IsEqualTo(prefix + suffix);
+        await Assert.That(Encoding.UTF8.GetByteCount(exact)).IsEqualTo(ushort.MaxValue);
+        var failure = await Assert.That(() => MqttNativeRequest.Topic(prefix, "read", target + "1", null, false))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("bad_request");
+    }
+
+    [Test]
+    [Arguments("read/gs/.", "malformed_xid")]
+    [Arguments("read/gs/..", "malformed_xid")]
+    [Arguments("read/gs/g#fragment", "malformed_xid")]
+    [Arguments("read/gs/g$doc", "malformed_xid")]
+    [Arguments("read/gs/g?doc", "malformed_xid")]
+    [Arguments("read/gs/g/", "malformed_xid")]
+    [Arguments("read//gs", "malformed_xid")]
+    [Arguments("model/read/", "bad_request")]
+    [Arguments("document/", "bad_request")]
+    [Arguments("process/gs/g", "unsupported_operation")]
+    public async Task NativeTopicsRejectMisplacedServiceTargetsAndHttpSuffixes(string route, string code)
+    {
+        var failure = await Assert.That(() => MqttNativeRequest.Decode("site", "site/" + route, [], new()))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo(code);
+    }
+
+    [Test]
+    [Arguments("""{"operation":"read","target":"invalid","body":null}""", "malformed_xid")]
+    [Arguments("""{"operation":"options","target":"invalid","body":{}}""", "malformed_xid")]
+    [Arguments("""{"operation":"delete","target":"/gs/g/rs","body":{"a":{"epoch":1}}}""", "misplaced_epoch")]
     [Arguments("""{"operation":"read","target":"invalid","flags":{"limit":5}}""", "bad_request")]
+    [Arguments("""{"operation":"read","target":"invalid","flags":{"unknown":true}}""", "bad_request")]
+    [Arguments("""{"operation":"read","target":"invalid","flags":{"binary":false}}""", "bad_request")]
+    [Arguments("""{"operation":"read","target":"invalid","flags":{"collections":false}}""", "bad_request")]
     [Arguments("""{"operation":"read","target":"invalid","flags":{"doc":false}}""", "bad_request")]
+    [Arguments("""{"operation":"read","target":"invalid","page":{}}""", "bad_request")]
+    [Arguments("""{"operation":"read","target":"invalid","page":{"cursor":""}}""", "bad_request")]
+    [Arguments("""{"operation":"read","target":"invalid","page":{"limit":0}}""", "bad_request")]
+    [Arguments("""{"operation":"read","target":"invalid","page":{"limit":-1}}""", "bad_request")]
+    [Arguments("""{"operation":"read","target":"invalid","page":{"limit":1.0}}""", "bad_request")]
     [Arguments("""{"operation":"read","target":"invalid","page":{"limit":1e0}}""", "bad_request")]
     [Arguments("""{"operation":"read","target":"invalid","page":{"limit":"10"}}""", "bad_request")]
     [Arguments("""{"operation":"read","target":"invalid","page":{"limit":18446744073709551616}}""", "bad_request")]
@@ -25,16 +81,16 @@ public sealed class MqttNativeRequestTests
     [Arguments("""{"operation":"read","target":"/gs/g","surface":"model"}""", "bad_request")]
     [Arguments("""{"operation":"delete","target":"/gs/g","view":"document"}""", "bad_request")]
     [Arguments("""{"operation":"delete","target":"/gs/g","body":{}}""", "bad_request")]
+    [Arguments("""{"operation":"delete","target":"/gs/g","body":null}""", "bad_request")]
     [Arguments("""{"operation":"delete","target":"/gs","page":{"cursor":"x"}}""", "bad_request")]
     [Arguments("""{"operation":"read","target":"/gs/g","page":{"cursor":"x"}}""", "pagination_noncollection")]
     [Arguments("""{"operation":"read","target":"/gs/g","flags":{"epoch":3}}""", "bad_flag")]
     [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":"AB=="}}}""", "bad_request")]
     [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":"","url":"https://example.test/a"}}}""", "bad_request")]
-    [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":"","contenttype":"text/*"}}}""", "bad_request")]
-    [Arguments("""{"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","body":{"document":{"base64":"","contenttype":"text/plain; charset"}}}""", "bad_request")]
-    [Arguments("""{"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","body":{"document":{"base64":"","contenttype":"text/plain; p=one; P=two"}}}""", "bad_request")]
-    [Arguments("""{"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","body":{"document":{"base64":"","contenttype":"text/plain; name=\"caf\u00e9\""}}}""", "bad_request")]
-    [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":""},"metadata":{"contenttype":"text/plain"}}}""", "bad_request")]
+    [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":"","contenttype":"text/*"}}}""", "malformed_xid")]
+    [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":"","contenttype":null}}}""", "bad_request")]
+    [Arguments("""{"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","body":{"document":{"base64":"","contenttype":42}}}""", "bad_request")]
+    [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":""},"metadata":{"contenttype":"text/plain"}}}""", "malformed_xid")]
     [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"url":"../invalid%XX"}}}""", "bad_request")]
     [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":"AP8="}}}""", "malformed_xid")]
     public async Task BindingShapeErrorsPrecedeTargetAndApplicabilityErrors(string json, string expected)

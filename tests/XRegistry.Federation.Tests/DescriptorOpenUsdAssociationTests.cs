@@ -11,8 +11,8 @@ public sealed class DescriptorOpenUsdAssociationTests
     private const string AssetUrl = "https://assets.example/pump%2Fversion";
     private const string Version = "/descriptorgroups/assets/descriptors/pump/versions/1";
     private const string AssetMetadata = """
-        {"xid":"/descriptorgroups/assets/descriptors/pump","descriptorid":"pump","versionid":"1","entries":{
-          "geometry":{"class":"usdasset","url":"https://assets.example/pump%2Fversion","primpath":"/Pump"}
+        {"xid":"/descriptorgroups/assets/descriptors/pump","descriptorid":"pump","versionid":"1","usdasset":{
+          "geometry":{"url":"https://assets.example/pump%2Fversion","primpath":"/Pump"}
         }}
         """;
 
@@ -33,7 +33,7 @@ public sealed class DescriptorOpenUsdAssociationTests
                 await Assert.That(asset.DescriptorVersionXid).IsEqualTo(Version);
                 await Assert.That(asset.Document).IsSameReferenceAs(document);
                 return stage;
-            }, budget: new(new(maxWork: 9 + 1 + "/Pump".Length + 1 + 1 + "application/octet-stream".Length)));
+            }, namedEntry: "geometry", budget: new(new(maxWork: 8 + 1 + "/Pump".Length + 1 + 1 + "application/octet-stream".Length)));
         if (missingAnchor)
         {
             var failure = await Assert.That(async () => await Resolve()).Throws<FederationException>();
@@ -67,7 +67,7 @@ public sealed class DescriptorOpenUsdAssociationTests
         ValueTask<DescriptorOpenUsdAssociationResult> Resolve() => DescriptorOpenUsdAssociations.ResolveAsync(
             RegistryJson.Parse(AssetMetadata), RegistryJson.Parse("{}"),
             (_, _) => ValueTask.FromResult<FederationDocument?>(new([42])),
-            (_, _) => ValueTask.FromResult<IDescriptorOpenUsdStage?>(stage), cancellationToken: cancellation.Token);
+            (_, _) => ValueTask.FromResult<IDescriptorOpenUsdStage?>(stage), namedEntry: "geometry", cancellationToken: cancellation.Token);
 
         if (scenario == "canceled")
         {
@@ -98,7 +98,7 @@ public sealed class DescriptorOpenUsdAssociationTests
             RegistryJson.Parse(AssetMetadata), RegistryJson.Parse("{}"),
             (_, _) => ValueTask.FromResult<FederationDocument?>(new([0, 255])),
             (_, _) => throw new InvalidOperationException("The composer must not receive an oversized root."),
-            budget: new(new(maxObjectBytes: objectBytes, maxTotalBytes: totalBytes)))).Throws<FederationException>();
+            namedEntry: "geometry", budget: new(new(maxObjectBytes: objectBytes, maxTotalBytes: totalBytes)))).Throws<FederationException>();
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
     }
 
@@ -108,7 +108,7 @@ public sealed class DescriptorOpenUsdAssociationTests
         var metadata = RegistryJson.Parse(AssetMetadata);
         var bundle = RegistryJson.Parse("""
             {"xid":"/descriptorgroups/assets/descriptors/pump/versions/1","descriptorid":"pump","versionid":"1",
-             "entries":{"geometry":{"class":"usdasset","url":"https://assets.example/pump%2Fversion","primpath":"/Pump",
+             "usdasset":{"geometry":{"url":"https://assets.example/pump%2Fversion","primpath":"/Pump",
                "document":{"contenttype":"application/octet-stream","contentbase64":"Kg=="}}}}
             """);
         var budget = new FederationReadBudget(new(maxRequests: 1, maxObjectBytes: 1, maxTotalBytes: 1));
@@ -118,7 +118,7 @@ public sealed class DescriptorOpenUsdAssociationTests
             DescriptorOpenUsdAssociations.ResolveAsync(metadata, RegistryJson.Parse("{}"),
                 (_, _) => throw new InvalidOperationException("No request budget remains."),
                 (_, _) => ValueTask.FromResult<IDescriptorOpenUsdStage?>(stage),
-                bundle: suppliedBundle, budget: budget);
+                bundle: suppliedBundle, namedEntry: "geometry", budget: budget);
 
         var failure = await Assert.That(async () => await Resolve(null)).Throws<FederationException>();
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
@@ -135,7 +135,7 @@ public sealed class DescriptorOpenUsdAssociationTests
             RegistryJson.Parse(AssetMetadata), RegistryJson.Parse("{}"),
             (_, _) => throw new InvalidOperationException("Descriptor admission exceeded the work limit."),
             (_, _) => throw new InvalidOperationException("The root was not acquired."),
-            budget: new(new(maxWork: 8)))).Throws<FederationException>();
+            namedEntry: "geometry", budget: new(new(maxWork: 7)))).Throws<FederationException>();
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
     }
 
@@ -145,7 +145,7 @@ public sealed class DescriptorOpenUsdAssociationTests
         var failure = await Assert.That(async () => await DescriptorOpenUsdAssociations.ResolveAsync(
             RegistryJson.Parse(AssetMetadata), RegistryJson.Parse("{}"),
             (_, _) => ValueTask.FromResult<FederationDocument?>(null),
-            (_, _) => throw new InvalidOperationException("No root was acquired."))).Throws<FederationException>();
+            (_, _) => throw new InvalidOperationException("No root was acquired."), namedEntry: "geometry")).Throws<FederationException>();
         await Assert.That(failure!.Message).IsEqualTo("The selected OpenUSD asset is unavailable.");
     }
 
@@ -171,7 +171,7 @@ public sealed class DescriptorOpenUsdAssociationTests
                 compositions++;
                 if (asset.Document.ContentType != mediaType) { throw new InvalidOperationException("Asset media type was rewritten."); }
                 return ValueTask.FromResult<IDescriptorOpenUsdStage?>(stage);
-            });
+            }, namedEntry: "geometry");
         if (valid)
         {
             await Assert.That((await Resolve()).AnchorPrim).IsEqualTo("/Pump");
@@ -193,7 +193,7 @@ public sealed class DescriptorOpenUsdAssociationTests
         var asset = await DescriptorBundleAcquirer.AcquireOpenUsdAssetAsync(RegistryJson.Parse(AssetMetadata),
             (url, _) => url == AssetUrl
                 ? ValueTask.FromResult<FederationDocument?>(new([42], documentOrigin: origin))
-                : throw new InvalidOperationException("The authored asset URL was not preserved."));
+                : throw new InvalidOperationException("The authored asset URL was not preserved."), namedEntry: "geometry");
 
         await Assert.That(asset.AssetUrl).IsEqualTo(AssetUrl);
         await Assert.That(asset.Document.Base).IsEqualTo(origin);
@@ -207,8 +207,8 @@ public sealed class DescriptorOpenUsdAssociationTests
     {
         var metadata = RegistryJson.Parse(AssetMetadata);
         var bundle = bundled ? RegistryJson.Parse("""
-            {"xid":"/descriptorgroups/assets/descriptors/pump/versions/1","descriptorid":"pump","versionid":"1","entries":{
-              "geometry":{"class":"usdasset","url":"https://assets.example/pump%2Fversion","primpath":"/Pump",
+            {"xid":"/descriptorgroups/assets/descriptors/pump/versions/1","descriptorid":"pump","versionid":"1","usdasset":{
+              "geometry":{"url":"https://assets.example/pump%2Fversion","primpath":"/Pump",
                 "document":{"contenttype":"application/octet-stream","baseurl":"https://cdn.example/root.usd","contentbase64":"AP8="}}
             }}
             """) : null;
@@ -217,7 +217,7 @@ public sealed class DescriptorOpenUsdAssociationTests
         {
             requests.Add(url);
             return ValueTask.FromResult<FederationDocument?>(new FederationDocument([0, 255], "application/octet-stream"));
-        }, bundle);
+        }, bundle, "geometry");
         await Assert.That(asset.DescriptorVersionXid).IsEqualTo(Version);
         await Assert.That(asset.EntryName).IsEqualTo("geometry");
         await Assert.That(asset.AssetUrl).IsEqualTo(AssetUrl);
@@ -237,13 +237,13 @@ public sealed class DescriptorOpenUsdAssociationTests
     public async Task RejectsWrongVersionOrNonByteBundleWithoutExternalFallback(string version, string document, string detail)
     {
         var bundle = RegistryJson.Parse($$$"""
-            {"xid":"/descriptorgroups/assets/descriptors/pump/versions/{{{version}}}","descriptorid":"pump","versionid":"{{{version}}}","entries":{
-              "geometry":{"class":"usdasset","url":"https://assets.example/pump%2Fversion","primpath":"/Pump",
+            {"xid":"/descriptorgroups/assets/descriptors/pump/versions/{{{version}}}","descriptorid":"pump","versionid":"{{{version}}}","usdasset":{
+              "geometry":{"url":"https://assets.example/pump%2Fversion","primpath":"/Pump",
                 "document":{{{document}}}}
             }}
             """);
         var failure = await Assert.That(async () => await DescriptorBundleAcquirer.AcquireOpenUsdAssetAsync(
-            RegistryJson.Parse(AssetMetadata), (_, _) => throw new InvalidOperationException("No fallback is allowed."), bundle))
+            RegistryJson.Parse(AssetMetadata), (_, _) => throw new InvalidOperationException("No fallback is allowed."), bundle, "geometry"))
             .Throws<FederationException>();
         await Assert.That(failure!.Message).IsEqualTo(detail);
     }
@@ -252,13 +252,13 @@ public sealed class DescriptorOpenUsdAssociationTests
     public async Task ByNameDoesNotProbeInvalidAsciiPrimIdentifiers()
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{"geometry":{"class":"usdasset","url":"https://assets.example/root.usda",
+            {"usdasset":{"geometry":{"url":"https://assets.example/root.usda",
               "primpath":"/Pump","fieldmode":"byname"}}}
             """);
         var visited = new List<string>();
         var result = DescriptorOpenUsdAssociations.Resolve(metadata,
             RegistryJson.Parse("""{"1Gauge":1,"bad-name":2,"_good2":3,"\u00e9":4}"""),
-            (_, path) => { visited.Add(path); return true; });
+            (_, path) => { visited.Add(path); return true; }, "geometry");
         await Assert.That(string.Join(",", visited)).IsEqualTo("/Pump,/Pump/_good2,/Pump/\u00e9");
         await Assert.That(result.Fields.Select(static field => field.FieldPointer).Order(StringComparer.Ordinal)
             .SequenceEqual(["/_good2", "/\u00e9"])).IsTrue();
@@ -270,14 +270,14 @@ public sealed class DescriptorOpenUsdAssociationTests
     public async Task ExplicitMappingRejectsInvalidAsciiPrimIdentifiersBeforeProbing(string prim)
     {
         var metadata = RegistryJson.Parse($$$"""
-            {"entries":{"geometry":{"class":"usdasset","url":"https://assets.example/root.usda",
+            {"usdasset":{"geometry":{"url":"https://assets.example/root.usda",
               "primpath":"/Pump","fieldmappings":[{"field":"/x","prim":"{{{prim}}}"}]
             } } }
             """);
         var calls = 0;
         var error = await Assert.That(() => DescriptorOpenUsdAssociations.Resolve(metadata,
-            RegistryJson.Parse("""{"x":1}"""), (_, _) => { calls++; return true; })).Throws<RegistryException>();
-        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/entries/geometry/fieldmappings");
+            RegistryJson.Parse("""{"x":1}"""), (_, _) => { calls++; return true; }, "geometry")).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/usdasset/geometry/fieldmappings");
         await Assert.That(error.Diagnostic.Message).Contains("relative descendant prim path");
         await Assert.That(calls).IsEqualTo(0);
     }
@@ -287,7 +287,7 @@ public sealed class DescriptorOpenUsdAssociationTests
     {
         const string url = "https://assets.example/pump%2Fversion";
         var metadata = RegistryJson.Parse("""
-            {"entries":{"geometry":{"class":"usdasset","url":"https://assets.example/pump%2Fversion",
+            {"usdasset":{"geometry":{"url":"https://assets.example/pump%2Fversion",
               "primpath":"/Pump","fieldmode":"byname","fieldmappings":[
                 {"field":"/pressure","prim":"Sensors/Gauge"},
                 {"field":"/samples/0/read~1done","prim":"History"},
@@ -304,7 +304,7 @@ public sealed class DescriptorOpenUsdAssociationTests
             if (asset != url) { throw new InvalidOperationException(asset); }
             requests.Add(prim);
             return prim is "/Pump" or "/Pump/pressure" or "/Pump/speed" or "/Pump/History";
-        });
+        }, "geometry");
         await Assert.That(result.AnchorPrim).IsEqualTo("/Pump");
         await Assert.That(result.Fields.Count).IsEqualTo(2);
         await Assert.That(result.Fields[0]).IsEqualTo(new DescriptorOpenUsdFieldAssociation("/samples/0/read~1done", "/Pump/History"));
@@ -320,7 +320,7 @@ public sealed class DescriptorOpenUsdAssociationTests
     public async Task ExplicitFieldPointersHonorTheSharedDepthLimit(int maxDepth, bool valid)
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{"geometry":{"class":"usdasset","url":"https://assets.example/pump",
+            {"usdasset":{"geometry":{"url":"https://assets.example/pump",
               "primpath":"/Pump","fieldmappings":[{"field":"/samples/0/read~1done","prim":"History"}]}}}
             """);
         var data = RegistryJson.Parse("""{"samples":[{"read/done":1}]}""");
@@ -329,7 +329,7 @@ public sealed class DescriptorOpenUsdAssociationTests
         {
             paths.Add(path);
             return true;
-        }, budget: new(new(maxDepth: maxDepth)));
+        }, "geometry", budget: new(new(maxDepth: maxDepth)));
 
         if (valid)
         {
@@ -347,11 +347,13 @@ public sealed class DescriptorOpenUsdAssociationTests
     public async Task RequiresAnExactSelectionAndNeverGuessesAnAnchor()
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{"whole":{"class":"usdasset","url":"https://assets.example/whole"},
-              "anchored":{"class":"usdasset","url":"https://assets.example/anchor","primpath":"/Pump"}}}
+            {"usdasset":{"whole":{"url":"https://assets.example/whole"},
+              "anchored":{"url":"https://assets.example/anchor","primpath":"/Pump"}}}
             """);
         var data = RegistryJson.Parse("""{"speed":1}""");
         static bool Unexpected(string _, string __) => throw new InvalidOperationException("No prim should be checked.");
+        await Assert.That(() => DescriptorOpenUsdAssociations.Resolve(RegistryJson.Parse(AssetMetadata), data, Unexpected))
+            .Throws<FederationException>();
         await Assert.That(() => DescriptorOpenUsdAssociations.Resolve(metadata, data, Unexpected)).Throws<FederationException>();
         await Assert.That(() => DescriptorOpenUsdAssociations.Resolve(metadata, data, Unexpected, "WHOLE")).Throws<FederationException>();
         var result = DescriptorOpenUsdAssociations.Resolve(metadata, data, Unexpected, "whole");

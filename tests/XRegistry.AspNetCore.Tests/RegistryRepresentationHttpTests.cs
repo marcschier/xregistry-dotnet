@@ -15,6 +15,37 @@ namespace XRegistry.AspNetCore.Tests;
 public class RegistryRepresentationHttpTests
 {
     [Test]
+    [Arguments("detailsurl")]
+    [Arguments("txid")]
+    public async Task DocumentResponseCannotOverwriteAnExtensionWithAControlHeader(string name)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"files":{"singular":"file",
+              "attributes":{"detailsurl":"string","txid":"string"}}}}}}
+            """));
+        var store = new InMemoryRegistryPersistence();
+        await using var host = await HttpTests.TestHost.StartAsync(model: model, persistence: store);
+        const string path = "/teams/g/files/f";
+        using var before = await store.ReadSnapshotAsync();
+        using var put = new HttpRequestMessage(HttpMethod.Put, path) { Content = new StringContent("content") };
+        put.Headers.Add("xRegistry-" + name, "extension");
+        using var rejected = await host.Client.SendAsync(put);
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("header_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        using var created = await host.Client.PutAsync(path + "$details", Json($$"""{"{{name}}":"extension","file":"content"}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var details = RegistryJson.Parse(await host.Client.GetByteArrayAsync(path + "$details")).RootElement;
+        await Assert.That(details.GetProperty(name).GetString()).IsEqualTo("extension");
+        using var read = await host.Client.GetAsync(path);
+        await Assert.That(read.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(RegistryJson.Parse(await read.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("code").GetString())
+            .IsEqualTo("header_error");
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task OrdinaryResourcesAlwaysExposeANonemptyVersionsCollection(bool document)
@@ -40,7 +71,7 @@ public class RegistryRepresentationHttpTests
         var version = resource + "/versions/" + createdVersion.Name;
         await Assert.That(createdVersion.Value.GetProperty("xid").GetString()).IsEqualTo(version);
 
-        using var inlined = await host.Client.GetAsync(metadataPath + "?doc&inline=versions");
+        using var inlined = await host.Client.GetAsync(resource + "$doc?inline=versions");
         await Assert.That(inlined.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var view = RegistryJson.Parse(await inlined.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(view.GetProperty("versionsurl").GetString()).IsEqualTo("#/versions");
@@ -81,21 +112,21 @@ public class RegistryRepresentationHttpTests
             Json("""{"self":"https://ignored.invalid"}"""));
         await Assert.That(versionWrite.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var query = documentView ? "?doc" : "";
-        var value = await Get(resource + "$details" + query);
+        var view = documentView ? "$doc" : "$details";
+        var value = await Get(resource + view);
         await Assert.That(value.GetProperty("fileid").GetString()).IsEqualTo("f");
         await Assert.That(value.GetProperty("xid").GetString()).IsEqualTo(resource);
         await Assert.That(value.GetProperty("self").GetString()).IsEqualTo(documentView ? "#" : root + resource + "$details");
         await Assert.That(value.TryGetProperty("versionid", out _)).IsEqualTo(!documentView);
         await Assert.That(value.TryGetProperty("name", out _)).IsEqualTo(!documentView);
-        var retained = await Get(defaultVersion + "$details" + query);
+        var retained = await Get(defaultVersion + view);
         await Assert.That(retained.GetProperty("xid").GetString()).IsEqualTo(defaultVersion);
         await Assert.That(retained.GetProperty("self").GetString()).IsEqualTo(documentView ? "#" : root + defaultVersion + "$details");
         await Assert.That(retained.GetProperty("name").GetString()).IsEqualTo("selected only");
-        var other = await Get(otherVersion + "$details" + query);
+        var other = await Get(otherVersion + view);
         await Assert.That(other.GetProperty("name").GetString()).IsEqualTo("second");
         await Assert.That(other.GetProperty("isdefault").GetBoolean()).IsFalse();
-        var meta = await Get(resource + "/meta" + query);
+        var meta = await Get(resource + "/meta" + view);
         await Assert.That(meta.GetProperty("self").GetString()).IsEqualTo(documentView ? "#" : root + resource + "/meta");
 
         async Task<System.Text.Json.JsonElement> Get(string path)
@@ -127,7 +158,7 @@ public class RegistryRepresentationHttpTests
             Json("""{"name":"updated","self":"https://ignored.invalid","xid":"/teams/other"}"""));
         await Assert.That(updated.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var update = RegistryJson.Parse(await updated.Content.ReadAsByteArrayAsync()).RootElement;
-        using var selected = await host.Client.GetAsync(path + (documentView ? "?doc" : ""));
+        using var selected = await host.Client.GetAsync(path + (documentView ? "$doc" : ""));
         await Assert.That(selected.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var group = RegistryJson.Parse(await selected.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(group.GetProperty("teamid").GetString()).IsEqualTo("g");
@@ -251,7 +282,7 @@ public class RegistryRepresentationHttpTests
         using var rejected = await host.Client.PatchAsync(path, new ByteArrayContent([42]));
         await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.MethodNotAllowed);
         var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
-        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("details_required");
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("view_required");
         await Assert.That(rejected.Content.Headers.ContentDisposition).IsNull();
 
         using var patched = await host.Client.PatchAsync(path + "$details", Json("""{"name":"changed metadata"}"""));
@@ -448,9 +479,9 @@ public class RegistryRepresentationHttpTests
     {
         await using var host = await HttpTests.TestHost.StartAsync(
             httpOptions: new() { MountPath = "/catalog" });
-        var view = document ? "/catalog?doc" : "/catalog";
+        var view = document ? "/catalog/$doc" : "/catalog";
         using var baseline = await host.Client.GetAsync(view);
-        using var inline = await host.Client.GetAsync(view + (document ? "&" : "?") + "inline=" + selected);
+        using var inline = await host.Client.GetAsync(view + "?inline=" + selected);
         using var direct = await host.Client.GetAsync("/catalog/" + selected);
         await Assert.That(baseline.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(inline.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -478,8 +509,8 @@ public class RegistryRepresentationHttpTests
         using var created = await host.Client.PutAsync("/teams/engineering", Json("{}"));
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
-        var path = document ? "/?doc&inline=teams,projects" : "/?inline=teams,projects";
-        using var before = await host.Client.GetAsync(document ? "/?doc" : "/");
+        var path = document ? "/$doc?inline=teams,projects" : "/?inline=teams,projects";
+        using var before = await host.Client.GetAsync(document ? "/$doc" : "/");
         await Assert.That(before.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var baseline = RegistryJson.Parse(await before.Content.ReadAsByteArrayAsync()).RootElement;
         var createdAt = baseline.GetProperty("createdat").GetDateTimeOffset();
@@ -529,7 +560,7 @@ public class RegistryRepresentationHttpTests
         using var written = await host.Client.SendAsync(request);
         await Assert.That(written.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        foreach (var path in new[] { "/?inline=model", "/?doc&inline=model" })
+        foreach (var path in new[] { "/?inline=model", "/$doc?inline=model" })
         {
             using var response = await host.Client.GetAsync(path);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -701,7 +732,7 @@ public class RegistryRepresentationHttpTests
             """));
         await Assert.That(file.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
-        using var response = await host.Client.GetAsync("/catalog" + path + (doc ? "?collections&doc" : "?collections"));
+        using var response = await host.Client.GetAsync("/catalog" + (path.Length == 0 ? "/" : path) + (doc ? "$doc" : "") + "?collections");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var top = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(top.EnumerateObject().Select(static property => property.Name).ToArray())
@@ -748,7 +779,7 @@ public class RegistryRepresentationHttpTests
         await Assert.That(before.GetProperty("formatvalidatedreason").GetString()).IsNotNullOrEmpty();
         await Assert.That(before.GetProperty("compatibilityvalidatedreason").GetString()).IsNotNullOrEmpty();
 
-        using var response = await host.Client.GetAsync("/catalog" + path + "?doc&inline=*");
+        using var response = await host.Client.GetAsync("/catalog" + (path.Length == 0 ? "/" : path) + "$doc?inline=*");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(response.Content.Headers.ContentType!.MediaType).IsEqualTo("application/json");
         var value = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
@@ -780,7 +811,7 @@ public class RegistryRepresentationHttpTests
             """));
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
         policy.HideVersions = true;
-        using var denied = await host.Client.GetAsync("/teams/g/files/f/versions/1?doc");
+        using var denied = await host.Client.GetAsync("/teams/g/files/f/versions/1$doc");
         await Assert.That(denied.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         var problem = RegistryJson.Parse(await denied.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("forbidden");

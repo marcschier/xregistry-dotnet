@@ -15,7 +15,7 @@ public static partial class RegistryDomainRules
     public static void ValidateCatalogMetadata(JsonElement metadata, CancellationToken cancellationToken = default) =>
         ValidateCatalogDescriptionCore(metadata, true, cancellationToken);
 
-    /// <summary>Checks common description fields before a consumer selects a binding; no binding parameters are interpreted.</summary>
+    /// <summary>Checks common fields and built-in endpoints before selection, without interpreting binding parameters.</summary>
     public static void ValidateCatalogDescription(JsonElement metadata, CancellationToken cancellationToken = default) =>
         ValidateCatalogDescriptionCore(metadata, false, cancellationToken);
 
@@ -23,6 +23,8 @@ public static partial class RegistryDomainRules
     {
         cancellationToken.ThrowIfCancellationRequested();
         RequireMetadataObject(metadata);
+        var hasIdentity = metadata.TryGetProperty("registryuri", out var identity);
+        if (hasIdentity) { CatalogIdentity(identity, "/registryuri"); }
         string? httpRoot = null;
         if (metadata.TryGetProperty("xregurl", out var xregurl))
         {
@@ -62,14 +64,26 @@ public static partial class RegistryDomainRules
         foreach (var (profile, path) in CatalogItems(metadata, "federationprofiles", cancellationToken))
         {
             ValidateCatalogCommonAdvertisement(profile, path, cancellationToken);
+            var intermediary = profile.TryGetProperty("via", out _);
+            if (intermediary && !hasIdentity)
+            {
+                throw Invalid("An intermediary requires the described Registry's identity.", At(path, "via"));
+            }
             if (validateBindings)
             {
-                ValidateCatalogBinding(profile, path);
+                ValidateCatalogParameters(profile, path);
             }
             if (profile.GetProperty("binding").GetString() == "http")
             {
                 explicitHttp = true;
-                matchingHttp |= string.Equals(profile.GetProperty("endpoint").GetString(), httpRoot, StringComparison.Ordinal);
+                if (profile.GetProperty("endpoint").GetString() == httpRoot)
+                {
+                    if (intermediary)
+                    {
+                        throw Invalid("xregurl cannot also advertise an intermediary.", At(path, "via"));
+                    }
+                    matchingHttp = true;
+                }
             }
         }
         if (httpRoot is not null && explicitHttp && !matchingHttp)
@@ -94,7 +108,7 @@ public static partial class RegistryDomainRules
                     throw new RegistryException(new("invalid_attribute", targetPath,
                         "A local relationship target must name a catalog Resource XID."), exception);
                 }
-                if (entry.Kind != RegistryPathKind.Resource || entry.IsDetails ||
+                if (entry.Kind != RegistryPathKind.Resource || entry.HasView ||
                     entry.GroupType != "categories" || entry.ResourceType != "registries")
                 {
                     throw Invalid("A local relationship target must name a catalog Resource XID.", targetPath);
@@ -113,9 +127,10 @@ public static partial class RegistryDomainRules
 
     private static void ValidateCatalogCommonAdvertisement(JsonElement advertisement, string path, CancellationToken cancellationToken)
     {
-        CatalogFields(advertisement, path, "binding", "endpoint", "priority", "parameters");
-        _ = CatalogRequiredText(advertisement, "binding", path);
-        CatalogAbsoluteUri(CatalogRequiredText(advertisement, "endpoint", path), At(path, "endpoint"));
+        CatalogFields(advertisement, path, "binding", "endpoint", "priority", "parameters", "via");
+        if (advertisement.TryGetProperty("via", out var via)) { CatalogIdentity(via, At(path, "via")); }
+        var binding = CatalogRequiredText(advertisement, "binding", path);
+        ValidateCatalogEndpoint(binding, CatalogRequiredText(advertisement, "endpoint", path), At(path, "endpoint"));
         if (advertisement.TryGetProperty("priority", out var priority))
         {
             if (priority.ValueKind != JsonValueKind.Number)
@@ -222,6 +237,15 @@ public static partial class RegistryDomainRules
         return value.GetString()!;
     }
 
+    private static void CatalogIdentity(JsonElement value, string path)
+    {
+        var identity = CatalogText(value, path);
+        if (identity.Contains('#') || !UriSyntax.IsReference(identity, out var absolute) || !absolute)
+        {
+            throw Invalid("Expected an absolute identity URI without a fragment.", path);
+        }
+    }
+
     private static Uri CatalogAbsoluteUri(string value, string path)
     {
         var syntaxText = CatalogUriSyntaxText(value);
@@ -238,9 +262,16 @@ public static partial class RegistryDomainRules
         return uri;
     }
 
-    private static string CatalogUriSyntaxText(string value) =>
+    internal static string CatalogUriSyntaxText(string value)
+    {
+        // System.Uri needs the empty authority for RFC 8089's local file:/path form.
+        if (value.StartsWith("file:/", StringComparison.OrdinalIgnoreCase) && !value.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            return "file://" + value[5..];
+        }
         // Uri treats single-letter schemes as Windows drives; only the syntax probe uses a longer scheme.
-        value.Length >= 2 && value[1] == ':' && char.IsAsciiLetter(value[0]) ? "xregistry-" + value : value;
+        return value.Length >= 2 && value[1] == ':' && char.IsAsciiLetter(value[0]) ? "xregistry-" + value : value;
+    }
 
     private static void CatalogHttpRoot(string value, string path)
     {

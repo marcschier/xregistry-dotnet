@@ -107,6 +107,7 @@ public class RegistryBackendPublicRootHttpTests
     }
 
     [Test]
+    [Arguments("https://public.example", "https://public.example/")]
     [Arguments("https://public.example/registry/", "https://public.example/registry")]
     [Arguments("https://public.example:443/registry", "https://public.example/registry")]
     [Arguments("https://127.0.0.1:8080/registry", "https://127.0.0.1:8080/registry")]

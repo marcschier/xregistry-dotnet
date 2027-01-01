@@ -14,6 +14,7 @@ namespace XRegistry.OpcUa.Tests;
 public partial class OpcUaRegistryReaderTests
 {
     private static readonly NodeId File = new("Model", 1);
+    private static readonly NodeId SingleGroupRoot = new("single-group-root", 1);
     private static readonly NodeId GroupNode = new("group-team-a", 1);
     private static readonly NodeId LogicalResourceNode = new("logical-schema-a", 1);
     private static readonly NodeId VersionsNode = new("schema-a-versions", 1);
@@ -24,6 +25,8 @@ public partial class OpcUaRegistryReaderTests
     private static readonly NodeId AttributesType = new("AttributesType", 1);
     private static readonly NodeId GroupType = new("GroupType", 1);
     private static readonly NodeId GroupCollectionType = new("GroupCollectionType", 1);
+    private static readonly NodeId ResourceCollectionType = new("ResourceCollectionType", 1);
+    private static readonly NodeId SchemaCollection = new("schema-folder", 1);
     private static readonly NodeId TeamsView = new("teams-view", 1);
     private static readonly NodeId DivisionsView = new("divisions-view", 1);
     private static readonly NodeId TeamsGroup = new("teams-shared", 1);
@@ -59,7 +62,8 @@ public partial class OpcUaRegistryReaderTests
             .IsEqualTo("0102030405");
         await Assert.That(string.Join("|", session.WrittenChunks.Select(chunk => chunk.Length)))
             .IsEqualTo(string.Join("|", expected.Chunk(effective).Select(chunk => chunk.Length)));
-        await Assert.That(session.BufferLimitFiles).IsEquivalentTo(new[] { File, File });
+        await Assert.That(session.BufferLimitFiles)
+            .IsEquivalentTo(new[] { File, File }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.Closed).IsEqualTo(2);
     }
 
@@ -145,7 +149,7 @@ public partial class OpcUaRegistryReaderTests
         {
             if (write)
             {
-                await new OpcUaRegistryWriter(reader).ReplaceFileDocumentAsync(File, new byte[] { 1 }, cancellation.Token);
+                await new OpcUaRegistryWriter(reader).ReplaceFileDocumentAsync(File, new byte[] { 1 }, cancellationToken: cancellation.Token);
             }
             else
             {
@@ -182,7 +186,7 @@ public partial class OpcUaRegistryReaderTests
         session.BufferLimitFailure = failure;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await new OpcUaRegistryWriter(reader).CompleteCreatedResourceDocumentAsync(File, 42,
+            await new OpcUaRegistryWriter(reader).CompleteCreatedResourceDocumentAsync(new(session, session.SessionIdentity, File, 42),
                 new byte[] { 1, 2 }));
 
         await Assert.That(ReferenceEquals(error, failure)).IsTrue();
@@ -209,7 +213,7 @@ public partial class OpcUaRegistryReaderTests
 
         var bytes = await reader.ReadFileAsync(File);
 
-        await Assert.That(bytes).IsEquivalentTo(expected);
+        await Assert.That(bytes).IsEquivalentTo(expected, EqualityComparer<byte>.Default);
         await Assert.That(session.FileSizeReads).IsEqualTo(2);
         await Assert.That(session.FileSizes.Count).IsEqualTo(0);
         await Assert.That(session.Chunks.Count).IsEqualTo(0);
@@ -287,7 +291,7 @@ public partial class OpcUaRegistryReaderTests
         if (change is "unchanged" or "unknown" or "learned")
         {
             var bytes = await reader.ReadFileAsync(File);
-            await Assert.That(bytes).IsEquivalentTo(new byte[] { 1, 2 });
+            await Assert.That(bytes).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
         }
         else
         {
@@ -401,7 +405,7 @@ public partial class OpcUaRegistryReaderTests
 
         var data = await reader.ReadFileAsync(File);
 
-        await Assert.That(data).IsEquivalentTo(new byte[] { 1, 2, 3 });
+        await Assert.That(data).IsEquivalentTo(new byte[] { 1, 2, 3 }, EqualityComparer<byte>.Default);
         await Assert.That(session.Closed).IsEqualTo(1);
         await Assert.That(session.OpenMode).IsEqualTo((byte)1);
     }
@@ -433,7 +437,7 @@ public partial class OpcUaRegistryReaderTests
         {
             var bytes = await reader.ReadFileAsync(File);
             await Assert.That(bytes).IsEquivalentTo(
-                Enumerable.Range(1, size).Select(value => (byte)value).ToArray());
+                Enumerable.Range(1, size).Select(value => (byte)value).ToArray(), EqualityComparer<byte>.Default);
         }
         else
         {
@@ -447,7 +451,7 @@ public partial class OpcUaRegistryReaderTests
             3 => new[] { 4, 1 },
             _ => new[] { 4, 1, 1 }
         };
-        await Assert.That(session.FileReadLengths).IsEquivalentTo(expectedLengths);
+        await Assert.That(session.FileReadLengths).IsEquivalentTo(expectedLengths, EqualityComparer<int>.Default);
         await Assert.That(session.Opened).IsEqualTo(1);
         await Assert.That(session.Closed).IsEqualTo(1);
         await Assert.That(session.CloseToken.CanBeCanceled).IsFalse();
@@ -495,14 +499,14 @@ public partial class OpcUaRegistryReaderTests
 
         var bytes = await reader.ReadFileAsync(File);
 
-        await Assert.That(bytes).IsEquivalentTo(contents);
+        await Assert.That(bytes).IsEquivalentTo(contents, EqualityComparer<byte>.Default);
         var expectedLengths = chunkSize switch
         {
             1 => new[] { 1, 1, 1, 1, 1, 1 },
             2 => new[] { 2, 2, 1, 1 },
             _ => new[] { 3, 2, 1 }
         };
-        await Assert.That(session.FileReadLengths).IsEquivalentTo(expectedLengths);
+        await Assert.That(session.FileReadLengths).IsEquivalentTo(expectedLengths, EqualityComparer<int>.Default);
         await Assert.That(session.Closed).IsEqualTo(1);
         await Assert.That(session.Chunks.Count).IsEqualTo(0);
     }
@@ -756,6 +760,94 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments("first")]
+    [Arguments("next")]
+    [Arguments("last")]
+    [Arguments("failure")]
+    public async Task OrdinaryBrowseNeverContinuesOrReleasesInAReplacementSession(string phase)
+    {
+        var session = new FakeSession { SessionIdentity = new NodeId("original", 1) };
+        var reader = await ValidatedReader(session);
+        var replacement = new NodeId("replacement", 1);
+        session.Pages.Enqueue(new([Ref("first")], [1]));
+        var calls = 0;
+        if (phase == "first") { session.BeforeBrowse = _ => session.SessionIdentity = replacement; }
+        session.NextPage = (point, _) =>
+        {
+            calls++;
+            session.SessionIdentity = replacement;
+            if (phase == "failure") { throw new FederationException(FederationErrorCode.Unavailable, "interrupted"); }
+            return ValueTask.FromResult(new OpcUaBrowsePage([Ref("next")], phase == "last" || point[0] != 1 ? null : [2]));
+        };
+        var failure = await Assert.ThrowsAsync<FederationException>(async () => await reader.BrowseAllAsync(File));
+        await Assert.That(failure!.Code).IsEqualTo(phase == "failure" ? FederationErrorCode.Unavailable :
+            FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(calls).IsEqualTo(phase == "first" ? 0 : 1);
+        await Assert.That(session.Released).IsEmpty();
+        await Assert.That(failure.Data.Contains("OpcUa.ContinuationReleaseFailure")).IsEqualTo(phase != "last");
+    }
+
+    [Test]
+    [Arguments("existing")]
+    [Arguments("absent")]
+    [Arguments("refresh")]
+    [Arguments("denied")]
+    [Arguments("replaced")]
+    [Arguments("wrong-type")]
+    [Arguments("missing")]
+    public async Task NamespaceExportRefreshIsExplicitAndSeparateFromFileReading(string scenario)
+    {
+        var session = new FakeSession { SessionIdentity = new NodeId("first", 1) };
+        var reader = await ValidatedReader(session, chunkSize: 4);
+        var metadata = new NodeId("namespace", 1);
+        var file = new NodeId("xml", 1);
+        var type = scenario == "wrong-type" ? ObjectTypeIds.FileType : ObjectTypeIds.AddressSpaceFileType;
+        var relation = scenario == "existing" ? new NodeId("specialized", 1) : ReferenceTypeIds.HasComponent;
+        session.Subtypes.Add((relation, ReferenceTypeIds.HasComponent));
+        session.BrowsePages[metadata] = new([new([
+            new(new NodeId("decoy", 1), new QualifiedName("NamespaceFile", 1), NodeClass.Object,
+                ObjectTypeIds.AddressSpaceFileType, ReferenceTypeIds.HasComponent)
+        ], [1])]);
+        session.Pages.Enqueue(new(scenario == "missing" ? [] :
+            [new(file, new QualifiedName("NamespaceFile", 0), NodeClass.Object, type, relation)]));
+        session.Chunks.AddRange(["<a"u8.ToArray(), "/>"u8.ToArray(), []]);
+        var calls = 0;
+        session.ExportNamespace = target =>
+        {
+            if (target != file || session.Opened != 0) { throw new InvalidOperationException("Wrong file or Call order."); }
+            calls++;
+            if (scenario == "denied") { throw new FederationException(FederationErrorCode.PolicyDenied, "denied"); }
+            if (scenario == "replaced") { session.SessionIdentity = new NodeId("second", 1); }
+            if (scenario == "refresh") { session.Chunks[0] = "<b"u8.ToArray(); }
+            return scenario != "absent";
+        };
+        ValueTask<OpcUaNamespaceFile> Read() => reader.ReadNamespaceFileAsync(metadata, refresh: scenario != "existing");
+        if (scenario is "denied" or "replaced" or "missing" or "wrong-type")
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () => await Read());
+            await Assert.That(error!.Code).IsEqualTo(scenario switch
+            {
+                "denied" => FederationErrorCode.PolicyDenied,
+                "missing" => FederationErrorCode.NotFound,
+                "wrong-type" => FederationErrorCode.InvalidPackage,
+                _ => FederationErrorCode.InconsistentSnapshot
+            });
+            await Assert.That(session.Opened).IsZero();
+        }
+        else
+        {
+            var result = await Read();
+            await Assert.That(result.Refreshed).IsEqualTo(scenario == "refresh");
+            await Assert.That(System.Text.Encoding.UTF8.GetString(result.Bytes.Span)).IsEqualTo(scenario == "refresh" ? "<b/>" : "<a/>");
+            await Assert.That(session.OpenedFiles.Single()).IsEqualTo(file);
+            await Assert.That(session.OpenMode).IsEqualTo((byte)1);
+            await Assert.That(session.FileReads).IsEqualTo(3);
+            await Assert.That(session.FileClosedHandles.Single()).IsEqualTo((file, 7u));
+        }
+        await Assert.That(calls).IsEqualTo(scenario is "existing" or "missing" or "wrong-type" ? 0 : 1);
+    }
+
+    [Test]
     public async Task BrowseFollowsEveryContinuationPoint()
     {
         var session = new FakeSession();
@@ -799,7 +891,7 @@ public partial class OpcUaRegistryReaderTests
             async () => await reader.BrowseAllAsync(File));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
-        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { 9 });
+        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { 9 }, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -823,7 +915,8 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(error.Message).IsEqualTo("The Browse result exceeds the page budget.");
-        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { (byte)limit });
+        await Assert.That(session.Released.Single())
+            .IsEquivalentTo(new byte[] { (byte)limit }, EqualityComparer<byte>.Default);
         await Assert.That(session.Pages.Count).IsEqualTo(1);
     }
 
@@ -866,7 +959,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(ReferenceEquals(error.Data["OpcUa.ContinuationReleaseFailure"], failure)).IsTrue();
-        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { 7 });
+        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { 7 }, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -994,6 +1087,37 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments(0u)]
+    [Arguments(1u)]
+    [Arguments(uint.MaxValue)]
+    public async Task AtomicEpochReplacementNeverUsesUncheckedFileTransfer(uint epoch)
+    {
+        var (session, writer) = await WriterForResource();
+        var opened = new OpcUaCreationFile(session, session.SessionIdentity, File, 42);
+        var initialBrowses = session.BrowsedNodes.Count;
+        var initialTransfers = session.FileOperations.Count;
+        byte[] bytes = [1, 2];
+        foreach (var replace in new Func<ValueTask>[]
+        {
+            () => writer.ReplaceFileDocumentAsync(File, bytes, expectedEpoch: epoch),
+            () => writer.CompleteCreatedResourceDocumentAsync(opened, bytes, expectedEpoch: epoch),
+            () => writer.ReplaceResourceDocumentAsync(SchemaCollection, "/teams/team-a", "schemas", "schema-a",
+                ResourceType, bytes, expectedEpoch: epoch),
+            async () => { _ = await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, SchemaCollection,
+                "/teams/team-a", "schemas", "schema-a", ResourceType, ResourceVersionsType, bytes, expectedEpoch: epoch); }
+        })
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () => await replace());
+            await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        }
+        await Assert.That(session.MethodCalls).IsEmpty();
+        await Assert.That(session.BrowsedNodes.Count).IsEqualTo(initialBrowses);
+        await Assert.That(session.FileOperations.Count).IsEqualTo(initialTransfers);
+        await writer.CompleteCreatedResourceDocumentAsync(opened, bytes);
+        await Assert.That(session.WrittenChunks.Single()).IsEquivalentTo(bytes, EqualityComparer<byte>.Default);
+    }
+
+    [Test]
     public async Task FileDocumentWriteReplacesSuppliedFileTypeNode()
     {
         var (session, writer) = await WriterForResource();
@@ -1003,7 +1127,8 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(session.LastOpenedFile).IsEqualTo(file);
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
-        await Assert.That(session.WrittenChunks.Single()).IsEquivalentTo(new byte[] { 8, 9 });
+        await Assert.That(session.WrittenChunks.Single())
+            .IsEquivalentTo(new byte[] { 8, 9 }, EqualityComparer<byte>.Default);
         await Assert.That(session.Closed).IsEqualTo(2);
     }
 
@@ -1081,7 +1206,7 @@ public partial class OpcUaRegistryReaderTests
         {
             var version = await reader.ReadSpecVersionAsync(File, value => value == "1.0-rc4");
             await Assert.That(version).IsEqualTo("1.0-rc4");
-            await Assert.That(reads).IsEquivalentTo(new[] { property.Target });
+            await Assert.That(reads).IsEquivalentTo(new[] { property.Target }, EqualityComparer<NodeId>.Default);
         }
         else
         {
@@ -1303,7 +1428,7 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("CreatedAt"), VariableRef("ModifiedAt")
         ]));
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", groupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", groupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("teamid").GetString()).IsEqualTo("team-a");
         await Assert.That(group.TryGetProperty("groupid", out _)).IsFalse();
@@ -1336,7 +1461,7 @@ public partial class OpcUaRegistryReaderTests
         ]));
 
         var error = await Assert.ThrowsAsync<FederationException>(
-            async () => await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", groupType));
+            async () => await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", groupType, GroupCollectionType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
     }
@@ -1366,7 +1491,7 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("Name"), VariableRef("CreatedAt"), VariableRef("ModifiedAt")
         ]));
 
-        var groups = await reader.ReadGroupCollectionAsync(File, "teams", groupType);
+        var groups = await reader.ReadGroupCollectionAsync(SingleGroupRoot, "teams", groupType, GroupCollectionType);
 
         await Assert.That(groups.GetArrayLength()).IsEqualTo(1);
         await Assert.That(groups[0].GetProperty("teamid").GetString()).IsEqualTo("team-a");
@@ -1378,7 +1503,7 @@ public partial class OpcUaRegistryReaderTests
         var reader = await ModelReader(new FakeSession());
 
         var error = await Assert.ThrowsAsync<FederationException>(
-            async () => await reader.ReadGroupCollectionAsync(File, "unknown", new NodeId("GroupType", 1)));
+            async () => await reader.ReadGroupCollectionAsync(SingleGroupRoot, "unknown", new NodeId("GroupType", 1), GroupCollectionType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
     }
@@ -2163,7 +2288,7 @@ public partial class OpcUaRegistryReaderTests
 
         async Task<JsonElement> Read() => role switch
         {
-            "group" => await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType),
+            "group" => await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType),
             "meta" => await reader.ReadResourceMetaPropertiesAsync(
                 GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType),
             _ => await reader.ReadResourcePropertiesAsync(GroupNode, "/teams/team-a", "schemas", "schema-a",
@@ -2207,7 +2332,7 @@ public partial class OpcUaRegistryReaderTests
     [Arguments("meta", false, true)]
     [Arguments("meta", true, false)]
     [Arguments("meta", true, true)]
-    public async Task EntityIdentifiersMustComeFromProperties(
+    public async Task EntityIdentifiersComeFromBrowseNamesWithoutReadingSeparateProperties(
         string role, bool hasProperty, bool reverseBrowseOrder)
     {
         var isGroup = role == "group";
@@ -2261,27 +2386,22 @@ public partial class OpcUaRegistryReaderTests
 
         async Task<JsonElement> Read() => role switch
         {
-            "group" => await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType),
+            "group" => await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType),
             "meta" => await reader.ReadResourceMetaPropertiesAsync(
                 GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType),
             _ => await reader.ReadResourcePropertiesAsync(GroupNode, "/teams/team-a", "schemas", "schema-a",
                 ResourceType, isVersion ? "v2" : null, isVersion ? ResourceVersionsType : null)
         };
 
-        if (hasProperty)
+        var entity = await Read();
+        await Assert.That(entity.GetProperty(isGroup ? "teamid" : "schemaid").GetString())
+            .IsEqualTo(isGroup ? "team-a" : "schema-a");
+        if (isVersion) await Assert.That(entity.GetProperty("versionid").GetString()).IsEqualTo("v2");
+        if (isGroup)
         {
-            var entity = await Read();
-            await Assert.That(entity.GetProperty(isGroup ? "teamid" : "schemaid").GetString())
-                .IsEqualTo(isGroup ? "team-a" : "schema-a");
-            if (isVersion) await Assert.That(entity.GetProperty("versionid").GetString()).IsEqualTo("v2");
+            await Assert.That(session.JsonValueReads.Single()).IsEqualTo(new NodeId("single:CollectionName", 1));
         }
-        else
-        {
-            var error = await Assert.ThrowsAsync<FederationException>(async () => await Read());
-            await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
-        }
-        await Assert.That(session.JsonValueReads.Any(node =>
-            node.IdentifierAsString.StartsWith("data:", StringComparison.Ordinal))).IsFalse();
+        else { await Assert.That(session.JsonValueReads).IsEmpty(); }
     }
 
     [Test]
@@ -2359,7 +2479,7 @@ public partial class OpcUaRegistryReaderTests
         async Task<JsonElement> Read() => role switch
         {
             "registry" => await reader.ReadRegistryPropertiesAsync(File),
-            "group" => await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType),
+            "group" => await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType),
             "meta" => await reader.ReadResourceMetaPropertiesAsync(
                 GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType),
             _ => await reader.ReadResourcePropertiesAsync(GroupNode, "/teams/team-a", "schemas", "schema-a",
@@ -2646,7 +2766,8 @@ public partial class OpcUaRegistryReaderTests
         if (hasProperty)
         {
             await Assert.That(labels.GetProperty("region").GetString()).IsEqualTo("west");
-            await Assert.That(reads).IsEquivalentTo(new[] { new NodeId("label:region", 1) });
+            await Assert.That(reads)
+                .IsEquivalentTo(new[] { new NodeId("label:region", 1) }, EqualityComparer<NodeId>.Default);
         }
         else
         {
@@ -2779,7 +2900,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var error = await Assert.ThrowsAsync<FederationException>(
-            async () => await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            async () => await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Ambiguous);
     }
@@ -3039,8 +3160,8 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("Region", "group"), VariableRef("Policy", "group")
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a",
-            new NodeId("GroupType", 1));
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a",
+            new NodeId("GroupType", 1), GroupCollectionType);
 
         await Assert.That(group.GetProperty("region").GetString()).IsEqualTo("west");
         await Assert.That(group.GetProperty("policy").GetProperty("enabled").GetBoolean()).IsTrue();
@@ -3066,7 +3187,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("group:VendorCode", 1));
@@ -3103,7 +3224,7 @@ public partial class OpcUaRegistryReaderTests
                 NodeClass.Variable, VariableTypeIds.PropertyType, deniedType)
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("vendorcode").GetString()).IsEqualTo("west");
         await Assert.That(group.TryGetProperty("unrelated", out _)).IsFalse();
@@ -3149,7 +3270,7 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("Extra", "group"), VariableRef("Mode", "group")
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("rank").GetUInt32()).IsEqualTo(42u);
         await Assert.That(group.TryGetProperty("extra", out var extra)).IsEqualTo(active);
@@ -3198,7 +3319,7 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("GroupId", "group"), VariableRef("Extra", "group"), VariableRef("Mode", "group")
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         if (namedActive)
         {
@@ -3235,7 +3356,7 @@ public partial class OpcUaRegistryReaderTests
         session.BrowsePages[GroupNode] = new([new(references)]);
 
         var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Ambiguous);
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("first:VendorCode", 1));
@@ -3274,7 +3395,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         if (scenario is "invalid-name" or "unicode-name")
@@ -3303,7 +3424,7 @@ public partial class OpcUaRegistryReaderTests
                 NodeClass.Variable, VariableTypeIds.PropertyType, ReferenceTypeIds.HasProperty)
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("vendorcode").GetString()).IsEqualTo("west");
         await Assert.That(session.JsonValueReads.Count(node => node == new NodeId("group:VendorCode", 1)))
@@ -3332,7 +3453,7 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("GroupId", "group"), VariableRef("Policy", "group")
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("policy").GetProperty("enabled").GetBoolean()).IsTrue();
         await Assert.That(group.TryGetProperty("groupid", out _)).IsFalse();
@@ -3363,7 +3484,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
     }
@@ -3449,7 +3570,7 @@ public partial class OpcUaRegistryReaderTests
         var entity = owner switch
         {
             "registry" => await reader.ReadRegistryPropertiesAsync(File),
-            "group" => await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType),
+            "group" => await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType),
             "resource" => await reader.ReadResourcePropertiesAsync(
                 GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType),
             "meta" => await reader.ReadResourceMetaPropertiesAsync(
@@ -3591,7 +3712,7 @@ public partial class OpcUaRegistryReaderTests
         var entity = owner switch
         {
             "registry" => await reader.ReadRegistryPropertiesAsync(File),
-            "group" => await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType),
+            "group" => await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType),
             "resource" => await reader.ReadResourcePropertiesAsync(
                 GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType),
             "version" => await reader.ReadResourcePropertiesAsync(
@@ -3760,10 +3881,10 @@ public partial class OpcUaRegistryReaderTests
                 NodeClass.Variable, VariableTypeIds.PropertyType, ReferenceTypeIds.HasProperty)
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("collectionname").GetString()).IsEqualTo("west");
-        await Assert.That(session.JsonValueReads.Count(node => node == binding)).IsEqualTo(1);
+        await Assert.That(session.JsonValueReads).DoesNotContain(binding);
         await Assert.That(session.JsonValueReads.Count(node => node == domain)).IsEqualTo(1);
         await Assert.That(contexts.Count).IsEqualTo(2);
         await Assert.That(contexts.All(context =>
@@ -4231,13 +4352,13 @@ public partial class OpcUaRegistryReaderTests
         if (selected)
         {
             var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-                await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+                await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
             await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
             await Assert.That(session.ReferenceTypeChecks).Contains(deniedType);
         }
         else
         {
-            var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+            var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
             await Assert.That(group.TryGetProperty("externalreference", out _)).IsFalse();
             await Assert.That(session.ReferenceTypeChecks).DoesNotContain(deniedType);
         }
@@ -4269,7 +4390,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("group:ExternalReference", 1));
@@ -4290,7 +4411,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("group:ExternalReference", 1));
@@ -4337,7 +4458,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var failure = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType, cancellation.Token));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType, cancellation.Token));
 
         await Assert.That(failure!.CancellationToken).IsEqualTo(cancellation.Token);
         await Assert.That(calls).IsEqualTo(1);
@@ -4383,7 +4504,7 @@ public partial class OpcUaRegistryReaderTests
         if (kind is "invalid-component" or "denied")
         {
             var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-                await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+                await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
             await Assert.That(failure!.Code).IsEqualTo(
                 kind == "denied" ? FederationErrorCode.PolicyDenied : FederationErrorCode.InvalidPackage);
             if (kind == "denied") await Assert.That(ReferenceEquals(failure, denied)).IsTrue();
@@ -4391,7 +4512,7 @@ public partial class OpcUaRegistryReaderTests
             return;
         }
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
         if (kind == "data-variable")
         {
             await Assert.That(group.TryGetProperty("vendorcode", out _)).IsFalse();
@@ -4418,7 +4539,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Ambiguous);
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("collision:TEAMID", 1));
@@ -4455,7 +4576,7 @@ public partial class OpcUaRegistryReaderTests
         };
 
         var failure = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType, cancellation.Token));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType, cancellation.Token));
 
         await Assert.That(failure!.CancellationToken).IsEqualTo(cancellation.Token);
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("group:Second", 1));
@@ -4471,18 +4592,19 @@ public partial class OpcUaRegistryReaderTests
         const string model = """{"groups":{"teams":{"singular":"team","attributes":{"*":"string"}}}}""";
         var session = new FakeSession();
         var calls = 0;
-        var reader = await ModelReader(session, model, maxReferences: 2, wildcardPropertyMapping: _ =>
+        var reader = await ModelReader(session, model, maxReferences: 3, wildcardPropertyMapping: _ =>
         {
             calls++;
             return true;
         });
         session.BrowsePages[File] = new([new([TypedObjectRef("team-a", GroupNode, GroupType)])]);
         session.BrowsePages[GroupNode] = new([new([
-            VariableRef("GroupId", "group"), VariableRef("First", "group"), VariableRef("Second", "group")
+            VariableRef("GroupId", "group"), VariableRef("First", "group"), VariableRef("Second", "group"),
+            VariableRef("Third", "group")
         ])]);
 
         var failure = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(calls).IsEqualTo(0);
@@ -4536,7 +4658,7 @@ public partial class OpcUaRegistryReaderTests
         }
         session.BrowsePages[GroupNode] = new([new(properties)]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("mode").GetString()).IsEqualTo(useDefaults ? "on" : "oN");
         await Assert.That(group.GetProperty("phase").GetString()).IsEqualTo(useDefaults ? "ready" : "ReAdY");
@@ -4950,9 +5072,10 @@ public partial class OpcUaRegistryReaderTests
         var (session, reader) = await ConditionalDefaultReader(
             exactVersion: true, defaultVersionId: null, mappedDefault: true);
         AddConditionalVersion(session, mappedDefault: null);
+        var defaultReads = 0;
         session.BeforeJsonRead = node =>
         {
-            if (node == new NodeId("selected:ResourceId", 1))
+            if (node == new NodeId("selected:IsDefault", 1) && ++defaultReads == 2)
             {
                 session.JsonValues["selected:IsDefault"] = Value("false", BuiltInType.Boolean);
             }
@@ -5065,7 +5188,7 @@ public partial class OpcUaRegistryReaderTests
         var reader = await ModelReader(session);
         session.BeforeJsonRead = node =>
         {
-            if (node == new NodeId("version-v2:VersionId", 1))
+            if (node == new NodeId("version-v2:Xid", 1))
             {
                 session.JsonValues["version:IsDefault"] = Value("false", BuiltInType.Boolean);
             }
@@ -5076,7 +5199,7 @@ public partial class OpcUaRegistryReaderTests
                 GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType, ResourceVersionsType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
-        await Assert.That(session.JsonValueReads).Contains(new NodeId("version-v2:VersionId", 1));
+        await Assert.That(session.JsonValueReads).Contains(new NodeId("version-v2:Xid", 1));
     }
 
     [Test]
@@ -5090,7 +5213,7 @@ public partial class OpcUaRegistryReaderTests
         var reader = await ModelReader(session);
         session.BeforeJsonRead = node =>
         {
-            if (node == new NodeId("version-v2:VersionId", 1))
+            if (node == new NodeId("version-v2:Xid", 1))
             {
                 session.JsonValues["logical:VersionId"] = Value("\"v2\"", BuiltInType.String);
             }
@@ -5101,7 +5224,7 @@ public partial class OpcUaRegistryReaderTests
                 GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType, ResourceVersionsType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
-        await Assert.That(session.JsonValueReads).Contains(new NodeId("version-v2:VersionId", 1));
+        await Assert.That(session.JsonValueReads).Contains(new NodeId("version-v2:Xid", 1));
     }
 
     [Test]
@@ -5117,7 +5240,7 @@ public partial class OpcUaRegistryReaderTests
         var reader = await ModelReader(session);
         session.BeforeJsonRead = node =>
         {
-            if (node == new NodeId("version-v2:VersionId", 1))
+            if (node == new NodeId("version-v2:Xid", 1))
             {
                 var references = session.BrowsePages[DefaultVersionNode].Peek().References;
                 session.BrowsePages[DefaultVersionNode] = new([new([
@@ -5133,7 +5256,7 @@ public partial class OpcUaRegistryReaderTests
                 GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType, ResourceVersionsType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
-        await Assert.That(session.JsonValueReads).Contains(new NodeId("version-v2:VersionId", 1));
+        await Assert.That(session.JsonValueReads).Contains(new NodeId("version-v2:Xid", 1));
     }
 
     [Test]
@@ -5148,7 +5271,7 @@ public partial class OpcUaRegistryReaderTests
         var reader = await ModelReader(session);
         session.BeforeJsonRead = node =>
         {
-            if (node == new NodeId("version-v2:VersionId", 1))
+            if (node == new NodeId("version-v2:Xid", 1))
             {
                 AddMappedDefault(session, DefaultVersionNode, "version", true);
             }
@@ -5159,7 +5282,7 @@ public partial class OpcUaRegistryReaderTests
                 GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType, ResourceVersionsType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
-        await Assert.That(session.JsonValueReads).Contains(new NodeId("version-v2:VersionId", 1));
+        await Assert.That(session.JsonValueReads).Contains(new NodeId("version-v2:Xid", 1));
     }
 
     [Test]
@@ -5207,7 +5330,6 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
-    [Arguments("identifier")]
     [Arguments("xid")]
     [Arguments("version")]
     public async Task VersionConditionalAttributesRequireValidLogicalDefaultIdentity(string invalid)
@@ -5215,9 +5337,6 @@ public partial class OpcUaRegistryReaderTests
         var (session, reader) = await ConditionalDefaultReader(exactVersion: true, "v2");
         switch (invalid)
         {
-            case "identifier":
-                session.JsonValues["logical:ResourceId"] = Value("\"other\"", BuiltInType.String);
-                break;
             case "xid":
                 session.JsonValues["logical:Xid"] = Value("\"/other\"", BuiltInType.String);
                 break;
@@ -5424,7 +5543,7 @@ public partial class OpcUaRegistryReaderTests
         var versionReads = 0;
         session.BeforeJsonRead = node =>
         {
-            if (node == new NodeId("version-v2:ResourceId", 1) && ++versionReads == 2)
+            if (node == new NodeId("version-v2:Xid", 1) && ++versionReads == 2)
             {
                 session.JsonValues["version:IsDefault"] = Value("false", BuiltInType.Boolean);
             }
@@ -5681,7 +5800,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(error.Message).Contains("does not conform to the xRegistry Model");
@@ -5714,7 +5833,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("group:Extra", 1));
@@ -5754,7 +5873,7 @@ public partial class OpcUaRegistryReaderTests
         session.BrowsePages[GroupNode] = new([new(properties)]);
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Ambiguous);
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("group:Extra", 1));
@@ -5790,7 +5909,7 @@ public partial class OpcUaRegistryReaderTests
                 NodeClass.Variable, VariableTypeIds.PropertyType, restrictedType)
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("mode").GetString()).IsEqualTo("off");
         await Assert.That(group.TryGetProperty("extra", out _)).IsFalse();
@@ -5831,7 +5950,7 @@ public partial class OpcUaRegistryReaderTests
         }
         session.BrowsePages[GroupNode] = new([new(properties)]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("extra").GetString()).IsEqualTo("property");
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("data:Extra", 1));
@@ -5869,7 +5988,7 @@ public partial class OpcUaRegistryReaderTests
                 NodeClass.Variable, VariableTypeIds.PropertyType, propertySubtype)
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("extra").GetString()).IsEqualTo("first");
         await Assert.That(group.GetProperty("other").GetString()).IsEqualTo("second");
@@ -5901,7 +6020,7 @@ public partial class OpcUaRegistryReaderTests
                 NodeClass.Variable, VariableTypeIds.PropertyType, ReferenceTypeIds.HasProperty)
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         await Assert.That(group.GetProperty("extra").GetString()).IsEqualTo("same-node");
         await Assert.That(session.JsonValueReads.Count(node => node == new NodeId("group:Extra", 1))).IsEqualTo(1);
@@ -5939,7 +6058,7 @@ public partial class OpcUaRegistryReaderTests
         };
 
         await Assert.ThrowsAsync<OperationCanceledException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType, cancellation.Token));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType, cancellation.Token));
 
         await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("group:Extra", 1));
     }
@@ -5970,7 +6089,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
+            await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(error.Diagnostic).Contains("depth_limit");
@@ -6009,7 +6128,7 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("GroupId", "group"), VariableRef("Policy", "group")
         ])]);
 
-        var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
 
         var policy = group.GetProperty("policy");
         await Assert.That(policy.GetProperty("mode").GetString()).IsEqualTo(useDefault ? "on" : "ON");
@@ -6507,6 +6626,42 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments("urn:source:One", "urn:source:One", null)]
+    [Arguments("urn:source:One", "urn:source:one", FederationErrorCode.IntegrityError)]
+    [Arguments(null, "urn:source:One", FederationErrorCode.IntegrityError)]
+    [Arguments("relative", "urn:source:One", FederationErrorCode.InvalidPackage)]
+    public async Task FederationIdentityComesFromTheSelectedRoot(string? actual, string expected,
+        FederationErrorCode? failure)
+    {
+        var session = SourceSession("""
+            {"attributes":{"registryuri":{"type":"uriabsolute"}},"groups":{}}
+            """);
+        if (actual is not null)
+        {
+            var pages = session.BrowsePages[File].ToArray();
+            pages[1] = new([.. pages[1].References, VariableRef("RegistryUri")]);
+            session.BrowsePages[File] = new(pages);
+            session.JsonValues["RegistryUri"] = StringValue(actual);
+        }
+        async Task<FederationReadResult> Read()
+        {
+            var source = await OpenSource(session);
+            return await source.ReadAsync(new(FederationOperation.Model, "/", expectedRegistryUri: expected));
+        }
+
+        if (failure is { } code)
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () => await Read());
+            await Assert.That(error!.Code).IsEqualTo(code);
+        }
+        else
+        {
+            var result = await Read();
+            await Assert.That(result.Context.RegistryUri).IsEqualTo(expected);
+        }
+    }
+
+    [Test]
     public async Task FederationSourceCompilesModelAndReturnsCapturedModelAndCapabilities()
     {
         var session = SourceSession();
@@ -6520,9 +6675,141 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(model.Metadata.GetProperty("model").GetProperty("groups")
             .GetProperty("teams").GetProperty("resources").GetProperty("schemas")
             .GetProperty("singular").GetString()).IsEqualTo("schema");
-        await Assert.That(capabilities.Metadata.GetProperty("flags")[0].GetString()).IsEqualTo("doc");
+        await Assert.That(capabilities.Metadata.GetProperty("flags")[0].GetString()).IsEqualTo("filter");
         await Assert.That(model.Context).IsEqualTo(source.Context);
         await Assert.That(capabilities.Context).IsEqualTo(source.Context);
+    }
+
+    [Test]
+    [Arguments("declared")]
+    [Arguments("undeclared")]
+    [Arguments("nonhierarchical")]
+    [Arguments("shortcut")]
+    public async Task CollectionOwnershipRequiresTheDeclaredHierarchyBeforeReadingEntries(string scenario)
+    {
+        var session = new FakeSession();
+        var relation = new NodeId("OwnsCollection", 1);
+        if (scenario != "nonhierarchical") { session.Subtypes.Add((relation, ReferenceTypeIds.HierarchicalReferences)); }
+        var reader = await ModelReader(session, collectionReference: (owner, collection) =>
+            scenario != "undeclared" && owner == File && collection == "teams" ? relation : null);
+        var shortcut = TypedObjectRef("shared", TeamsGroup, GroupType);
+        var folder = TypedObjectRef("view", TeamsView, GroupCollectionType) with { ReferenceType = relation };
+        session.BrowsePages[File] = new([new(scenario == "shortcut" ? [shortcut] : [shortcut, folder])]);
+        session.BrowsePages[TeamsView] = new([new([VariableRef("CollectionName", "view"), shortcut])]);
+        session.JsonValues["view:CollectionName"] = StringValue("teams");
+        ConfigureNamedGroup(session, TeamsGroup, "teams");
+        ValueTask<NodeId> Resolve() => reader.ResolveGroupNodeAsync(File, "teams", "shared", GroupType, GroupCollectionType);
+        if (scenario == "declared")
+        {
+            await Assert.That(await Resolve()).IsEqualTo(TeamsGroup);
+            await Assert.That(session.BrowsedNodes).Contains(TeamsView);
+            await Assert.That(session.JsonValueReads).Contains(new NodeId("view:CollectionName", 1));
+            return;
+        }
+        var failure = await Assert.ThrowsAsync<FederationException>(async () => await Resolve());
+        await Assert.That(failure!.Code).IsEqualTo(scenario == "nonhierarchical"
+            ? FederationErrorCode.InvalidPackage : FederationErrorCode.NotFound);
+        await Assert.That(session.BrowsedNodes).DoesNotContain(TeamsGroup);
+        await Assert.That(session.BrowsedNodes).DoesNotContain(TeamsView);
+    }
+
+    [Test]
+    public async Task ResourceCollectionSelectionUsesTheModelKeyQualifiedEntryAndOrganizes()
+    {
+        var session = new FakeSession { NamespaceArray = ["http://opcfoundation.org/UA/", "urn:xregistry", "urn:domain"] };
+        var reader = await ModelReader(session);
+        var subtype = new NodeId("DomainResourceCollectionType", 2);
+        session.Subtypes.Add((subtype, ResourceCollectionType));
+        var otherFolder = new NodeId("other-folder", 1);
+        var direct = new NodeId("direct-shortcut", 1);
+        session.BrowsePages[GroupNode] = new([new([
+            TypedObjectRef("schema-a", direct, ResourceType),
+            TypedObjectRef("schemas", otherFolder, ResourceCollectionType),
+            new(SchemaCollection, new QualifiedName("custom", 2), NodeClass.Object, subtype, ReferenceTypeIds.Organizes)
+        ])]);
+        session.BrowsePages[otherFolder] = new([new([VariableRef("CollectionName", "other")])]);
+        session.JsonValues["other:CollectionName"] = Value("\"Schemas\"", BuiltInType.String);
+        session.BrowsePages[SchemaCollection] = new([new([
+            VariableRef("CollectionName", "folder"),
+            new(new NodeId("wrong-namespace", 1), new QualifiedName("schema-a", 2), NodeClass.Object,
+                ResourceType, ReferenceTypeIds.Organizes),
+            new(new NodeId("wrong-reference", 1), new QualifiedName("schema-a", 1), NodeClass.Object,
+                ResourceType, ReferenceTypeIds.HasComponent),
+            TypedObjectRef("schema-a", LogicalResourceNode, ResourceType)
+        ])]);
+        session.JsonValues["folder:CollectionName"] = Value("\"schemas\"", BuiltInType.String);
+        session.BrowsePages[LogicalResourceNode] = new([new([VariableRef("Xid", "logical")])]);
+        session.JsonValues["logical:Xid"] = Value("\"/teams/team-a/schemas/schema-a\"", BuiltInType.String);
+
+        var folder = await reader.ResolveResourceCollectionNodeAsync(GroupNode, "/teams/team-a", "schemas",
+            ResourceCollectionType);
+        await Assert.That(folder).IsEqualTo(SchemaCollection);
+        var resource = await reader.ResolveResourceNodeAsync(folder, "/teams/team-a", "schemas", "schema-a", ResourceType);
+        await Assert.That(resource).IsEqualTo(LogicalResourceNode);
+        session.BrowsePages[GroupNode] = new([new([TypedObjectRef("schema-a", direct, ResourceType)])]);
+        var missing = await Assert.ThrowsAsync<FederationException>(async () =>
+            await reader.ResolveResourceCollectionNodeAsync(GroupNode, "/teams/team-a", "schemas", ResourceCollectionType));
+        await Assert.That(missing!.Code).IsEqualTo(FederationErrorCode.NotFound);
+    }
+
+    [Test]
+    [Arguments("group")]
+    [Arguments("resource")]
+    [Arguments("versions")]
+    [Arguments("version")]
+    public async Task AbstractActualTypesCannotSupplyRegistryEntries(string role)
+    {
+        var session = new FakeSession();
+        var reader = await ModelReader(session);
+        var subtype = new NodeId("DomainType", 1);
+        var parent = role switch
+        {
+            "group" => GroupType,
+            "versions" => ResourceVersionsType,
+            _ => ResourceType
+        };
+        session.Subtypes.Add((subtype, parent));
+        session.AbstractType = subtype;
+        session.BrowsePages[File] = new([new([TypedObjectRef("team-a", GroupNode, subtype)])]);
+        session.BrowsePages[SchemaCollection] = new([new([
+            TypedObjectRef("schema-a", LogicalResourceNode, role == "resource" ? subtype : ResourceType)])]);
+        session.BrowsePages[LogicalResourceNode] = new([new([
+            TypedObjectRef("Versions", VersionsNode, role == "versions" ? subtype : ResourceVersionsType)])]);
+        session.BrowsePages[VersionsNode] = new([new([TypedObjectRef("v2", VersionTwoNode, subtype)])]);
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+        {
+            if (role == "group")
+            {
+                await reader.ResolveGroupNodeAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
+            }
+            else
+            {
+                await reader.ResolveResourceNodeAsync(SchemaCollection, "/teams/team-a", "schemas", "schema-a",
+                    ResourceType, "v2", ResourceVersionsType);
+            }
+        });
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(session.CheckedTypes.Last()).IsEqualTo(subtype);
+        await Assert.That(session.BrowsedNodes).DoesNotContain(VersionTwoNode);
+    }
+
+    [Test]
+    public async Task ExactVersionMustShareTheLogicalResourceConcreteType()
+    {
+        var session = new FakeSession();
+        var reader = await ModelReader(session);
+        var subtype = new NodeId("OtherResourceSubtype", 1);
+        session.Subtypes.Add((subtype, ResourceType));
+        session.BrowsePages[SchemaCollection] = new([ResourceReferencePage()]);
+        session.BrowsePages[LogicalResourceNode] = new([new([TypedObjectRef("Versions", VersionsNode, ResourceVersionsType)])]);
+        session.BrowsePages[VersionsNode] = new([new([TypedObjectRef("v2", VersionTwoNode, subtype)])]);
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await reader.ResolveResourceNodeAsync(SchemaCollection, "/teams/team-a", "schemas", "schema-a",
+                ResourceType, "v2", ResourceVersionsType));
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(session.BrowsedNodes).DoesNotContain(VersionTwoNode);
     }
 
     [Test]
@@ -6612,7 +6899,7 @@ public partial class OpcUaRegistryReaderTests
         var reversed = await ReadIds(true);
 
         await Assert.That(string.Join("|", first)).IsEqualTo("/teams/other|/teams/shared");
-        await Assert.That(reversed).IsEquivalentTo(first);
+        await Assert.That(reversed).IsEquivalentTo(first, StringComparer.Ordinal);
     }
 
     [Test]
@@ -6620,10 +6907,6 @@ public partial class OpcUaRegistryReaderTests
     [Arguments("view-wrong-type")]
     [Arguments("view-empty")]
     [Arguments("view-duplicate-property")]
-    [Arguments("group-missing")]
-    [Arguments("group-wrong-type")]
-    [Arguments("group-mismatch")]
-    [Arguments("group-case")]
     [Arguments("duplicate-view")]
     [Arguments("missing-view")]
     [Arguments("duplicate-group")]
@@ -6650,18 +6933,6 @@ public partial class OpcUaRegistryReaderTests
                     new([.. viewProperties, VariableRef("CollectionName", "duplicate-view")])
                 ]);
                 expected = FederationErrorCode.Ambiguous;
-                break;
-            case "group-missing":
-                RemoveReference(session, TeamsGroup, "CollectionName");
-                break;
-            case "group-wrong-type":
-                session.JsonValues["teams:CollectionName"] = Value("42", BuiltInType.UInt32);
-                break;
-            case "group-mismatch":
-                session.JsonValues["teams:CollectionName"] = Value("\"divisions\"", BuiltInType.String);
-                break;
-            case "group-case":
-                session.JsonValues["teams:CollectionName"] = Value("\"Teams\"", BuiltInType.String);
                 break;
             case "duplicate-view":
                 session.JsonValues["view-divisions:CollectionName"] = Value("\"teams\"", BuiltInType.String);
@@ -6728,7 +6999,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(session.Released.Count).IsEqualTo(1);
-        await Assert.That(session.Released[0]).IsEquivalentTo(continuation);
+        await Assert.That(session.Released[0]).IsEquivalentTo(continuation, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -6746,7 +7017,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(session.Released.Count).IsEqualTo(1);
-        await Assert.That(session.Released[0]).IsEquivalentTo(continuation);
+        await Assert.That(session.Released[0]).IsEquivalentTo(continuation, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -6781,10 +7052,7 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
-    [Arguments("teams", true)]
-    [Arguments("other", false)]
-    [Arguments("Teams", false)]
-    public async Task DirectGroupLayoutChecksCollectionNameWhenPresent(string collectionName, bool accepted)
+    public async Task CollectionIdentityDoesNotReadAnEntryLevelCollectionName()
     {
         var session = new FakeSession();
         var reader = await ModelReader(session);
@@ -6794,20 +7062,10 @@ public partial class OpcUaRegistryReaderTests
         session.BrowsePages[GroupNode] = new([
             new([.. groupProperties, VariableRef("CollectionName", "group")])
         ]);
-        session.JsonValues["group:CollectionName"] = Value(
-            System.Text.Json.JsonSerializer.Serialize(collectionName), BuiltInType.String);
-
-        if (accepted)
-        {
-            var group = await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
-            await Assert.That(group.GetProperty("xid").GetString()).IsEqualTo("/teams/team-a");
-        }
-        else
-        {
-            var error = await Assert.ThrowsAsync<FederationException>(async () =>
-                await reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType));
-            await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
-        }
+        session.JsonValues["group:CollectionName"] = Value("\"other\"", BuiltInType.String);
+        var group = await reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
+        await Assert.That(group.GetProperty("xid").GetString()).IsEqualTo("/teams/team-a");
+        await Assert.That(session.JsonValueReads).DoesNotContain(new NodeId("group:CollectionName", 1));
     }
 
     [Test]
@@ -6844,7 +7102,7 @@ public partial class OpcUaRegistryReaderTests
                 entityNode = GroupNode;
                 valuePrefix = "group";
                 expectedXid = "/teams/team-a";
-                read = () => reader.ReadGroupPropertiesAsync(File, "teams", "team-a", GroupType);
+                read = () => reader.ReadGroupPropertiesAsync(SingleGroupRoot, "teams", "team-a", GroupType, GroupCollectionType);
             }
             else
             {
@@ -6884,7 +7142,7 @@ public partial class OpcUaRegistryReaderTests
                 ["divisions"] = GroupType
             },
             new Dictionary<(string GroupCollection, string ResourceCollection), OpcUaResourceTypeBinding>(),
-            AttributesType, GroupCollectionType);
+            AttributesType, GroupCollectionType, ResourceCollectionType);
         var source = await OpenSource(session, types);
         ConfigureNamedCollections(session);
 
@@ -6914,7 +7172,7 @@ public partial class OpcUaRegistryReaderTests
             {
                 [("teams", "schemas")] = new(ResourceType, ResourceVersionsType)
             },
-            AttributesType, GroupCollectionType);
+            AttributesType, GroupCollectionType, ResourceCollectionType);
         var source = await OpenSource(session, types);
         ConfigureSingleNamedCollection(session);
         session.BrowsePages[GroupNode] = new([new([
@@ -7139,7 +7397,7 @@ public partial class OpcUaRegistryReaderTests
                 [("teams", "schemas")] = new(ResourceType, ResourceVersionsType),
                 [("teams", "artifacts")] = new(ResourceType, ResourceVersionsType)
             },
-            AttributesType);
+            AttributesType, GroupCollectionType, ResourceCollectionType);
         var source = await OpenSource(session, types);
 
         var error = await Assert.ThrowsAsync<FederationException>(
@@ -7529,8 +7787,7 @@ public partial class OpcUaRegistryReaderTests
         var metadata = await view.ReadAsync(RegistryPath.Parse(path + "$details"),
             new ProducerViewOptions { Inline = exact ? [] : ["meta"] });
         var document = await view.ReadAsync(RegistryPath.Parse(path));
-        var docView = await view.ReadAsync(RegistryPath.Parse("/teams/team-a/schemas/schema-alias$details"),
-            new ProducerViewOptions { DocumentView = true });
+        var docView = await view.ReadAsync(RegistryPath.Parse("/teams/team-a/schemas/schema-alias$doc"));
 
         await Assert.That(metadata.Metadata.GetProperty("schemaid").GetString()).IsEqualTo("schema-alias");
         await Assert.That(metadata.Metadata.GetProperty("xid").GetString()).IsEqualTo(path);
@@ -7833,7 +8090,7 @@ public partial class OpcUaRegistryReaderTests
             .SelectMany(page => page.References).ToArray())]);
         var source = await OpenSource(session);
         var changed = false;
-        var property = resource ? "logical:ResourceId" : "group:GroupId";
+        var property = resource ? "logical:Xid" : "group:Xid";
         session.BeforeJsonRead = node =>
         {
             if (!changed && node.IdentifierAsString == property)
@@ -7897,6 +8154,86 @@ public partial class OpcUaRegistryReaderTests
             .IsEqualTo("#/entities/schema-a/meta");
         await Assert.That(entity.GetProperty("versions").GetProperty("v1").GetProperty("self").GetString())
             .IsEqualTo("#/entities/schema-a/versions/v1");
+    }
+
+    [Test]
+    [Arguments("region", "Stra\u00dfe", "STRASSE", true)]
+    [Arguments("region", "\u00e9", "e\u0301", false)]
+    [Arguments("region", "\u0130", "i", false)]
+    [Arguments("region", "*", "*", true)]
+    [Arguments("region", "east", "*", false)]
+    [Arguments("region", "", "", true)]
+    [Arguments("region", null, "", false)]
+    [Arguments("region2", "east", "east", false)]
+    public async Task FederationSelectorReadsLiteralLabelsOnTheLastBrowsePage(
+        string key, string? actual, string expected, bool matches)
+    {
+        var session = SourceSession();
+        ConfigureResourceAddressSpace(session);
+        ConfigureResourceCollectionWalk(session);
+        session.BrowsePages[new NodeId("version-labels", 1)] = new([new([VariableRef("other", "first")], [9])]);
+        session.StringValues["first:other"] = "unrelated";
+        if (actual is not null) { session.StringValues["last:region"] = actual; }
+        var continuations = 0;
+        session.NextPage = (point, _) =>
+        {
+            if (point.Length != 1 || point[0] != 9) { throw new InvalidOperationException("Unexpected continuation."); }
+            continuations++;
+            return ValueTask.FromResult(new OpcUaBrowsePage(actual is null ? [] : [VariableRef("region", "last")]));
+        };
+        var source = await OpenSource(session);
+        var request = new FederationReadRequest(FederationOperation.Collection, "/teams/team-a/schemas",
+            new FederationLabelSelector(key, expected));
+        if (matches)
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo("/teams/team-a/schemas/schema-a");
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () => await source.ReadAsync(request));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.NotFound);
+        }
+        await Assert.That(continuations).IsGreaterThan(0);
+        await Assert.That(session.Released).IsEmpty();
+    }
+
+    [Test]
+    public async Task ExpiredLabelPageInvalidatesAnApparentMatchWithoutRestarting()
+    {
+        var session = SourceSession();
+        ConfigureResourceAddressSpace(session);
+        ConfigureResourceCollectionWalk(session);
+        var labels = new NodeId("version-labels", 1);
+        session.BrowsePages[labels] = new([new([VariableRef("region", "version-label")], [9])]);
+        session.StringValues["version-label:region"] = "east";
+        using var native = new ExpiredBrowseSession();
+        var adapter = new OpcUaSessionAdapter(native, new NodeId("RegistryType", 1));
+        session.NextPage = (point, token) => adapter.BrowseNextAsync(point, false, token);
+        var source = await OpenSource(session);
+        var failure = await Assert.ThrowsAsync<FederationException>(async () => await source.ReadAsync(
+            new(FederationOperation.Collection, "/teams/team-a/schemas", new FederationLabelSelector("region", "east"))));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(((ServiceResultException)failure.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadContinuationPointInvalid);
+        await Assert.That(native.Calls).IsEqualTo(1);
+        await Assert.That(session.BrowsedNodes.Count(node => node == labels)).IsEqualTo(1);
+        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { 9 }, EqualityComparer<byte>.Default);
+    }
+
+    private sealed class ExpiredBrowseSession() : TestSessionClient(new NodeId("Session", 0))
+    {
+        internal int Calls { get; private set; }
+
+        public override ValueTask<BrowseNextResponse> BrowseNextAsync(RequestHeader? requestHeader,
+            bool releaseContinuationPoints, ArrayOf<ByteString> continuationPoints, CancellationToken ct = default)
+        {
+            Calls++;
+            return new(new BrowseNextResponse
+            {
+                ResponseHeader = new(),
+                Results = [new BrowseResult { StatusCode = StatusCodes.BadContinuationPointInvalid }]
+            });
+        }
     }
 
     [Test]
@@ -7967,7 +8304,7 @@ public partial class OpcUaRegistryReaderTests
         var traversed = false;
         session.BeforeJsonRead = variable =>
         {
-            if (variable.IdentifierAsString != "group:GroupId" || traversed)
+            if (variable.IdentifierAsString != "group:Xid" || traversed)
             {
                 return;
             }
@@ -8024,7 +8361,7 @@ public partial class OpcUaRegistryReaderTests
         });
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
-        await Assert.That(failure.Message).Contains("RegistryId changed");
+        await Assert.That(failure.Message).Contains("Registry identity changed");
         await Assert.That(session.BrowsedNodes.Contains(GroupNode)).IsFalse();
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|Capabilities");
     }
@@ -8043,7 +8380,7 @@ public partial class OpcUaRegistryReaderTests
         var changed = false;
         session.BeforeJsonRead = variable =>
         {
-            if (variable.IdentifierAsString == "logical:ResourceId")
+            if (variable.IdentifierAsString == "logical:Xid")
             {
                 session.JsonValues["group:Name"] = Value("\"Renamed\"", BuiltInType.String);
                 changed = true;
@@ -8356,7 +8693,7 @@ public partial class OpcUaRegistryReaderTests
     public async Task FederationExportIncludesOnlyRequestedRegistryDocuments(bool model, bool capabilities)
     {
         const string modelJson = """{"groups":{}}""";
-        const string capabilitiesJson = """{"flags":["doc"]}""";
+        const string capabilitiesJson = """{"flags":["filter"]}""";
         var session = SourceSession(modelJson);
         session.BrowsePages[File] = new([new(session.BrowsePages[File].Skip(1)
             .SelectMany(page => page.References).ToArray())]);
@@ -8402,7 +8739,7 @@ public partial class OpcUaRegistryReaderTests
         session.BrowsePages[File] = new([new(session.BrowsePages[File].Skip(1)
             .SelectMany(page => page.References).ToArray())]);
         var source = await OpenSource(session);
-        var before = model ? modelJson : """{"flags":["doc"]}""";
+        var before = model ? modelJson : """{"flags":["filter"]}""";
         var after = model ? """{"groups":{},"description":"changed"}""" : """{"flags":["inline"]}""";
         session.Chunks.AddRange([System.Text.Encoding.UTF8.GetBytes(before), [],
             System.Text.Encoding.UTF8.GetBytes(after), []]);
@@ -8417,7 +8754,7 @@ public partial class OpcUaRegistryReaderTests
 
     [Test]
     [Arguments("model", "Model", """{"groups":{}}""")]
-    [Arguments("capabilities", "Capabilities", """{"flags":["doc"]}""")]
+    [Arguments("capabilities", "Capabilities", """{"flags":["filter"]}""")]
     [Arguments("modelsource", "AuthoredModel", "{}")]
     public async Task FederationExportRejectsDisappearingRequestedRegistryDocument(string path, string browseName,
         string json)
@@ -8507,11 +8844,34 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    public async Task MissingCanonicalSnapshotIgnoresConvenienceAndForeignNamesAndUsesRawPresence()
+    {
+        var session = SourceSession();
+        session.NamespaceArray = ["http://opcfoundation.org/UA/", "urn:domain", "http://opcfoundation.org/UA/xRegistry/"];
+        session.BrowsePages[File] = new([new([SpecVersionRef(), FileRef("Capabilities"),
+            VariableRef("CapabilitiesSnapshot"),
+            VariableRef("CapabilitiesInfo") with { BrowseName = new QualifiedName("CapabilitiesInfo", 2) }])]);
+        session.Chunks.Clear();
+        session.Chunks.AddRange(["""{"pagination":false,"federation":null}"""u8.ToArray(), [],
+            """{"pagination":false,"federation":null}"""u8.ToArray(), []]);
+        var reader = new OpcUaRegistryReader(session);
+        await reader.ReadSpecVersionAsync(File, _ => true);
+        var type = new NodeId("CapabilitiesSnapshotDataType", 2);
+        var raw = await reader.ReadCapabilityAsync(File, "pagination", type, _ => throw new InvalidOperationException());
+        await Assert.That(raw.FromSnapshot).IsFalse();
+        await Assert.That(raw.Value!.Value.GetBoolean()).IsFalse();
+        var extension = await reader.ReadCapabilityAsync(File, "federation", type, _ => throw new InvalidOperationException());
+        await Assert.That(extension.Value!.Value.ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(session.JsonValueReads.Count).IsZero();
+        await Assert.That(session.ClosedFiles.Count).IsEqualTo(2);
+    }
+
+    [Test]
     [Arguments(false, """{"flags":["inline"]}""", null)]
     [Arguments(false, "[]", FederationErrorCode.InvalidPackage)]
     [Arguments(false, null, FederationErrorCode.NotFound)]
-    [Arguments(true, """{"flags":["doc"],"offered":{"flags":["inline"]}}""", null)]
-    [Arguments(true, """{"flags":["doc"]}""", FederationErrorCode.NotFound)]
+    [Arguments(true, """{"flags":["filter"],"offered":{"flags":["inline"]}}""", null)]
+    [Arguments(true, """{"flags":["filter"]}""", FederationErrorCode.NotFound)]
     [Arguments(true, """{"offered":null}""", FederationErrorCode.InvalidPackage)]
     [Arguments(true, """{"offered":{},"offered":{"flags":["inline"]}}""", FederationErrorCode.InvalidPackage)]
     public async Task ReaderUsesOnlyTheDeclaredOfferedCapabilitiesMapping(bool fromFile, string? json,
@@ -8653,6 +9013,63 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    public async Task PagedExportPreservesStructuredAdvertisementsEmptyCollectionsAndLabelPresence()
+    {
+        const string model = """
+            {"groups":{"teams":{"singular":"team","attributes":{
+                "catalog":{"type":"object","attributes":{
+                    "federationprofiles":{"type":"array","item":{"type":"object","attributes":{
+                        "binding":"string","endpoint":"string","options":{"type":"map","item":{"type":"any"}}
+                    }}}
+                }}
+            },"resources":{"schemas":{"singular":"schema"},"artifacts":{"singular":"artifact"}}}}}
+            """;
+        var session = SourceSession(model);
+        ConfigureResourceAddressSpace(session);
+        session.BrowsePages[File] = new([new(session.BrowsePages[File].Skip(1)
+            .SelectMany(page => page.References).ToArray())]);
+        session.BrowsePages[GroupNode] = new([new([
+            .. session.BrowsePages[GroupNode].Peek().References, VariableRef("Catalog", "group")
+        ])]);
+        session.JsonValues["group:Catalog"] = Value("""
+            {"Federationprofiles":[{"Binding":"http","Endpoint":"https://registry.example/root",
+                "Options":{"active":true,"priority":3}}]}
+            """, BuiltInType.ExtensionObject, "CatalogDataType");
+        AddSecondVersion(session);
+        var entries = session.BrowsePages[VersionsNode].Peek().References;
+        session.BrowsePages[VersionsNode] = new([new([entries[0]], [1])]);
+        session.NextPage = (point, _) => point switch
+        {
+            [1] => new(new OpcUaBrowsePage([], [2])),
+            [2] => new(new OpcUaBrowsePage([entries[1]])),
+            _ => throw new InvalidOperationException("Unexpected Version continuation.")
+        };
+        var source = await OpenSource(session, new OpcUaRegistryTypeMap(
+            new Dictionary<string, NodeId> { ["teams"] = GroupType },
+            new Dictionary<(string, string), OpcUaResourceTypeBinding>
+            {
+                [("teams", "schemas")] = new(ResourceType, ResourceVersionsType),
+                [("teams", "artifacts")] = new(new NodeId("ArtifactType", 1), ResourceVersionsType)
+            }, AttributesType, GroupCollectionType, ResourceCollectionType));
+
+        var result = await source.ReadInlineExportAsync(0,
+            ["teams.schemas.meta", "teams.schemas.versions", "teams.artifacts"]);
+        var group = result.Metadata.GetProperty("entity").GetProperty("teams").GetProperty("team-a");
+        var advertisement = group.GetProperty("catalog").GetProperty("federationprofiles")[0];
+        await Assert.That(advertisement.GetProperty("binding").GetString()).IsEqualTo("http");
+        await Assert.That(advertisement.GetProperty("endpoint").GetString()).IsEqualTo("https://registry.example/root");
+        await Assert.That(advertisement.GetProperty("options").GetProperty("active").GetBoolean()).IsTrue();
+        await Assert.That(advertisement.GetProperty("options").GetProperty("priority").GetInt32()).IsEqualTo(3);
+        await Assert.That(group.GetProperty("artifacts").GetRawText()).IsEqualTo("{}");
+        var resource = group.GetProperty("schemas").GetProperty("schema-a");
+        var versions = resource.GetProperty("versions");
+        await Assert.That(resource.GetProperty("versionscount").GetInt32()).IsEqualTo(2);
+        await Assert.That(versions.EnumerateObject().Count()).IsEqualTo(2);
+        await Assert.That(versions.GetProperty("v1").GetProperty("labels").GetRawText()).IsEqualTo("{}");
+        await Assert.That(versions.GetProperty("v2").TryGetProperty("labels", out _)).IsFalse();
+    }
+
+    [Test]
     [Arguments("schemas", true)]
     [Arguments("artifacts", false)]
     public async Task FederationInlineExportIncludesOnlyTheSelectedResourceSubtree(string collection, bool populated)
@@ -8672,7 +9089,7 @@ public partial class OpcUaRegistryReaderTests
             {
                 [("teams", "schemas")] = new(ResourceType, ResourceVersionsType),
                 [("teams", "artifacts")] = new(new NodeId("ArtifactType", 1), ResourceVersionsType)
-            }, AttributesType);
+            }, AttributesType, GroupCollectionType, ResourceCollectionType);
         var source = await OpenSource(session, types);
         if (populated)
         {
@@ -8885,7 +9302,7 @@ public partial class OpcUaRegistryReaderTests
 
         var source = await OpenSource(session, context: context);
 
-        await Assert.That(source.Context).IsEqualTo(context);
+        await Assert.That(source.Context).IsEqualTo(context with { RootIdentityChecked = true });
         await Assert.That(source.Context.IsImmutable).IsFalse();
     }
 
@@ -8898,7 +9315,7 @@ public partial class OpcUaRegistryReaderTests
             async () => await OpenSource(session, new(
                 new Dictionary<string, NodeId>(StringComparer.Ordinal),
                 new Dictionary<(string GroupCollection, string ResourceCollection), OpcUaResourceTypeBinding>(),
-                AttributesType)));
+                AttributesType, GroupCollectionType, ResourceCollectionType)));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(session.BrowsedNodes.Contains(GroupNode)).IsFalse();
@@ -9060,7 +9477,7 @@ public partial class OpcUaRegistryReaderTests
         }
 
         var error = await Assert.ThrowsAsync<FederationException>(
-            async () => await OpenSource(session, new(groups, resources, AttributesType)));
+            async () => await OpenSource(session, new(groups, resources, AttributesType, GroupCollectionType, ResourceCollectionType)));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(session.BrowsedNodes.Contains(GroupNode)).IsFalse();
@@ -9081,7 +9498,7 @@ public partial class OpcUaRegistryReaderTests
         }
         var session = SourceSession(emptyModel ? """{"groups":{}}""" : TestModel);
 
-        var source = await OpenSource(session, new(groups, resources, AttributesType));
+        var source = await OpenSource(session, new(groups, resources, AttributesType, GroupCollectionType, ResourceCollectionType));
 
         await Assert.That(source.Model.Groups.Count).IsEqualTo(emptyModel ? 0 : 1);
         await Assert.That(session.BrowsedNodes.Contains(GroupNode)).IsFalse();
@@ -9446,6 +9863,30 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnreadableFileDoesNotConvertProviderLocationIntoDocumentRedirect(bool provider)
+    {
+        var session = SourceSession();
+        ConfigureResourceAddressSpace(session);
+        session.BrowsePages[GroupNode] = new([GroupPropertiesPage(), ResourceReferencePage()]);
+        if (provider)
+        {
+            SetResourceUrl(session, DefaultVersionNode, "version", "opc.tcp://provider.example:4840");
+        }
+        var source = await OpenSource(session, resourceUrlMapping: _ => new(OpcUaResourceUrlKind.ProviderLocator));
+        var native = new ServiceResultException(StatusCodes.BadNotReadable);
+        session.AfterOpen = () => throw new FederationException(FederationErrorCode.Unavailable, "Open failed.",
+            innerException: native);
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await source.ReadAsync(new(FederationOperation.Document, "/teams/team-a/schemas/schema-a/versions/v1")));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(failure.InnerException).IsSameReferenceAs(native);
+        await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|Capabilities|schema-a-default-v1");
+        await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|Capabilities");
+    }
+
+    [Test]
     public async Task FederationDocumentDoesNotTreatProviderResourceUrlAsExternalDocument()
     {
         var session = SourceSession();
@@ -9465,7 +9906,7 @@ public partial class OpcUaRegistryReaderTests
         using var stream = result.Document.OpenRead();
         var actual = new byte[expected.Length];
         await stream.ReadExactlyAsync(actual);
-        await Assert.That(actual).IsEquivalentTo(expected);
+        await Assert.That(actual).IsEquivalentTo(expected, EqualityComparer<byte>.Default);
         await Assert.That(session.LastOpenedFile).IsEqualTo(DefaultVersionNode);
     }
 
@@ -9506,7 +9947,7 @@ public partial class OpcUaRegistryReaderTests
         using var stream = acquired.Document.OpenRead();
         var actual = new byte[expected.Length];
         await stream.ReadExactlyAsync(actual);
-        await Assert.That(actual).IsEquivalentTo(expected);
+        await Assert.That(actual).IsEquivalentTo(expected, EqualityComparer<byte>.Default);
         await Assert.That(session.Opened).IsEqualTo(2);
     }
 
@@ -9597,7 +10038,7 @@ public partial class OpcUaRegistryReaderTests
         using var stream = result.Document.OpenRead();
         var actual = new byte[expected.Length];
         await stream.ReadExactlyAsync(actual);
-        await Assert.That(actual).IsEquivalentTo(expected);
+        await Assert.That(actual).IsEquivalentTo(expected, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|Capabilities|schema-a-default-v1");
         await Assert.That(session.JsonValueReads.Count(node => node.IdentifierAsString == "version:Epoch"))
             .IsEqualTo(4);
@@ -10366,7 +10807,7 @@ public partial class OpcUaRegistryReaderTests
                 {
                     ["v2:ResourceId"] = Value("\"schema-a\"", BuiltInType.String),
                     ["v2:VersionId"] = Value("\"v1\"", BuiltInType.String),
-                    ["v2:Xid"] = Value("\"/teams/team-a/schemas/schema-a/versions/v2\"", BuiltInType.String),
+                    ["v2:Xid"] = Value("\"/teams/team-a/schemas/schema-a/versions/v1\"", BuiltInType.String),
                     ["v2:Epoch"] = Value("51", BuiltInType.UInt32),
                     ["v2:Name"] = Value("\"Schema A mismatched version\"", BuiltInType.String),
                     ["v2:CreatedAt"] = Value("\"2026-01-02T03:04:05Z\"", BuiltInType.DateTime),
@@ -10432,14 +10873,12 @@ public partial class OpcUaRegistryReaderTests
             TypedObjectRef("schema-a", LogicalResourceNode, ResourceType),
             TypedObjectRef("schema-b", new NodeId("logical-schema-b", 1), ResourceType)
         ]));
-        session.Pages.Enqueue(new([VariableRef("ResourceId", "logical-a")]));
         session.Pages.Enqueue(new([
             VariableRef("ResourceId", "logical-a"), VariableRef("VersionId", "logical-a"),
             VariableRef("Xid", "logical-a"), VariableRef("Epoch", "logical-a"),
             VariableRef("Name", "logical-a"), VariableRef("CreatedAt", "logical-a"),
             VariableRef("ModifiedAt", "logical-a")
         ]));
-        session.Pages.Enqueue(new([VariableRef("ResourceId", "logical-b")]));
         session.Pages.Enqueue(new([
             VariableRef("ResourceId", "logical-b"), VariableRef("VersionId", "logical-b"),
             VariableRef("Xid", "logical-b"), VariableRef("Epoch", "logical-b"),
@@ -10457,7 +10896,7 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(resourcesById["schema-a"].GetProperty("epoch").GetUInt32()).IsEqualTo(4u);
         await Assert.That(resourcesById["schema-b"].GetProperty("versionid").GetString()).IsEqualTo("v3");
         await Assert.That(resourcesById["schema-b"].GetProperty("epoch").GetUInt32()).IsEqualTo(8u);
-        await Assert.That(session.BrowsedNodes.Count(node => node == LogicalResourceNode)).IsEqualTo(2);
+        await Assert.That(session.BrowsedNodes.Count(node => node == LogicalResourceNode)).IsEqualTo(1);
         await Assert.That(session.BrowsedNodes.Contains(VersionsNode)).IsFalse();
         await Assert.That(session.BrowsedNodes.Contains(DefaultVersionNode)).IsFalse();
         await Assert.That(session.BrowsedNodes.Contains(VersionTwoNode)).IsFalse();
@@ -10619,14 +11058,14 @@ public partial class OpcUaRegistryReaderTests
 
         var defaultBytes = await reader.ReadResourceDocumentAsync(
             GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType);
-        await Assert.That(defaultBytes).IsEquivalentTo(new byte[] { 1, 2 });
+        await Assert.That(defaultBytes).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|logical-schema-a");
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|logical-schema-a");
         var explicitBytes = await reader.ReadResourceDocumentAsync(
             GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType, "v2", ResourceVersionsType);
 
-        await Assert.That(defaultBytes).IsEquivalentTo(new byte[] { 1, 2 });
-        await Assert.That(explicitBytes).IsEquivalentTo(new byte[] { 8, 9 });
+        await Assert.That(defaultBytes).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
+        await Assert.That(explicitBytes).IsEquivalentTo(new byte[] { 8, 9 }, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|logical-schema-a|schema-a-v2");
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|logical-schema-a|schema-a-v2");
         await Assert.That(session.BrowsedNodes.Contains(DefaultVersionNode)).IsFalse();
@@ -10827,7 +11266,7 @@ public partial class OpcUaRegistryReaderTests
         var operationStart = session.FileOperations.Count;
         var contents = Enumerable.Range(0, length).Select(value => (byte)value).ToArray();
 
-        var result = await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, "/teams/team-a",
+        var result = await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ResourceType, ResourceVersionsType, contents, versionId);
 
         await Assert.That(result.ResourceNode).IsEqualTo(VersionTwoNode);
@@ -10842,11 +11281,12 @@ public partial class OpcUaRegistryReaderTests
             version == (versionId ?? string.Empty)).IsTrue();
         await Assert.That(call.Arguments[2].TryGetValue(out bool requestOpen) && !requestOpen).IsTrue();
         await Assert.That(NodeIdTrace(session.BrowsedNodes.Skip(browseStart)))
-            .IsEqualTo("group-team-a|logical-schema-a|schema-a-versions|schema-a-v2");
+            .IsEqualTo("schema-folder|logical-schema-a|schema-a-versions|schema-a-v2");
         await Assert.That(session.Opened).IsEqualTo(2);
         await Assert.That(session.LastOpenedFile).IsEqualTo(VersionTwoNode);
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
-        await Assert.That(session.WrittenChunks.SelectMany(chunk => chunk).ToArray()).IsEquivalentTo(contents);
+        await Assert.That(session.WrittenChunks.SelectMany(chunk => chunk).ToArray())
+            .IsEquivalentTo(contents, EqualityComparer<byte>.Default);
         await Assert.That(session.WrittenChunks.Count).IsEqualTo((length + 63) / 64);
         await Assert.That(session.WrittenFiles.All(file => file == VersionTwoNode)).IsTrue();
         await Assert.That(session.Closed).IsEqualTo(2);
@@ -10859,8 +11299,8 @@ public partial class OpcUaRegistryReaderTests
 
     [Test]
     [Arguments("node", FederationErrorCode.InvalidPackage)]
-    [Arguments("resource-id", FederationErrorCode.InvalidPackage)]
-    [Arguments("version-id", FederationErrorCode.InvalidPackage)]
+    [Arguments("resource-name", FederationErrorCode.NotFound)]
+    [Arguments("version-name", FederationErrorCode.NotFound)]
     [Arguments("xid", FederationErrorCode.InvalidPackage)]
     [Arguments("missing-resource", FederationErrorCode.NotFound)]
     [Arguments("missing-versions", FederationErrorCode.NotFound)]
@@ -10880,20 +11320,21 @@ public partial class OpcUaRegistryReaderTests
         session.AfterMethod = () =>
         {
             QueueDocumentSelection(session, explicitVersion: true);
-            if (malformed == "missing-resource")
+            if (malformed is "missing-resource" or "resource-name")
             {
-                session.BrowsePages[GroupNode] = new([new([])]);
+                session.BrowsePages[SchemaCollection] = new([new(malformed == "missing-resource"
+                    ? [] : [TypedObjectRef("other", LogicalResourceNode, ResourceType)])]);
             }
             if (malformed == "missing-versions")
             {
                 session.BrowsePages[LogicalResourceNode] = new([new([])]);
             }
-            if (malformed is "missing-version" or "wrong-type" or "duplicate-version")
+            if (malformed is "missing-version" or "wrong-type" or "duplicate-version" or "version-name")
             {
                 var candidates = new List<OpcUaReference>();
                 if (malformed != "missing-version")
                 {
-                    candidates.Add(TypedObjectRef("v2", VersionTwoNode,
+                    candidates.Add(TypedObjectRef(malformed == "version-name" ? "other" : "v2", VersionTwoNode,
                         malformed == "wrong-type" ? ObjectTypeIds.BaseObjectType : ResourceType));
                 }
                 if (malformed == "duplicate-version")
@@ -10903,15 +11344,13 @@ public partial class OpcUaRegistryReaderTests
                 session.BrowsePages[VersionsNode] = new([new(candidates)]);
             }
         };
-        if (malformed is "resource-id" or "version-id" or "xid")
+        if (malformed == "xid")
         {
-            var property = malformed == "resource-id" ? "ResourceId" :
-                malformed == "version-id" ? "VersionId" : "Xid";
-            session.JsonValues["v2:" + property] = Value("\"different\"", BuiltInType.String);
+            session.JsonValues["v2:Xid"] = Value("\"different\"", BuiltInType.String);
         }
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, "/teams/team-a", "schemas", "schema-a",
+            await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, SchemaCollection, "/teams/team-a", "schemas", "schema-a",
                 ResourceType, ResourceVersionsType, new byte[] { 1 }, "v2"));
 
         await Assert.That(error!.Code).IsEqualTo(code);
@@ -10930,6 +11369,7 @@ public partial class OpcUaRegistryReaderTests
     [Arguments("resource-type")]
     [Arguments("versions-type")]
     [Arguments("resource-id")]
+    [Arguments("folder")]
     public async Task CreateOrReplaceDocumentRejectsBeforeCreation(string invalid)
     {
         var (session, writer) = await WriterForResource(
@@ -10945,7 +11385,7 @@ public partial class OpcUaRegistryReaderTests
         }
 
         async Task Invoke() => _ = await writer.CreateOrReplaceResourceDocumentAsync(
-            invalid == "group" ? NodeId.Null : GroupNode, "/teams/team-a",
+            invalid == "group" ? NodeId.Null : GroupNode, invalid == "folder" ? NodeId.Null : SchemaCollection, "/teams/team-a",
             invalid == "collection" ? "unknown" : "schemas", invalid == "resource-id" ? "" : "schema-a",
             invalid == "resource-type" ? NodeId.Null : ResourceType,
             invalid == "versions-type" ? NodeId.Null : ResourceVersionsType,
@@ -10956,7 +11396,7 @@ public partial class OpcUaRegistryReaderTests
             var error = await Assert.ThrowsAsync<OperationCanceledException>(Invoke);
             await Assert.That(error!.CancellationToken).IsEqualTo(cancellation.Token);
         }
-        else if (invalid is "group" or "resource-type" or "versions-type" or "resource-id")
+        else if (invalid is "group" or "folder" or "resource-type" or "versions-type" or "resource-id")
         {
             _ = await Assert.ThrowsAsync<ArgumentException>(Invoke);
         }
@@ -10983,7 +11423,7 @@ public partial class OpcUaRegistryReaderTests
         var browsed = session.BrowsedNodes.Count;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, "/teams/team-a", "schemas", "schema-a",
+            await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, SchemaCollection, "/teams/team-a", "schemas", "schema-a",
                 ResourceType, ResourceVersionsType, new byte[] { 1 }));
 
         await Assert.That(error!.Code).IsEqualTo(specAccepted
@@ -11017,7 +11457,7 @@ public partial class OpcUaRegistryReaderTests
         session.AfterMethod = () => QueueDocumentSelection(session, explicitVersion: true);
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, "/teams/team-a", "schemas", "schema-a",
+            await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, SchemaCollection, "/teams/team-a", "schemas", "schema-a",
                 ResourceType, ResourceVersionsType, new byte[] { 1 }));
 
         await Assert.That(ReferenceEquals(error, failure)).IsTrue();
@@ -11025,11 +11465,11 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(error.Diagnostic).IsEqualTo("Retained diagnostic.");
         await Assert.That(session.MethodCalls.Single().Method).IsEqualTo("GetOrCreateResource");
         await Assert.That(session.Opened).IsEqualTo(stage == "method" ? 1 : 2);
-        await Assert.That(session.Closed).IsEqualTo(stage == "method" ? 1 : 2);
+        await Assert.That(session.Closed).IsEqualTo(stage == "close" ? 2 : 1);
         await Assert.That(session.WrittenChunks.Count).IsEqualTo(stage == "close" ? 1 : 0);
         if (stage is "position" or "write")
         {
-            await Assert.That(ReferenceEquals(error.Data["OpcUa.FileCloseFailure"], cleanup)).IsTrue();
+            await Assert.That(error.Data.Contains("OpcUa.FileCloseFailure")).IsFalse();
         }
     }
 
@@ -11044,7 +11484,7 @@ public partial class OpcUaRegistryReaderTests
         var browsed = session.BrowsedNodes.Count;
 
         var error = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
-            await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, "/teams/team-a", "schemas", "schema-a",
+            await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, SchemaCollection, "/teams/team-a", "schemas", "schema-a",
                 ResourceType, ResourceVersionsType, new byte[] { 1 }, cancellationToken: cancellation.Token));
 
         await Assert.That(error!.CancellationToken).IsEqualTo(cancellation.Token);
@@ -11076,7 +11516,7 @@ public partial class OpcUaRegistryReaderTests
             }
             else
             {
-                await writer.ReplaceFileDocumentAsync(File, new byte[] { 1 }, cancellation.Token);
+                await writer.ReplaceFileDocumentAsync(File, new byte[] { 1 }, cancellationToken: cancellation.Token);
             }
         });
 
@@ -11109,7 +11549,7 @@ public partial class OpcUaRegistryReaderTests
     [Arguments("file", "first", true)]
     [Arguments("file", "final", true)]
     [Arguments("created", "entry", true)]
-    public async Task DocumentWriteCancellationStopsChunksAndClosesTransferredHandle(
+    public async Task DocumentWriteCancellationClosesOnlyTheUnmodifiedCreationHandle(
         string operation, string phase, bool closeFails)
     {
         var (session, writer) = await WriterForResource(chunkSize: 2);
@@ -11135,7 +11575,6 @@ public partial class OpcUaRegistryReaderTests
         var positioned = session.PositionedFiles.Count;
         var opened = session.Opened;
         var file = operation == "resource" ? LogicalResourceNode : File;
-        var expectedHandle = operation == "created" && phase is "entry" or "closed" ? 42u : 7u;
 
         var error = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
         {
@@ -11146,11 +11585,11 @@ public partial class OpcUaRegistryReaderTests
             }
             else if (operation == "created")
             {
-                await writer.CompleteCreatedResourceDocumentAsync(file, 42, bytes, cancellation.Token);
+                await writer.CompleteCreatedResourceDocumentAsync(new(session, session.SessionIdentity, file, 42), bytes, cancellationToken: cancellation.Token);
             }
             else
             {
-                await writer.ReplaceFileDocumentAsync(file, bytes, cancellation.Token);
+                await writer.ReplaceFileDocumentAsync(file, bytes, cancellationToken: cancellation.Token);
             }
         });
 
@@ -11161,18 +11600,22 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(session.WrittenChunks.Count).IsEqualTo(phase == "first" ? 1 : phase == "final" ? 2 : 0);
         if (session.WrittenChunks.Count > 0)
         {
-            await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 1, 2 });
+            await Assert.That(session.WrittenChunks[0])
+                .IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
         }
         if (phase == "final")
         {
-            await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 3 });
+            await Assert.That(session.WrittenChunks[1])
+                .IsEquivalentTo(new byte[] { 3 }, EqualityComparer<byte>.Default);
         }
-        await Assert.That(session.Closed)
-            .IsEqualTo(closed + (operation == "created" && phase is not ("entry" or "closed") ? 2 : 1));
-        await Assert.That(session.ClosedFiles.Last()).IsEqualTo(file);
-        await Assert.That(session.LastClosedHandle).IsEqualTo(expectedHandle);
-        await Assert.That(session.CloseToken.CanBeCanceled).IsFalse();
-        await Assert.That(ReferenceEquals(error.Data["OpcUa.FileCloseFailure"], closeFailure)).IsTrue();
+        await Assert.That(session.Closed).IsEqualTo(closed + (operation == "created" ? 1 : 0));
+        if (operation == "created")
+        {
+            await Assert.That(session.ClosedFiles.Last()).IsEqualTo(file);
+            await Assert.That(session.LastClosedHandle).IsEqualTo(42u);
+            await Assert.That(session.CloseToken.CanBeCanceled).IsFalse();
+            await Assert.That(ReferenceEquals(error.Data["OpcUa.FileCloseFailure"], closeFailure)).IsTrue();
+        }
     }
 
     [Test]
@@ -11190,7 +11633,7 @@ public partial class OpcUaRegistryReaderTests
         var positioned = session.PositionedFiles.Count;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await writer.CompleteCreatedResourceDocumentAsync(File, 42, new byte[] { 1 }));
+            await writer.CompleteCreatedResourceDocumentAsync(new(session, session.SessionIdentity, File, 42), new byte[] { 1 }));
 
         await Assert.That(error!.Code)
             .IsEqualTo(denied ? FederationErrorCode.PolicyDenied : FederationErrorCode.Unavailable);
@@ -11212,11 +11655,12 @@ public partial class OpcUaRegistryReaderTests
         var file = new NodeId("Created", 1);
         var contents = Enumerable.Range(0, length).Select(value => (byte)value).ToArray();
 
-        await writer.CompleteCreatedResourceDocumentAsync(file, 42, contents);
+        await writer.CompleteCreatedResourceDocumentAsync(new(session, session.SessionIdentity, file, 42), contents);
 
         await Assert.That(session.LastOpenedFile).IsEqualTo(file);
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
-        await Assert.That(session.WrittenChunks.SelectMany(chunk => chunk).ToArray()).IsEquivalentTo(contents);
+        await Assert.That(session.WrittenChunks.SelectMany(chunk => chunk).ToArray())
+            .IsEquivalentTo(contents, EqualityComparer<byte>.Default);
         await Assert.That(session.Position).IsEqualTo(0UL);
         await Assert.That(session.FileClosedHandles[^2]).IsEqualTo((file, 42u));
         await Assert.That(session.FileClosedHandles[^1]).IsEqualTo((file, 7u));
@@ -11236,7 +11680,7 @@ public partial class OpcUaRegistryReaderTests
         var positioned = session.PositionedFiles.Count;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await writer.CompleteCreatedResourceDocumentAsync(File, 42, new byte[101]));
+            await writer.CompleteCreatedResourceDocumentAsync(new(session, session.SessionIdentity, File, 42), new byte[101]));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(session.Opened).IsEqualTo(opened);
@@ -11250,7 +11694,7 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
-    public async Task ResourceDocumentWriteCancellationStillClosesFile()
+    public async Task ResourceDocumentWriteCancellationAbandonsTheTruncatedFile()
     {
         var (session, writer) = await WriterForResource(session: new FakeSession
         {
@@ -11261,7 +11705,110 @@ public partial class OpcUaRegistryReaderTests
             await writer.ReplaceResourceDocumentAsync(GroupNode, "/teams/team-a", "schemas", "schema-a",
                 ResourceType, new byte[] { 1 }));
 
-        await Assert.That(session.Closed).IsEqualTo(2);
+        await Assert.That(session.Closed).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("create")]
+    [Arguments("resolve")]
+    [Arguments("handoff")]
+    [Arguments("close")]
+    [Arguments("commit")]
+    public async Task CreationFileCannotMigrateBetweenSessions(string phase)
+    {
+        var session = new FakeSession { SessionIdentity = new NodeId("original", 1) };
+        var writer = new OpcUaRegistryWriter(await ValidatedReader(session));
+        session.MethodOutputs["CreateResource"] = [new Variant(File), new Variant("v1"), new Variant(0u)];
+        session.MethodOutputs["GetOrCreateResource"] = [new Variant(File), new Variant("v1"), new Variant(0u), new Variant(false)];
+        void Replace() => session.SessionIdentity = new NodeId("replacement", 1);
+        if (phase is "create" or "resolve") { session.AfterMethod = Replace; }
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+        {
+            var opened = phase == "create"
+                ? (await writer.CreateResourceAsync(GroupNode, "resource", "v1", true)).OpenedFile
+                : (await writer.GetOrCreateResourceAsync(GroupNode, "resource", "v1", true)).OpenedFile;
+            if (phase == "handoff") { Replace(); }
+            session.AfterClose = () =>
+            {
+                if (phase == "close" || phase == "commit" && session.Closed == 2) { Replace(); }
+            };
+            await writer.CompleteCreatedResourceDocumentAsync(opened!, new byte[] { 1 });
+        });
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(session.Closed).IsEqualTo(phase == "commit" ? 2 : phase == "close" ? 1 : 0);
+        await Assert.That(session.Opened).IsEqualTo(phase == "commit" ? 1 : 0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CreationFileCanOnlyBeConsumedOnceEvenWhenCloseFails(bool closeFails)
+    {
+        var session = new FakeSession { SessionIdentity = new NodeId("same-id", 1) };
+        var writer = new OpcUaRegistryWriter(await ValidatedReader(session));
+        session.MethodOutputs["CreateResource"] = [new Variant(File), new Variant("v1"), new Variant(42u)];
+        var created = await writer.CreateResourceAsync(GroupNode, "resource", "v1", true);
+        var other = new FakeSession { SessionIdentity = session.SessionIdentity };
+        var foreign = new OpcUaRegistryWriter(await ValidatedReader(other));
+        var wrongOwner = await Assert.ThrowsAsync<FederationException>(async () =>
+            await foreign.CompleteCreatedResourceDocumentAsync(created.OpenedFile!, new byte[] { 1 }));
+        await Assert.That(wrongOwner!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(other.FileOperations).IsEmpty();
+        ValueTask Complete() => writer.CompleteCreatedResourceDocumentAsync(created.OpenedFile!, new byte[] { 2 });
+        if (closeFails)
+        {
+            session.CloseFailure = new IOException("lost receipt");
+            var failure = await Assert.ThrowsAsync<FederationException>(async () => await Complete());
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        }
+        else { await Complete(); }
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(async () => await Complete());
+        await Assert.That(session.FileClosedHandles[0]).IsEqualTo((File, 42u));
+        await Assert.That(session.Closed).IsEqualTo(closeFails ? 1 : 2);
+        await Assert.That(session.Opened).IsEqualTo(closeFails ? 0 : 1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplacementSessionNeverReceivesAnEarlierFileHandle(bool writing)
+    {
+        var session = new FakeSession { SessionIdentity = new NodeId("first", 1) };
+        var reader = await ValidatedReader(session, chunkSize: 1);
+        var published = new byte[] { 9 };
+        session.BeforeClose = () => published = session.WrittenChunks.SelectMany(static b => b).ToArray();
+        session.AfterRead = session.AfterWrite = () => session.SessionIdentity = new NodeId("second", 1);
+        session.Chunks.Add([1]);
+        session.Chunks.Add([]);
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+        {
+            if (writing) { await new OpcUaRegistryWriter(reader).ReplaceFileDocumentAsync(File, new byte[] { 1, 2 }); }
+            else { _ = await reader.ReadFileAsync(File); }
+        });
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(session.FileReads + session.WrittenChunks.Count).IsEqualTo(1);
+        await Assert.That(session.Closed).IsEqualTo(0);
+        await Assert.That(published.Single()).IsEqualTo((byte)9);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("v1")]
+    public async Task CatalogMetadataOnlyDoesNotProbeZeroLengthFile(string? version)
+    {
+        var session = new FakeSession();
+        var reader = await ModelReader(session, """
+            {"groups":{"categories":{"singular":"category","resources":{
+              "registries":{"singular":"registry","hasdocument":false,"maxversions":1}}}}}
+            """);
+        session.FileSizes.Enqueue(0UL);
+        var sizeReads = session.FileSizeReads;
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await reader.ReadResourceDocumentAsync(GroupNode, "/categories/public", "registries", "example",
+                ResourceType, version, ResourceVersionsType));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(session.FileSizeReads).IsEqualTo(sizeReads);
+        await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model");
     }
 
     [Test]
@@ -11305,8 +11852,8 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
         await Assert.That(session.Position).IsEqualTo(0UL);
         await Assert.That(session.WrittenChunks.Count).IsEqualTo(2);
-        await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 1, 2 });
-        await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 3 });
+        await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
+        await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 3 }, EqualityComparer<byte>.Default);
         await Assert.That(session.Closed).IsEqualTo(2);
     }
 
@@ -11358,7 +11905,7 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
-    public async Task ResourceDocumentWriteFailureIsRetainedWhenCloseAlsoFails()
+    public async Task ResourceDocumentWriteFailureDoesNotTriggerACommittingClose()
     {
         var writeFailure = new InvalidOperationException("write");
         var (session, writer) = await WriterForResource(session: new FakeSession
@@ -11372,12 +11919,12 @@ public partial class OpcUaRegistryReaderTests
                 ResourceType, new byte[] { 1 }));
 
         await Assert.That(error!.Message).IsEqualTo("write");
-        await Assert.That(error.Data.Contains("OpcUa.FileCloseFailure")).IsTrue();
-        await Assert.That(session.Closed).IsEqualTo(2);
+        await Assert.That(error.Data.Contains("OpcUa.FileCloseFailure")).IsFalse();
+        await Assert.That(session.Closed).IsEqualTo(1);
     }
 
     [Test]
-    public async Task ResourceDocumentWritePositionFailureStillClosesFile()
+    public async Task ResourceDocumentWritePositionFailureDoesNotCommitTruncation()
     {
         var (session, writer) = await WriterForResource(session: new FakeSession
         {
@@ -11390,7 +11937,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Message).IsEqualTo("position");
         await Assert.That(session.WrittenChunks.Count).IsEqualTo(0);
-        await Assert.That(session.Closed).IsEqualTo(2);
+        await Assert.That(session.Closed).IsEqualTo(1);
     }
 
     [Test]
@@ -11415,13 +11962,14 @@ public partial class OpcUaRegistryReaderTests
         var (session, writer) = await WriterForResource();
         var start = session.FileOperations.Count;
 
-        await writer.CompleteCreatedResourceDocumentAsync(new NodeId("schema-a", 1), 42,
+        await writer.CompleteCreatedResourceDocumentAsync(new(session, session.SessionIdentity, new NodeId("schema-a", 1), 42),
             new byte[] { 4, 5 });
 
         await Assert.That(session.Opened).IsEqualTo(2);
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
         await Assert.That(session.Position).IsEqualTo(0UL);
-        await Assert.That(session.WrittenChunks.Single()).IsEquivalentTo(new byte[] { 4, 5 });
+        await Assert.That(session.WrittenChunks.Single())
+            .IsEquivalentTo(new byte[] { 4, 5 }, EqualityComparer<byte>.Default);
         await Assert.That(session.LastPositionFile).IsEqualTo(new NodeId("schema-a", 1));
         await Assert.That(session.LastPositionHandle).IsEqualTo(7u);
         await Assert.That(session.LastWrittenFile).IsEqualTo(new NodeId("schema-a", 1));
@@ -11432,6 +11980,48 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(session.Closed).IsEqualTo(3);
         await Assert.That(string.Join("|", session.FileOperations.Skip(start)))
             .IsEqualTo("Close:42|Open:6|Position:7|Write:7|Close:7");
+    }
+
+    [Test]
+    [Arguments("missing")]
+    [Arguments("null")]
+    [Arguments("empty-issues")]
+    [Arguments("wrong-issue")]
+    [Arguments("uncertain")]
+    [Arguments("session")]
+    public async Task UnusableStructuredMutationDoesNotEstablishRollbackOrRetry(string scenario)
+    {
+        var (session, writer) = await WriterForResource();
+        const string method = "ApplyMappedChanges";
+        session.MethodOutputs[method] = scenario switch
+        {
+            "missing" => [],
+            "null" => [default],
+            _ => [new Variant("fixture")]
+        };
+        if (scenario == "session")
+        {
+            session.SessionIdentity = new NodeId("original", 1);
+            session.AfterMethod = () => session.SessionIdentity = new NodeId("other", 1);
+        }
+        var decoded = 0;
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await writer.CallStructuredMutationAsync(GroupNode, method, [], _ =>
+            {
+                decoded++;
+                StatusCode status = scenario == "uncertain" ? StatusCodes.Uncertain : StatusCodes.BadInvalidState;
+                return (status, scenario switch
+                {
+                    "empty-issues" => Array.Empty<StatusCode>(),
+                    "wrong-issue" => new StatusCode[] { StatusCodes.BadInvalidArgument, status },
+                    _ => new[] { status }
+                });
+            }));
+        await Assert.That(failure!.Code).IsEqualTo(scenario == "session"
+            ? FederationErrorCode.InconsistentSnapshot : FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Data.Contains("OpcUa.ResultStatusCode")).IsFalse();
+        await Assert.That(session.MethodCalls.Count).IsEqualTo(1);
+        await Assert.That(decoded).IsEqualTo(scenario is "session" or "null" or "missing" ? 0 : 1);
     }
 
     [Test]
@@ -11825,6 +12415,27 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnrequestedNonzeroCreationHandleIsRejectedWithoutClosingIt(bool getOrCreate)
+    {
+        var (session, writer) = await WriterForResource();
+        var method = getOrCreate ? "GetOrCreateResource" : "CreateResource";
+        session.MethodOutputs[method] = getOrCreate
+            ? [new Variant(VersionTwoNode), new Variant("v1"), new Variant(42u), new Variant(false)]
+            : [new Variant(VersionTwoNode), new Variant("v1"), new Variant(42u)];
+        var before = session.Closed;
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+        {
+            if (getOrCreate) { await writer.GetOrCreateResourceAsync(GroupNode, "schema-a", "v1"); }
+            else { await writer.CreateResourceAsync(GroupNode, "schema-a", "v1"); }
+        });
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(session.Closed).IsEqualTo(before);
+        await Assert.That(session.WrittenChunks.Count).IsZero();
+    }
+
+    [Test]
     public async Task GroupCreationRejectsMalformedMethodOutput()
     {
         var (session, writer) = await WriterForResource();
@@ -11894,8 +12505,56 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ProjectedLabelsUseQualifiedNameLimitsAndPreserveAnEmptyValue(bool meta)
+    {
+        var session = new FakeSession();
+        var reader = await ModelReader(session);
+        var writer = new OpcUaRegistryWriter(reader);
+        var container = new NodeId("labels", 1);
+        session.BrowsePages[GroupNode] = new([new([TypedObjectRef("schema-a", LogicalResourceNode, ResourceType)])]);
+        session.BrowsePages[LogicalResourceNode] = new([new([
+            TypedObjectRef(meta ? "MetaLabels" : "Labels", container, AttributesType)
+        ])]);
+        ValueTask Add(string key) => meta ? writer.AddMetaAttributeAsync(container, key, "", 12)
+            : writer.AddAttributeAsync(container, key, "", 7);
+        ValueTask Remove(string key) => meta ? writer.RemoveMetaAttributeAsync(container, key, 12)
+            : writer.RemoveAttributeAsync(container, key, 7);
+        ValueTask<JsonElement> Read() => meta
+            ? reader.ReadResourceMetaAttributesAsync(GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType, AttributesType)
+            : reader.ReadAttributesAsync(LogicalResourceNode, AttributesType);
+        var maximum = new string('x', 511) + "\U0001F600";
+        await Add(maximum);
+        await Remove(maximum);
+        await Assert.That(session.MethodCalls.Count).IsEqualTo(2);
+        foreach (var call in session.MethodCalls)
+        {
+            await Assert.That(call.Target).IsEqualTo(container);
+            await Assert.That(call.Arguments[0].AsBoxedObject()).IsEqualTo(maximum);
+            await Assert.That(call.Arguments[^1].AsBoxedObject()).IsEqualTo(meta ? 12u : 7u);
+        }
+        await Assert.That(session.MethodCalls[0].Arguments[1].AsBoxedObject()).IsEqualTo("");
+        session.BrowsePages[container] = new([new([VariableRef(maximum, "label")])]);
+        session.StringValues["label:" + maximum] = "";
+        await Assert.That((await Read()).GetProperty(maximum).GetString()).IsEqualTo("");
+        session.BrowsePages[container] = new([new([VariableRef(maximum, "label") with
+            { BrowseName = new QualifiedName(maximum, 2) }])]);
+        var foreign = await Assert.ThrowsAsync<FederationException>(async () => await Read());
+        await Assert.That(foreign!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        foreach (var invalid in new[] { "", maximum + "x", "x\0", "\u001f", "\u007f", "\u0080", "\u009f", "\uD800" })
+        {
+            _ = await Assert.ThrowsAsync<ArgumentException>(async () => await Add(invalid));
+            _ = await Assert.ThrowsAsync<ArgumentException>(async () => await Remove(invalid));
+            session.BrowsePages[container] = new([new([VariableRef(invalid, "label")])]);
+            var failure = await Assert.ThrowsAsync<FederationException>(async () => await Read());
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(session.MethodCalls.Count).IsEqualTo(2);
+    }
+
+    [Test]
     [Arguments(null)]
-    [Arguments(0u)]
     [Arguments(1u)]
     [Arguments(52u)]
     [Arguments(uint.MaxValue)]
@@ -11932,7 +12591,79 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
-    [Arguments(0u)]
+    [Arguments("/teams")]
+    [Arguments("/teams/team-a/schemas")]
+    [Arguments("/teams/team-a/schemas/schema-a/versions")]
+    [Arguments("/teams/team-a/schemas/schema-a/meta")]
+    [Arguments("/teams/team-a/schemas/schema-a$doc")]
+    [Arguments("/teams/team-a")]
+    [Arguments("/teams/team-a/schemas/schema-a")]
+    [Arguments("/teams/team-a/schemas/schema-a/versions/v2")]
+    [Arguments("/teams/team-a/schemas/schema-a/versions/v2", true)]
+    public async Task CoreDeleteDispatchesOnlyOneResolvedEntityAndNeverEmulatesACollection(string target,
+        bool replaceSession = false)
+    {
+        var session = new FakeSession();
+        var writer = new OpcUaRegistryWriter(await ModelReader(session));
+        var types = new OpcUaRegistryTypeMap(
+            new Dictionary<string, NodeId>(StringComparer.Ordinal) { ["teams"] = GroupType },
+            new Dictionary<(string, string), OpcUaResourceTypeBinding>
+            {
+                [("teams", "schemas")] = new(ResourceType, ResourceVersionsType)
+            }, AttributesType, GroupCollectionType, ResourceCollectionType);
+        session.CollectionTypes = types;
+        session.BrowsePages[File] = new([new([TypedObjectRef("team-a", GroupNode, GroupType)])]);
+        ConfigureResourceAddressSpace(session);
+        AddSecondVersion(session);
+        var before = session.BrowsedNodes.Count;
+        var path = RegistryPath.Parse(target);
+        var expected = target switch
+        {
+            "/teams/team-a" => GroupNode,
+            "/teams/team-a/schemas/schema-a" => LogicalResourceNode,
+            "/teams/team-a/schemas/schema-a/versions/v2" => new NodeId("version-v2", 1),
+            _ => NodeId.Null
+        };
+        if (expected.IsNull)
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await writer.DeleteByPathAsync(File, types, path, 7));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+            await Assert.That(session.BrowsedNodes.Count).IsEqualTo(before);
+            await Assert.That(session.MethodCalls).IsEmpty();
+            return;
+        }
+        if (replaceSession)
+        {
+            session.SessionIdentity = new NodeId("initial", 1);
+            session.BeforeBrowse = node =>
+            {
+                if (node == expected) { session.SessionIdentity = new NodeId("replacement", 1); }
+            };
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await writer.DeleteByPathAsync(File, types, path, 7));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            await Assert.That(session.MethodCalls).IsEmpty();
+            return;
+        }
+        await writer.DeleteByPathAsync(File, types, path, 7);
+        var call = session.MethodCalls.Single();
+        await Assert.That(call.Target).IsEqualTo(expected);
+        await Assert.That(call.Method).IsEqualTo("Delete");
+        await Assert.That(call.Arguments.Single()).IsEqualTo(new Variant(7u));
+    }
+
+    [Test]
+    public async Task ExactZeroDeleteIsNotSentAsAnUnguardedNativeCall()
+    {
+        var (session, writer) = await WriterForResource();
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await writer.DeleteAsync(LogicalResourceNode, expectedEpoch: 0u));
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(session.MethodCalls).IsEmpty();
+    }
+
+    [Test]
     [Arguments(11u)]
     public async Task WriterDeleteRetainsNativeEpochFailureWithoutRetry(uint expectedEpoch)
     {
@@ -11963,11 +12694,12 @@ public partial class OpcUaRegistryReaderTests
         new(new NodeId("SpecVersion", 1), new QualifiedName("SpecVersion", 1), NodeClass.Variable,
             VariableTypeIds.PropertyType, ReferenceTypeIds.HasProperty);
     private static OpcUaReference GroupRef(string name, NodeId groupType) =>
-        new(new NodeId(name, 1), new QualifiedName(name, 1), NodeClass.Object, groupType);
+        new(new NodeId(name, 1), new QualifiedName(name, 1), NodeClass.Object, groupType, ReferenceTypeIds.Organizes);
     private static OpcUaReference TypedObjectRef(string name, NodeId objectType) =>
-        new(new NodeId(name, 1), new QualifiedName(name, 1), NodeClass.Object, objectType);
+        TypedObjectRef(name, new NodeId(name, 1), objectType);
     private static OpcUaReference TypedObjectRef(string name, NodeId node, NodeId objectType) =>
-        new(node, new QualifiedName(name, 1), NodeClass.Object, objectType);
+        new(node, new QualifiedName(name, 1), NodeClass.Object, objectType,
+            name is "Versions" or "Labels" or "MetaLabels" ? ReferenceTypeIds.HasComponent : ReferenceTypeIds.Organizes);
     private static OpcUaReference VariableRef(string name) =>
         new(new NodeId(name, 1), new QualifiedName(name, 1), NodeClass.Variable,
             VariableTypeIds.PropertyType, ReferenceTypeIds.HasProperty);
@@ -12019,6 +12751,8 @@ public partial class OpcUaRegistryReaderTests
     }
     private static OpcUaJsonValue Value(string json, BuiltInType builtInType, string? dataTypeName = null) =>
         new(Json(json), builtInType, dataTypeName);
+    private static OpcUaJsonValue StringValue(string? value) =>
+        Value(JsonValue.Create(value)?.ToJsonString() ?? "null", BuiltInType.String);
 
     private static async ValueTask<JsonElement> ReadMetaWithDeprecated(OpcUaJsonValue value)
     {
@@ -12054,10 +12788,11 @@ public partial class OpcUaRegistryReaderTests
         int maxReferences = 1_000_000, int maxBrowsePages = 10_000,
         Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping = null,
         Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping = null,
-        Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping = null)
+        Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping = null,
+        Func<NodeId, string, NodeId?>? collectionReference = null)
     {
         var reader = new OpcUaRegistryReader(session, maxBytes, chunkSize, maxReferences, maxBrowsePages,
-            resourceUrlMapping, wildcardPropertyMapping, bindingNameDomainMapping);
+            resourceUrlMapping, wildcardPropertyMapping, bindingNameDomainMapping, collectionReference: collectionReference);
         session.Pages.Enqueue(new([SpecVersionRef()]));
         session.Pages.Enqueue(new([FileRef("Model")]));
         var modelChunks = System.Text.Encoding.UTF8.GetBytes(model).Chunk(Math.Min(maxBytes, chunkSize)).ToList();
@@ -12074,7 +12809,7 @@ public partial class OpcUaRegistryReaderTests
         var session = new FakeSession { IsRegistry = isRegistry, ReadFailure = readFailure };
         session.Chunks.AddRange([
             System.Text.Encoding.UTF8.GetBytes(model), Array.Empty<byte>(),
-            System.Text.Encoding.UTF8.GetBytes("""{"flags":["doc"]}"""), Array.Empty<byte>()
+            System.Text.Encoding.UTF8.GetBytes("""{"flags":["filter"]}"""), Array.Empty<byte>()
         ]);
         session.JsonValues["RegistryId"] = Value("\"registry-a\"", BuiltInType.String);
         session.JsonValues["SpecVersion"] = Value("\"1.0-rc4\"", BuiltInType.String);
@@ -12119,7 +12854,7 @@ public partial class OpcUaRegistryReaderTests
         session.BrowsePages[LogicalResourceNode] = new([new([
             .. references, VariableRef("MetaXref", "logical")
         ])]);
-        session.JsonValues["logical:MetaXref"] = Value(JsonSerializer.Serialize(target), BuiltInType.String);
+        session.JsonValues["logical:MetaXref"] = StringValue(target);
     }
 
     private static void ConfigureSecondGroup(FakeSession session, bool targetExists)
@@ -12141,11 +12876,7 @@ public partial class OpcUaRegistryReaderTests
 
     private static void ConfigureResourceAddressSpace(FakeSession session, bool hasExternalReference = false)
     {
-        session.BrowsePages[GroupNode] = new([
-            GroupPropertiesPage(), ResourceReferencePage(), ResourceReferencePage(), ResourceReferencePage(),
-            ResourceReferencePage(), GroupPropertiesPage(), ResourceReferencePage(), GroupPropertiesPage(),
-            ResourceReferencePage(), ResourceReferencePage(), ResourceReferencePage()
-        ]);
+        ConfigureResourceCollectionWalk(session);
         session.JsonValues["group:GroupId"] = Value("\"team-a\"", BuiltInType.String);
         session.JsonValues["group:Xid"] = Value("\"/teams/team-a\"", BuiltInType.String);
         session.JsonValues["group:Epoch"] = Value("2", BuiltInType.UInt32);
@@ -12237,7 +12968,7 @@ public partial class OpcUaRegistryReaderTests
     {
         var existing = session.BrowsePages[node].Peek().References;
         session.BrowsePages[node] = new([new([.. existing, VariableRef("ResourceUrl", prefix)])]);
-        session.JsonValues[prefix + ":ResourceUrl"] = Value(JsonSerializer.Serialize(value), BuiltInType.String);
+        session.JsonValues[prefix + ":ResourceUrl"] = StringValue(value);
     }
 
     private static void AddResourceAncestorId(FakeSession session, NodeId node, string prefix, string browseName)
@@ -12316,22 +13047,15 @@ public partial class OpcUaRegistryReaderTests
     {
         valuePrefix ??= collection;
         session.BrowsePages[group] = new([new([
-            VariableRef("CollectionName", valuePrefix), VariableRef("GroupId", valuePrefix),
             VariableRef("Xid", valuePrefix), VariableRef("Epoch", valuePrefix),
             VariableRef("CreatedAt", valuePrefix), VariableRef("ModifiedAt", valuePrefix),
             VariableRef("Name", valuePrefix)
         ])]);
-        session.JsonValues[valuePrefix + ":CollectionName"] = Value(
-            System.Text.Json.JsonSerializer.Serialize(collection), BuiltInType.String);
-        session.JsonValues[valuePrefix + ":GroupId"] = Value(
-            System.Text.Json.JsonSerializer.Serialize(groupId), BuiltInType.String);
-        session.JsonValues[valuePrefix + ":Xid"] = Value(
-            System.Text.Json.JsonSerializer.Serialize("/" + collection + "/" + groupId), BuiltInType.String);
+        session.JsonValues[valuePrefix + ":Xid"] = StringValue("/" + collection + "/" + groupId);
         session.JsonValues[valuePrefix + ":Epoch"] = Value("1", BuiltInType.UInt32);
         session.JsonValues[valuePrefix + ":CreatedAt"] = Value("\"2026-01-01T00:00:00Z\"", BuiltInType.DateTime);
         session.JsonValues[valuePrefix + ":ModifiedAt"] = Value("\"2026-01-01T00:00:00Z\"", BuiltInType.DateTime);
-        session.JsonValues[valuePrefix + ":Name"] = Value(
-            System.Text.Json.JsonSerializer.Serialize(collection + " " + groupId), BuiltInType.String);
+        session.JsonValues[valuePrefix + ":Name"] = StringValue(collection + " " + groupId);
     }
 
     private static void RemoveReference(FakeSession session, NodeId node, string browseName)
@@ -12384,7 +13108,8 @@ public partial class OpcUaRegistryReaderTests
             {
                 [("teams", "schemas")] = new(ResourceType, ResourceVersionsType)
             },
-            AttributesType);
+            AttributesType, GroupCollectionType, ResourceCollectionType);
+        session.CollectionTypes = types;
         return await OpcUaRegistryReadSource.OpenAsync(reader, File, context, types);
     }
 
@@ -12484,6 +13209,10 @@ public partial class OpcUaRegistryReaderTests
         public Exception? PositionFailure { get; init; }
         public Exception? CloseFailure { get; set; }
         public Exception? BrowseNextFailure { get; init; }
+        public Func<byte[], CancellationToken, ValueTask<OpcUaBrowsePage>>? NextPage { get; set; }
+        public Func<NodeId, bool>? ExportNamespace { get; set; }
+        public ValueTask<bool> TryExportNamespaceAsync(NodeId file, CancellationToken cancellationToken) =>
+            new(ExportNamespace?.Invoke(file) ?? throw new InvalidOperationException("Unexpected ExportNamespace."));
         public Exception? ReleaseFailure { get; init; }
         public bool IsRegistry { get; init; } = true;
         public HashSet<(NodeId Actual, NodeId Declared)> Subtypes { get; } = [];
@@ -12493,6 +13222,8 @@ public partial class OpcUaRegistryReaderTests
         public byte[]? MetadataRevisionAfterOpen { get; set; }
         public Action? AfterOpen { get; set; }
         public Action? AfterRead { get; set; }
+        public OpcUaRegistryTypeMap? CollectionTypes { get; set; }
+        private readonly HashSet<NodeId> collectionOwners = [GroupNode];
         public Action<NodeId>? BeforeBrowse { get; set; }
         public Action<NodeId>? BeforeJsonRead { get; set; }
         public Action<NodeId>? AfterStringRead { get; set; }
@@ -12562,6 +13293,14 @@ public partial class OpcUaRegistryReaderTests
 
         public ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken) => new(IsRegistry);
 
+        public NodeId? AbstractType { get; set; }
+        public List<NodeId> CheckedTypes { get; } = [];
+        public ValueTask<bool> IsConcreteObjectTypeAsync(NodeId type, CancellationToken cancellationToken)
+        {
+            CheckedTypes.Add(type);
+            return new(AbstractType is not { } invalid || type != invalid);
+        }
+
         public ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
             CancellationToken cancellationToken) => new(actualType == declaredType ||
                 Subtypes.Contains((actualType, declaredType)));
@@ -12579,11 +13318,56 @@ public partial class OpcUaRegistryReaderTests
         {
             BeforeBrowse?.Invoke(node);
             BrowsedNodes.Add(node);
+            if (node == SingleGroupRoot)
+            {
+                var entries = BrowsePages.TryGetValue(File, out var configured) && configured.Count > 0
+                    ? configured.Count == 1 ? configured.Peek() : configured.Dequeue()
+                    : Pages.Dequeue();
+                JsonValues["single:CollectionName"] = StringValue("teams");
+                BrowsePages[TeamsView] = new([new([VariableRef("CollectionName", "single"), .. entries.References],
+                    entries.ContinuationPoint)]);
+                return new(new OpcUaBrowsePage([TypedObjectRef("folder", TeamsView, GroupCollectionType)]));
+            }
             if (BrowsePages.TryGetValue(node, out var pages) && pages.Count > 0)
             {
-                return new(pages.Count == 1 ? pages.Peek() : pages.Dequeue());
+                var page = pages.Count == 1 ? pages.Peek() : pages.Dequeue();
+                if (CollectionTypes is { } types && (node == File || collectionOwners.Contains(node)))
+                {
+                    page = ArrangeCollectionFolders(node, page, types);
+                }
+                return new(page);
             }
             return new(Pages.Dequeue());
+        }
+
+        private OpcUaBrowsePage ArrangeCollectionFolders(NodeId owner, OpcUaBrowsePage page, OpcUaRegistryTypeMap types)
+        {
+            var folderType = owner == File ? types.GroupCollectionType : types.ResourceCollectionType;
+            if (page.References.Any(reference => reference.TypeDefinition == folderType))
+            {
+                return page;
+            }
+
+            var collections = owner == File
+                ? types.GroupTypes.Select(pair => (Name: pair.Key, Type: pair.Value))
+                : types.ResourceTypes.Select(pair => (Name: pair.Key.ResourceCollection, Type: pair.Value.ResourceType));
+            var references = page.References.ToList();
+            foreach (var (name, type) in collections)
+            {
+                var entries = page.References.Where(reference => reference.NodeClass == NodeClass.Object &&
+                    reference.TypeDefinition == type).ToArray();
+                if (owner == File)
+                {
+                    collectionOwners.UnionWith(entries.Select(static entry => entry.Target));
+                }
+                var prefix = $"collection:{owner.IdentifierAsString}:{name}";
+                var folder = new NodeId(prefix, 1);
+                JsonValues[prefix + ":CollectionName"] = StringValue(name);
+                BrowsePages[folder] = new([new([VariableRef("CollectionName", prefix), .. entries])]);
+                references.RemoveAll(entries.Contains);
+                references.Add(TypedObjectRef(prefix, folder, folderType));
+            }
+            return new(references, page.ContinuationPoint);
         }
 
         public ValueTask<OpcUaBrowsePage> BrowseNextAsync(byte[] continuationPoint, bool release, CancellationToken cancellationToken)
@@ -12593,6 +13377,7 @@ public partial class OpcUaRegistryReaderTests
                 Released.Add(continuationPoint);
                 return ReleaseFailure is null ? new(new OpcUaBrowsePage([])) : throw ReleaseFailure;
             }
+            if (NextPage is not null) { return NextPage(continuationPoint, cancellationToken); }
             return BrowseNextFailure is null ? new(Pages.Dequeue()) : throw BrowseNextFailure;
         }
 
@@ -12829,7 +13614,8 @@ public partial class OpcUaRegistryReaderTests
         await writer.ReplaceResourceDocumentAsync(
             GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType, new byte[] { 3, 4 });
         await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|logical-schema-a");
-        await Assert.That(session.WrittenChunks.Single()).IsEquivalentTo(new byte[] { 3, 4 });
+        await Assert.That(session.WrittenChunks.Single())
+            .IsEquivalentTo(new byte[] { 3, 4 }, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.WrittenFiles)).IsEqualTo("logical-schema-a");
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|logical-schema-a");
         QueueDocumentSelection(session, explicitVersion: true);
@@ -12839,8 +13625,8 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|logical-schema-a|schema-a-v2");
         await Assert.That(NodeIdTrace(session.WrittenFiles)).IsEqualTo("logical-schema-a|schema-a-v2");
-        await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 3, 4 });
-        await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 7, 8 });
+        await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 3, 4 }, EqualityComparer<byte>.Default);
+        await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 7, 8 }, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|logical-schema-a|schema-a-v2");
     }
 
@@ -12947,7 +13733,6 @@ public partial class OpcUaRegistryReaderTests
                 : [TypedObjectRef("schema-a", LogicalResourceNode, ResourceType)]));
             if (count == 1)
             {
-                session.Pages.Enqueue(new([VariableRef("ResourceId", "logical")]));
                 session.Pages.Enqueue(new([
                     VariableRef("ResourceId", "logical"), VariableRef("VersionId", "logical"),
                     VariableRef("Xid", "logical"), VariableRef("Epoch", "logical"),
@@ -12965,7 +13750,7 @@ public partial class OpcUaRegistryReaderTests
                 await Assert.That(resources[0].GetProperty("schemaid").GetString()).IsEqualTo("schema-a");
                 await Assert.That(resources[0].GetProperty("versionid").GetString()).IsEqualTo("v1");
                 await Assert.That(resources[0].GetProperty("epoch").GetUInt32()).IsEqualTo(4u);
-                await Assert.That(session.BrowsedNodes.Count(node => node == LogicalResourceNode)).IsEqualTo(2);
+                await Assert.That(session.BrowsedNodes.Count(node => node == LogicalResourceNode)).IsEqualTo(1);
                 await Assert.That(session.BrowsedNodes.Contains(DefaultVersionNode)).IsFalse();
             }
         }
@@ -13098,7 +13883,7 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(result.Metadata.GetProperty("kind").GetString()).IsEqualTo("collection");
         await Assert.That(result.Metadata.GetProperty("complete").GetBoolean()).IsTrue();
         await Assert.That(entities.EnumerateObject().Select(property => property.Name))
-            .IsEquivalentTo(["metadata-a"]);
+            .IsEquivalentTo(["metadata-a"], StringComparer.Ordinal);
         await AssertMetadataOnlyProjection(entities.GetProperty("metadata-a"), includeOptionalMembers);
         await Assert.That(result.Document).IsNull();
         await Assert.That(result.ExternalDocument.ValueKind).IsEqualTo(JsonValueKind.Undefined);
@@ -13401,7 +14186,7 @@ public partial class OpcUaRegistryReaderTests
         var resource = groupReferences.Single(reference => reference.BrowseName.Name == "metadata-a");
         session.BrowsePages[GroupNode] = new([new([
             .. groupReferences.Where(reference => reference.BrowseName.Name != "metadata-a"),
-            new(resource.Target, new QualifiedName("", 1), resource.NodeClass, resource.TypeDefinition)
+            resource with { BrowseName = new QualifiedName("", 1) }
         ])]);
 
         var error = await Assert.ThrowsAsync<FederationException>(
@@ -13427,7 +14212,7 @@ public partial class OpcUaRegistryReaderTests
             async () => await source.ReadAsync(new(FederationOperation.Entity,
                 "/teams/team-a/schemas/metadata-a/versions/not-observed")));
 
-        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(session.FileReads).IsEqualTo(readsBefore + 2);
         await Assert.That(session.Opened).IsEqualTo(openedBefore + 1);
         await Assert.That(session.Closed).IsEqualTo(closedBefore + 1);
@@ -13446,7 +14231,7 @@ public partial class OpcUaRegistryReaderTests
             await source.ReadAsync(new(FederationOperation.Entity,
                 "/teams/team-a/schemas/metadata-a/versions/metadata-v1")));
 
-        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
     }
 
     [Test]
@@ -13892,7 +14677,7 @@ public partial class OpcUaRegistryReaderTests
             {
                 [("teams", "schemas")] = OpcUaResourceTypeBinding.ForMetadataOnly(metadataResourceType)
             },
-            AttributesType), wildcardPropertyMapping: wildcardPropertyMapping);
+            AttributesType, GroupCollectionType, ResourceCollectionType), wildcardPropertyMapping: wildcardPropertyMapping);
         session.Chunks.Add(System.Text.Encoding.UTF8.GetBytes(includeOptionalMembers
             ? metadataWithOptional : metadataWithoutOptional));
         session.Chunks.Add(Array.Empty<byte>());
@@ -13994,11 +14779,11 @@ public partial class OpcUaRegistryReaderTests
         FakeSession session, int openedBefore, int closedBefore)
     {
         await Assert.That(session.OpenedFiles.Skip(openedBefore).ToArray())
-            .IsEquivalentTo(new NodeId[] { new("Metadata", 1) });
+            .IsEquivalentTo(new NodeId[] { new("Metadata", 1) }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.Opened).IsEqualTo(openedBefore + 1);
         await Assert.That(session.OpenMode).IsEqualTo((byte)1);
         await Assert.That(session.ClosedFiles.Skip(closedBefore).ToArray())
-            .IsEquivalentTo(new NodeId[] { new("Metadata", 1) });
+            .IsEquivalentTo(new NodeId[] { new("Metadata", 1) }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.Closed).IsEqualTo(closedBefore + 1);
         await Assert.That(session.Chunks.Count).IsEqualTo(0);
     }
@@ -14032,16 +14817,18 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(session.Opened).IsEqualTo(openedBefore);
-        await Assert.That(session.OpenedFiles.ToArray()).IsEquivalentTo(openedFilesBefore);
+        await Assert.That(session.OpenedFiles.ToArray())
+            .IsEquivalentTo(openedFilesBefore, EqualityComparer<NodeId>.Default);
         var openedAfter = session.OpenedFiles.Skip(openedFilesBefore.Length).ToArray();
-        await Assert.That(openedAfter).IsEquivalentTo(Array.Empty<NodeId>());
+        await Assert.That(openedAfter).IsEmpty();
         await Assert.That(openedAfter.Contains(metadataFile)).IsFalse();
         await Assert.That(openedAfter.Contains(domainDocumentFile)).IsFalse();
 
         await Assert.That(session.Chunks.Count).IsEqualTo(chunksBefore.Length);
         for (var index = 0; index < chunksBefore.Length; index++)
         {
-            await Assert.That(session.Chunks[index]).IsEquivalentTo(chunksBefore[index]);
+            await Assert.That(session.Chunks[index])
+                .IsEquivalentTo(chunksBefore[index], EqualityComparer<byte>.Default);
         }
     }
 
@@ -14146,7 +14933,8 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(resolved).IsEqualTo(DefaultVersionNode);
         await Assert.That(session.BrowsedNodes.Skip(browsedBefore)).IsEquivalentTo(
-            new[] { GroupNode, LogicalResourceNode, VersionsNode, DefaultVersionNode });
+            new[] { GroupNode, LogicalResourceNode, VersionsNode, DefaultVersionNode },
+            EqualityComparer<NodeId>.Default);
         await Assert.That(session.JsonValues["version:VersionId"].Value.GetString()).IsEqualTo("v1");
     }
 
@@ -14168,7 +14956,8 @@ public partial class OpcUaRegistryReaderTests
                 "schema-a", ResourceType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
-        await Assert.That(session.BrowsedNodes.Skip(browsedBefore)).IsEquivalentTo(new[] { GroupNode });
+        await Assert.That(session.BrowsedNodes.Skip(browsedBefore))
+            .IsEquivalentTo(new[] { GroupNode }, EqualityComparer<NodeId>.Default);
     }
 
     [Test]
@@ -14204,7 +14993,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(resolved).IsEqualTo(metadataNode);
         await Assert.That(session.OpenedFiles.Skip(openedBefore))
-            .IsEquivalentTo(new[] { new NodeId("Metadata", 1) });
+            .IsEquivalentTo(new[] { new NodeId("Metadata", 1) }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.Closed).IsEqualTo(closedBefore + 1);
     }
 
@@ -14222,7 +15011,7 @@ public partial class OpcUaRegistryReaderTests
             {
                 [("teams", "schemas")] = binding
             },
-            attributesType, GroupCollectionType);
+            attributesType, GroupCollectionType, ResourceCollectionType);
 
         await Assert.That(map.GroupTypes["teams"]).IsEqualTo(groupType);
         await Assert.That(map.GroupTypes.ContainsKey("Teams")).IsFalse();
@@ -14234,6 +15023,7 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(map.ResourceTypes.ContainsKey(("Teams", "schemas"))).IsFalse();
         await Assert.That(map.AttributesType).IsEqualTo(attributesType);
         await Assert.That(map.GroupCollectionType).IsEqualTo(GroupCollectionType);
+        await Assert.That(map.ResourceCollectionType).IsEqualTo(ResourceCollectionType);
     }
 
     [Test]
@@ -14244,7 +15034,7 @@ public partial class OpcUaRegistryReaderTests
             _ = new OpcUaRegistryTypeMap(
                 new Dictionary<string, NodeId>(StringComparer.Ordinal),
                 new Dictionary<(string GroupCollection, string ResourceCollection), OpcUaResourceTypeBinding>(),
-                AttributesType, NodeId.Null);
+                AttributesType, NodeId.Null, ResourceCollectionType);
         });
 
         await Assert.That(exception!.ParamName).IsEqualTo("groupCollectionType");
@@ -14269,7 +15059,7 @@ public partial class OpcUaRegistryReaderTests
         var map = new OpcUaRegistryTypeMap(
             new Dictionary<string, NodeId>(StringComparer.Ordinal),
             new Dictionary<(string GroupCollection, string ResourceCollection), OpcUaResourceTypeBinding>(),
-            attributesType);
+            attributesType, GroupCollectionType, ResourceCollectionType);
 
         await Assert.That(map.GroupTypes.Count).IsEqualTo(0);
         await Assert.That(map.ResourceTypes.Count).IsEqualTo(0);
@@ -14290,10 +15080,11 @@ public partial class OpcUaRegistryReaderTests
         ]);
         var browsedBefore = session.BrowsedNodes.Count;
 
-        var resolved = await reader.ResolveGroupNodeAsync(File, "teams", "team-a", groupType);
+        var resolved = await reader.ResolveGroupNodeAsync(SingleGroupRoot, "teams", "team-a", groupType, GroupCollectionType);
 
         await Assert.That(resolved).IsEqualTo(GroupNode);
-        await Assert.That(session.BrowsedNodes.Skip(browsedBefore)).IsEquivalentTo(new[] { File, GroupNode });
+        await Assert.That(session.BrowsedNodes.Skip(browsedBefore))
+            .IsEquivalentTo(new[] { SingleGroupRoot, TeamsView, GroupNode }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.JsonValues["group:GroupId"].Value.GetString()).IsEqualTo("team-a");
         await Assert.That(session.JsonValues["group:Xid"].Value.GetString()).IsEqualTo("/teams/team-a");
     }
@@ -14309,11 +15100,12 @@ public partial class OpcUaRegistryReaderTests
         var browsedBefore = session.BrowsedNodes.Count;
 
         var error = await Assert.ThrowsAsync<FederationException>(
-            async () => await reader.ResolveGroupNodeAsync(File, "teams", "team-a",
-                new NodeId("TargetGroupType", 1)));
+            async () => await reader.ResolveGroupNodeAsync(SingleGroupRoot, "teams", "team-a",
+                new NodeId("TargetGroupType", 1), GroupCollectionType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
-        await Assert.That(session.BrowsedNodes.Skip(browsedBefore)).IsEquivalentTo(new[] { File });
+        await Assert.That(session.BrowsedNodes.Skip(browsedBefore))
+            .IsEquivalentTo(new[] { SingleGroupRoot, TeamsView }, EqualityComparer<NodeId>.Default);
     }
 
     [Test]
@@ -14336,7 +15128,7 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(receivedIdentity.NamespaceUri).IsEqualTo(TargetNamespaceUri);
         await Assert.That(receivedIdentity.IdentifierType).IsEqualTo(IdType.String);
         await Assert.That(receivedIdentity.Identifier).IsEqualTo(LogicalResourceNode.IdentifierAsString);
-        await Assert.That(result.ReadSource.Context).IsEqualTo(fixture.Lease.Context);
+        await Assert.That(result.ReadSource.Context).IsEqualTo(fixture.Lease.Context with { RootIdentityChecked = true });
         await Assert.That(result.SpecVersion).IsEqualTo("1.0-rc4");
         await Assert.That(result.Xid).IsEqualTo("/teams/team-a/schemas/schema-a");
         await Assert.That(result.Node).IsEqualTo(LogicalResourceNode);
@@ -14432,7 +15224,7 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(error!.ParamName).IsEqualTo("role");
         await Assert.That(calls).IsEqualTo(0);
         await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(0);
-        await Assert.That(fixture.Session.BrowsedNodes).IsEquivalentTo(Array.Empty<NodeId>());
+        await Assert.That(fixture.Session.BrowsedNodes).IsEmpty();
     }
 
     [Test]
@@ -14466,7 +15258,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
         await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(1);
-        await Assert.That(fixture.Session.OpenedFiles).IsEquivalentTo(Array.Empty<NodeId>());
+        await Assert.That(fixture.Session.OpenedFiles).IsEmpty();
     }
 
     [Test]
@@ -14540,8 +15332,8 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(error.Code).IsEqualTo(mismatch == "application"
             ? FederationErrorCode.PolicyDenied
             : FederationErrorCode.NotFound);
-        await Assert.That(fixture.Session.OpenedFiles).IsEquivalentTo(Array.Empty<NodeId>());
-        await Assert.That(fixture.Session.BrowsedNodes).IsEquivalentTo(Array.Empty<NodeId>());
+        await Assert.That(fixture.Session.OpenedFiles).IsEmpty();
+        await Assert.That(fixture.Session.BrowsedNodes).IsEmpty();
         await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(1);
     }
 
@@ -14571,23 +15363,15 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
-    public async Task ResolveExternalTargetAsyncResolvesMetadataOnlyResourceWithoutVersions()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ExternalReferencesRequireDocumentResourcesWithFileTypeAncestry(bool metadataOnly)
     {
-        var fixture = CreateResolverFixture(metadataOnly: true);
-
-        var result = await OpcUaRegistryReadSource.ResolveExternalTargetAsync(
-            fixture.Identity, ReturnLease(fixture.Lease), _ => true, OpcUaExternalTargetRole.LogicalResource);
-
-        await Assert.That(result.Node).IsEqualTo(MetadataResourceNode);
-        await Assert.That(result.Xid).IsEqualTo("/teams/team-a/schemas/metadata-a");
-        await Assert.That(result.ReadSource.Model.Groups["teams"].Resources["schemas"].HasDocument)
-            .IsFalse();
-        await Assert.That(result.ReadSource.Model.Groups["teams"].Resources["schemas"]
-                .MaxVersions.ToString(System.Globalization.CultureInfo.InvariantCulture))
-            .IsEqualTo("1");
-        await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(0);
-        await result.DisposeAsync();
-        await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(1);
+        var fixture = CreateResolverFixture(metadataOnly: metadataOnly);
+        fixture.Session.Subtypes.Remove((ResourceType, ObjectTypeIds.FileType));
+        var error = await ResolveFailureAsync(fixture);
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(NodeIdTrace(fixture.Session.OpenedFiles)).IsEqualTo("Model|Capabilities");
     }
 
     [Test]
@@ -14708,11 +15492,10 @@ public partial class OpcUaRegistryReaderTests
         };
         session.Chunks.AddRange([
             System.Text.Encoding.UTF8.GetBytes(model), Array.Empty<byte>(),
-            System.Text.Encoding.UTF8.GetBytes("""{"flags":["doc"]}"""), Array.Empty<byte>()
+            System.Text.Encoding.UTF8.GetBytes("""{"flags":["filter"]}"""), Array.Empty<byte>()
         ]);
         session.JsonValues["RegistryId"] = Value("\"registry-target\"", BuiltInType.String);
-        session.JsonValues["SpecVersion"] = Value(
-            System.Text.Json.JsonSerializer.Serialize(registryPropertySpecVersion), BuiltInType.String);
+        session.JsonValues["SpecVersion"] = StringValue(registryPropertySpecVersion);
         session.JsonValues["Xid"] = Value("\"/\"", BuiltInType.String);
         session.JsonValues["Epoch"] = Value("1", BuiltInType.UInt32);
         session.JsonValues["CreatedAt"] = Value("\"2026-01-01T00:00:00Z\"", BuiltInType.DateTime);
@@ -14731,6 +15514,7 @@ public partial class OpcUaRegistryReaderTests
         var resourceType = useWrongResourceType
             ? new NodeId("WrongTargetResourceType", 1)
             : ResourceType;
+        session.Subtypes.Add((ResourceType, ObjectTypeIds.FileType));
         var typeBinding = metadataOnly
             ? OpcUaResourceTypeBinding.ForMetadataOnly(MetadataResourceType)
             : new OpcUaResourceTypeBinding(resourceType, ResourceVersionsType);
@@ -14745,7 +15529,8 @@ public partial class OpcUaRegistryReaderTests
                 ["teams"] = new("GroupType", 1)
             },
             resourceMappings,
-            AttributesType, useCollectionViews ? GroupCollectionType : null);
+            AttributesType, GroupCollectionType, ResourceCollectionType);
+        session.CollectionTypes = types;
         var registryReader = new OpcUaRegistryReader(session);
 
         if (metadataOnly)

@@ -27,7 +27,8 @@ public sealed class OpenUsdResolutionLimits
     /// <summary>Gets the cumulative UTF-8 response byte limit across all metadata probes.</summary>
     public int MaxMetadataBytes { get; }
 
-    /// <summary>Gets the maximum number of callback invocations, from zero through two.</summary>
+    /// <summary>Gets the maximum callback invocations per identifier, from zero through two.
+    /// A member lookup after confirmed package absence has its own two-candidate bound.</summary>
     public int MaxProbes { get; }
 
     /// <summary>Gets the cumulative number of JSON values allowed across all metadata probes.</summary>

@@ -16,6 +16,43 @@ internal static class MappingUriFixture
         Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(
             path => Path.GetRelativePath(root, path).Replace('\\', '/'), System.IO.File.ReadAllBytes, StringComparer.Ordinal);
 
+    internal static Dictionary<string, byte[]> ReadFailure(string scenario)
+    {
+        var files = Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Mapping"));
+        switch (scenario)
+        {
+            case "absent":
+            case "unknown-type":
+                break;
+            case "missing":
+                files.Remove("records/na.json");
+                break;
+            case "digest":
+                files["documents/n1.bin"][0] ^= 1;
+                break;
+            case "length":
+                files["documents/n1.bin"] = [];
+                break;
+            case "kind":
+            case "default":
+                return Rewrite(files, record =>
+                {
+                    if (record["entity"]?["xid"]?.GetValue<string>() != "/documents/main/assets/item/versions/v1") { return; }
+                    if (scenario == "kind") { record["kind"] = "meta"; }
+                    else { record["entity"]!["isdefault"] = false; }
+                });
+            default: throw new ArgumentOutOfRangeException(nameof(scenario));
+        }
+        return files;
+    }
+
+    internal static FederationReadRequest FailureRequest(string scenario) => new(FederationOperation.Document, scenario switch
+    {
+        "absent" => "/documents/main/assets/ITEM/versions/v1",
+        "unknown-type" => "/documents/main/unknown/item/versions/v1",
+        _ => "/documents/main/assets/item/versions/v1"
+    });
+
     internal static Dictionary<string, byte[]> Renamed(string root, bool escaped) =>
         Rewrite(Load(root), node =>
         {

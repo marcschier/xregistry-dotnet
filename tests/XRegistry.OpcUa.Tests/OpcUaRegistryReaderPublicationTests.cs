@@ -3,7 +3,6 @@
 
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Opc.Ua;
 using TUnit.Assertions;
@@ -19,6 +18,59 @@ public partial class OpcUaRegistryReaderTests
     private const string PublicationChannel = "/publications/team-a/channels/stable";
     private const string PublicationScope = "urn:example:release";
     private const string PublicationEndpoint = "opc.tcp://localhost:4840";
+
+    [Test]
+    [Arguments("source-snapshot", false, "missing_capture_provenance", "/requiredExtensions")]
+    [Arguments("assembled", true, "atomic_capture_unavailable", "/capture")]
+    [Arguments("live-observation", true, "atomic_capture_unavailable", "/capture")]
+    public async Task NativePublicationRejectsUnprovenCaptureBeforeOpeningRegistry(
+        string capture, bool atomic, string code, string path)
+    {
+        var fixture = await OpenPublicationSource(capture);
+        var client = new PublicationReadClient((_, _) =>
+            ValueTask.FromResult<IPublicationReadBinding>(new OpcUaPublicationReadBinding(fixture.Access, fixture.Source)),
+            requireAtomicSourceCapture: atomic);
+        var failure = await Assert.ThrowsAsync<PublicationException>(async () =>
+            await client.OpenChannelAsync(fixture.Access, PublicationChannel));
+        await Assert.That(failure!.Code).IsEqualTo(code);
+        await Assert.That(failure.Path).IsEqualTo(path);
+        await Assert.That(NodeIdTrace(fixture.Session.OpenedFiles)).IsEqualTo("Model|Capabilities|Metadata|snapshot-version");
+    }
+
+    [Test]
+    public async Task NativePublicationRejectsTamperedBytesWithoutReselectingTheChannel()
+    {
+        var fixture = await OpenPublicationSource();
+        var client = new PublicationReadClient((_, _) =>
+            ValueTask.FromResult<IPublicationReadBinding>(new OpcUaPublicationReadBinding(fixture.Access, fixture.Source)));
+        var opened = await client.OpenChannelAsync(fixture.Access, PublicationChannel);
+        fixture.Document[0] ^= 1;
+        var failure = await Assert.ThrowsAsync<PublicationException>(async () =>
+            await opened.ReadDocumentAsync("/sets/manual/documents/intro/versions/1"));
+        await Assert.That(failure!.Code).IsEqualTo("digest_mismatch");
+        await Assert.That(NodeIdTrace(fixture.Session.OpenedFiles))
+            .IsEqualTo("Model|Capabilities|Metadata|snapshot-version|registry-version|document-version");
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(17)]
+    [Arguments(18)]
+    public async Task PublicationHeadRequiresAGuardedMappingEvenForEpochZero(int epoch)
+    {
+        var fixture = await OpenPublicationSource();
+        await using var binding = new OpcUaPublicationReadBinding(fixture.Access, fixture.Source);
+        var channel = await binding.ReadChannelMetadataAsync(PublicationChannel);
+        var before = fixture.Session.OpenedFiles.Count;
+        var calls = fixture.Session.MethodCalls.Count;
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await binding.ReplaceChannelHeadAsync(PublicationChannel, channel.Head, epoch));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(fixture.Session.OpenedFiles.Count).IsEqualTo(before);
+        await Assert.That(fixture.Session.MethodCalls.Count).IsEqualTo(calls);
+        await Assert.That(fixture.Session.WrittenValues).IsEmpty();
+        await Assert.That(fixture.Session.WrittenFiles).IsEmpty();
+    }
 
     [Test]
     public async Task PublicationBindingReadsPinnedChannelAndExactVersionDocuments()
@@ -69,6 +121,49 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
         await Assert.That(fixture.Session.OpenedFiles.Count - before).IsEqualTo(changesDuringRead ? 1 : 0);
+    }
+
+    [Test]
+    [Arguments("same", false)]
+    [Arguments("advanced", false)]
+    [Arguments("size", true)]
+    [Arguments("digest", true)]
+    [Arguments("endpoint", true)]
+    [Arguments("scope", true)]
+    [Arguments("regressed", true)]
+    public async Task PublicationBindingDetectsContradictoryChannelObservations(string change, bool conflict)
+    {
+        var fixture = await OpenPublicationSource();
+        var next = JsonNode.Parse(fixture.Session.Chunks[0])!;
+        var meta = next["meta"]!;
+        switch (change)
+        {
+            case "size": meta["head"]!["size"] = fixture.Manifest.Length + 1; break;
+            case "digest": meta["head"]!["digest"] = "sha256:" + new string('b', 64); break;
+            case "endpoint": meta["head"]!["reference"]!["registry"]!["endpoint"] = "opc.tcp://other.example:4840"; break;
+            case "scope": meta["scope"] = "urn:example:other"; meta["epoch"] = 18; break;
+            case "regressed": meta["epoch"] = 16; break;
+            case "advanced": meta["epoch"] = 18; break;
+        }
+        fixture.Session.AdvanceMetadataRevisionOnOpen = true;
+        fixture.Session.MetadataRevisionAfterOpen = Encoding.UTF8.GetBytes(next.ToJsonString());
+        await using var binding = new OpcUaPublicationReadBinding(fixture.Access, fixture.Source);
+        var initial = await binding.ReadChannelMetadataAsync(PublicationChannel);
+        await Assert.That(initial.Epoch).IsEqualTo(17);
+        const string equivalent = "/publications/team-a/channels/%73table";
+        if (conflict)
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () =>
+                await binding.ReadChannelMetadataAsync(equivalent));
+            await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+        else
+        {
+            var observed = await binding.ReadChannelMetadataAsync(equivalent);
+            await Assert.That(observed.Epoch).IsEqualTo(change == "advanced" ? 18 : 17);
+            await Assert.That(observed.Head.Digest).IsEqualTo(initial.Head.Digest);
+        }
+        await Assert.That(NodeIdTrace(fixture.Session.ClosedFiles)).IsEqualTo("Model|Capabilities|Metadata|Metadata");
     }
 
     [Test]
@@ -129,8 +224,7 @@ public partial class OpcUaRegistryReaderTests
         var error = await Assert.ThrowsAsync<FederationException>(
             async () => await binding.ReadChannelMetadataAsync(PublicationChannel));
 
-        await Assert.That(error!.Code).IsEqualTo(missing == "epoch"
-            ? FederationErrorCode.InvalidPackage : FederationErrorCode.UnsupportedOperation);
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(NodeIdTrace(fixture.Session.OpenedFiles)).IsEqualTo("Model|Capabilities|Metadata");
     }
 
@@ -349,7 +443,7 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
     }
 
-    private static async ValueTask<PublicationFixture> OpenPublicationSource()
+    private static async ValueTask<PublicationFixture> OpenPublicationSource(string capture = "assembled")
     {
         const string model = """
             {"groups":{"publications":{"singular":"publication","resources":{
@@ -387,7 +481,7 @@ public partial class OpcUaRegistryReaderTests
         {
             ["format"] = "xregistry-publication/1",
             ["scope"] = PublicationScope,
-            ["capture"] = "assembled",
+            ["capture"] = capture,
             ["completeness"] = "linked",
             ["registry"] = Descriptor(registryVersion, registry),
             ["documents"] = new JsonArray(new JsonObject
@@ -438,7 +532,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
         session.JsonValues["metadata:ResourceId"] = Value("\"stable\"", BuiltInType.String);
         session.JsonValues["metadata:VersionId"] = Value("\"channel-v1\"", BuiltInType.String);
-        session.JsonValues["metadata:Xid"] = Value(JsonSerializer.Serialize(PublicationChannel), BuiltInType.String);
+        session.JsonValues["metadata:Xid"] = StringValue(PublicationChannel);
         session.JsonValues["metadata:Epoch"] = Value("1", BuiltInType.UInt32);
         session.JsonValues["metadata:Name"] = Value("\"Stable\"", BuiltInType.String);
         ConfigurePublicationDocument(session, snapshotNode, "snapshots", snapshotId, "manifest", "snapshot");
@@ -452,7 +546,7 @@ public partial class OpcUaRegistryReaderTests
                 [("publications", "channels")] = OpcUaResourceTypeBinding.ForMetadataOnly(channelType),
                 [("publications", "snapshots")] = new(ResourceType, ResourceVersionsType),
                 [("publications", "objects")] = new(ResourceType, ResourceVersionsType)
-            }, AttributesType);
+            }, AttributesType, GroupCollectionType, ResourceCollectionType);
         var source = await OpenSource(session, types);
         foreach (var bytes in new[] { channel, manifest, registry, document })
         {
@@ -478,14 +572,13 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("ResourceId", prefix + "-version"), VariableRef("VersionId", prefix + "-version"),
             VariableRef("Xid", prefix + "-version"), VariableRef("Epoch", prefix + "-version")
         ])]);
-        session.JsonValues[prefix + "-resource:ResourceId"] = Value(JsonSerializer.Serialize(id), BuiltInType.String);
-        session.JsonValues[prefix + "-resource:VersionId"] = Value(JsonSerializer.Serialize(version), BuiltInType.String);
-        session.JsonValues[prefix + "-resource:Xid"] = Value(JsonSerializer.Serialize(resourceXid), BuiltInType.String);
+        session.JsonValues[prefix + "-resource:ResourceId"] = StringValue(id);
+        session.JsonValues[prefix + "-resource:VersionId"] = StringValue(version);
+        session.JsonValues[prefix + "-resource:Xid"] = StringValue(resourceXid);
         session.JsonValues[prefix + "-resource:MetaEpoch"] = Value("1", BuiltInType.UInt32);
-        session.JsonValues[prefix + "-version:ResourceId"] = Value(JsonSerializer.Serialize(id), BuiltInType.String);
-        session.JsonValues[prefix + "-version:VersionId"] = Value(JsonSerializer.Serialize(version), BuiltInType.String);
-        session.JsonValues[prefix + "-version:Xid"] = Value(
-            JsonSerializer.Serialize(resourceXid + "/versions/" + version), BuiltInType.String);
+        session.JsonValues[prefix + "-version:ResourceId"] = StringValue(id);
+        session.JsonValues[prefix + "-version:VersionId"] = StringValue(version);
+        session.JsonValues[prefix + "-version:Xid"] = StringValue(resourceXid + "/versions/" + version);
         session.JsonValues[prefix + "-version:Epoch"] = Value("1", BuiltInType.UInt32);
     }
 

@@ -241,9 +241,9 @@ public class PublicationChannelLifecycleTests
     }
 
     [Test]
-    [Arguments("scope", "open_context_mismatch")]
-    [Arguments("registry", "open_context_mismatch")]
-    [Arguments("completeness", "open_context_mismatch")]
+    [Arguments("scope", "inconsistent_snapshot")]
+    [Arguments("registry", "inconsistent_snapshot")]
+    [Arguments("completeness", "inconsistent_snapshot")]
     [Arguments("snapshot-digest", "stored_object_mismatch")]
     [Arguments("snapshot-identity", "snapshot_missing")]
     public async Task PinnedOfflineReplayRejectsMismatchedContextWithoutSubstitution(
@@ -284,8 +284,13 @@ public class PublicationChannelLifecycleTests
     {
         var fixture = CreateFixture();
         var selected = await fixture.Store.PublishAsync(Channel, fixture.Manifest, fixture.Objects, 0);
-        var withSources = PublicationOpenRecord.Create(selected.Scope, selected.Snapshot, selected.Registry,
-            selected.Completeness, selected.Channel, [new PublicationSnapshotSource(StoreRegistry, selected.Snapshot)]);
+        var wire = JsonNode.Parse(selected.GetExactBytes())!;
+        wire["sources"] = new JsonArray(new JsonObject
+        {
+            ["registry"] = wire["channel"]!["reference"]!["registry"]!.DeepClone(),
+            ["snapshot"] = wire["snapshot"]!.DeepClone()
+        });
+        var withSources = PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(wire.ToJsonString()));
         var unsupported = await Assert.That(async () => await fixture.Store.ReplayOfflineBundleAsync(withSources))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected constituent sources to be rejected.");
         await Assert.That(unsupported.Code).IsEqualTo("bundle_incomplete");
@@ -1437,7 +1442,7 @@ public class PublicationChannelLifecycleTests
         var scopeFailure = await Assert.That(async () =>
                 await fixture.Store.PublishAsync(Channel, differentScope.Manifest, differentScope.Objects, 2))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected the scope change to be rejected.");
-        await Assert.That(scopeFailure.Code).IsEqualTo("scope_immutable");
+        await Assert.That(scopeFailure.Code).IsEqualTo("invalid_attribute");
         var retained = await fixture.Store.OpenChannelAsync(Channel);
         await Assert.That(retained.Channel!.Epoch).IsEqualTo(new BigInteger(2));
         await Assert.That(retained.Snapshot.Digest).IsEqualTo(current.Snapshot.Digest);

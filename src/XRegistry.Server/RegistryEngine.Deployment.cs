@@ -27,13 +27,13 @@ public sealed partial class RegistryEngine
         RegistryPath path, RegistryDeploymentOwner owner, RegistryOperationContext context, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (path is not { Kind: RegistryPathKind.Version, IsDetails: false })
+        if (path is not { Kind: RegistryPathKind.Version, HasView: false })
         {
             throw ServerErrors.Create("invalid_request", path.EscapedPath, "An exact Version XID is required.");
         }
         var model = ReadDeploymentModel(snapshot, cancellationToken);
         _ = Allowed(path, model);
-        if (RegistryDeploymentProtection.IsProtected(snapshot, path))
+        if (RegistryDeploymentProtection.IsProtected(snapshot, path, model))
         {
             throw ServerErrors.Create("policy_denied", path.EscapedPath, "The target is protected from deployment.");
         }
@@ -47,7 +47,7 @@ public sealed partial class RegistryEngine
             .ConfigureAwait(false);
         await AuthorizeRequestAsync(RegistryAction.Read, path, context, cancellationToken).ConfigureAwait(false);
         var group = snapshot.Find(ServerJson.Key(groupPath)) ??
-            throw ServerErrors.Create("validation_error", path.EscapedPath, "The destination Group is not present.");
+            throw ServerErrors.Create("not_found", path.EscapedPath, "The destination Group is not present.");
         var resource = snapshot.Find(ServerJson.Key(resourcePath));
         var version = snapshot.Find(ServerJson.Key(path));
         if (resource is null)

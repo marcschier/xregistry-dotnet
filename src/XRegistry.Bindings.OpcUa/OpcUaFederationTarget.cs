@@ -67,10 +67,19 @@ public sealed class OpcUaFederationTarget
         }
 
         var rootText = rootValue.GetString()!;
+        var root = ParsePortableNodeId(rootText);
+        advertisement.ValidateBinding();
+        var applicationUri = parameters.TryGetProperty("applicationuri", out var application) ? application.GetString() : null;
+        var transportProfileUri = parameters.TryGetProperty("transportprofileuri", out var transport) ? transport.GetString() : null;
+        return new(advertisement.Endpoint, root, rootText, applicationUri, transportProfileUri);
+    }
+
+    internal static ExpandedNodeId ParsePortableNodeId(string rootText)
+    {
         if (!CatalogBindingSyntax.IsPortableNodeId(rootText))
         {
             throw Invalid(
-                "registryroot must use the portable NodeId form without a server prefix or namespace index.");
+                "A portable NodeId cannot include a server prefix or namespace index.");
         }
 
         ExpandedNodeId root;
@@ -81,20 +90,17 @@ public sealed class OpcUaFederationTarget
         catch (ServiceResultException exception)
         {
             throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The OPC UA registryroot is not a valid portable NodeId.", innerException: exception);
+                "The OPC UA identifier is not a valid portable NodeId.", innerException: exception);
         }
 
         if (root.IsNull || root.ServerIndex != 0 ||
             (root.NamespaceUri is null && root.NamespaceIndex != 0))
         {
             throw Invalid(
-                "registryroot must identify a non-null node in namespace zero or by namespace URI.");
+                "A portable NodeId must identify a non-null node in namespace zero or by namespace URI.");
         }
 
-        advertisement.ValidateBinding();
-        var applicationUri = parameters.TryGetProperty("applicationuri", out var application) ? application.GetString() : null;
-        var transportProfileUri = parameters.TryGetProperty("transportprofileuri", out var transport) ? transport.GetString() : null;
-        return new(advertisement.Endpoint, root, rootText, applicationUri, transportProfileUri);
+        return root;
     }
 
     /// <summary>Maps the portable namespace URI to this connected Server's current NamespaceArray.</summary>
@@ -131,14 +137,17 @@ public sealed class OpcUaFederationTarget
         RequireSupportedTransportProfile(isSupportedTransportProfile);
 
         var identityMatches = new List<EndpointDescription>();
+        var endpointFound = false;
         foreach (var candidate in candidates)
         {
             ArgumentNullException.ThrowIfNull(candidate);
-            if (!string.Equals(candidate.EndpointUrl, Endpoint, StringComparison.Ordinal) ||
-                (ApplicationUri is not null &&
-                    !string.Equals(candidate.Server?.ApplicationUri, ApplicationUri, StringComparison.Ordinal)) ||
-                (TransportProfileUri is not null &&
-                    !string.Equals(candidate.TransportProfileUri, TransportProfileUri, StringComparison.Ordinal)))
+            if (!string.Equals(candidate.EndpointUrl, Endpoint, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            endpointFound = true;
+            if (ApplicationUri is not null &&
+                !string.Equals(candidate.Server?.ApplicationUri, ApplicationUri, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -147,12 +156,18 @@ public sealed class OpcUaFederationTarget
 
         if (identityMatches.Count == 0)
         {
+            if (endpointFound)
+            {
+                throw new FederationException(FederationErrorCode.IntegrityError,
+                    "The discovered OPC UA application does not match the advertised Application URI.");
+            }
             throw new FederationException(FederationErrorCode.NotFound,
                 "No discovered OPC UA endpoint matches the selected advertisement.");
         }
 
         var supported = identityMatches
             .Where(candidate => candidate.TransportProfileUri is { Length: > 0 } profile &&
+                (TransportProfileUri is null || profile == TransportProfileUri) &&
                 isSupportedTransportProfile(profile)).ToArray();
         if (supported.Length == 0)
         {

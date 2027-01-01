@@ -8,10 +8,12 @@ includes.
 
 | Collection | Ownership and purpose |
 |---|---|
-| `shared` | Byte-identical copies of the shared `vectors.json`, schema, checker and README from [xregistry/spec#571](https://github.com/xregistry/spec/pull/571). |
+| `selected` | The project links `vectors.json` directly from the [selected draft](../../../Conformance/Successors/pr571-351e3fb1/workingdrafts/models/wot/tests/resolution/). Its expected results are used without overrides. |
+| `shared` | Earlier shared inputs retained for source verification, not the current resolver contract. |
 | `regressions` | Implementation-owned coverage retaining all 64 numbered fixtures and their original manifest, schema, checker and README without byte changes. The README describes their historical source layout, not the current shared collection. |
 
-`sources.json` records exact source revisions and hashes for audit purposes.
+`eng/specification/successors.json` pins the selected inputs. `sources.json`
+records exact source revisions and hashes for the earlier collections.
 The shared case count is obtained from the collection rather than maintained
 here. The old multiple-root migration fixture is deferred migration evidence;
 it is not a resolver operation and is not part of either collection.
@@ -24,10 +26,10 @@ literal expectation. For local references the adapter supplies the exact
 containing revision and authored document version, not a floor-selected
 Version. The adapters never run the Python checker to generate expected values.
 
-Run both independent checkers and the managed tests from the repository root:
+Run the selected checker, the historical regression checker and the managed tests from the repository root:
 
 ```powershell
-python tests\XRegistry.Core.Tests\Wot\Resolution\shared\check_vectors.py
+python tests\Conformance\Successors\pr571-351e3fb1\workingdrafts\models\wot\tests\resolution\check_vectors.py
 python tests\XRegistry.Core.Tests\Wot\Resolution\regressions\check_vectors.py
 eng\test.ps1 -Project tests\XRegistry.Core.Tests\XRegistry.Core.Tests.csproj -Configuration Release
 ```

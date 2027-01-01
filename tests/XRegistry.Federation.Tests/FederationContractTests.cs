@@ -25,6 +25,7 @@ public class FederationContractTests
     [Arguments("""{"federation":null}""", FederationErrorCode.InvalidPackage)]
     [Arguments("""{"federation":{}}""", FederationErrorCode.InvalidPackage)]
     [Arguments("""{"federation":{"resolution":1}}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("""{"federation":{"resolution":""}}""", FederationErrorCode.UnsupportedOperation)]
     [Arguments("""{"federation":{"resolution":"Producer"}}""", FederationErrorCode.UnsupportedOperation)]
     [Arguments("""{"federation":{"resolution":"server"}}""", FederationErrorCode.UnsupportedOperation)]
     [Arguments("""{"federation":{"resolution":"producer","fallback":true}}""", FederationErrorCode.UnsupportedOperation)]
@@ -51,6 +52,8 @@ public class FederationContractTests
         await Assert.That(new FederationLabelSelector("stage", "*").Matches(labels.RootElement)).IsFalse();
         using var decomposedLabel = JsonDocument.Parse("""{"note":"e\u0301"}""");
         await Assert.That(new FederationLabelSelector("note", "\u00e9").Matches(decomposedLabel.RootElement)).IsFalse();
+        using var folded = JsonDocument.Parse("""{"street":"Straße"}""");
+        await Assert.That(new FederationLabelSelector("street", "STRASSE").Matches(folded.RootElement)).IsTrue();
     }
 
     [Test]
@@ -62,6 +65,8 @@ public class FederationContractTests
     [Arguments("""{"operation":"entity","target":"/documents/main/assets/%2569tem"}""", FederationErrorCode.InvalidPackage)]
     [Arguments("""{"operation":"entity","target":"/documents/main/assets/item/versions/V1/"}""", FederationErrorCode.InvalidPackage)]
     [Arguments("""{"operation":"entity","target":"/documents/main","extra":true}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("""{"operation":"entity","target":"/","expectedregistryuri":null}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("""{"operation":"entity","target":"/","expectedregistryuri":"urn:registry#root"}""", FederationErrorCode.InvalidPackage)]
     public async Task ReadRequestsRejectMutationAndNonliteralTargets(string json, FederationErrorCode expected)
     {
         await Check.Error(() => FederationReadRequest.Parse(Encoding.UTF8.GetBytes(json)), expected);

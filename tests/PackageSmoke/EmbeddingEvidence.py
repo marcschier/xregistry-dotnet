@@ -33,6 +33,13 @@ assert publish_spec is not None and publish_spec.loader is not None
 native_publish = importlib.util.module_from_spec(publish_spec)
 publish_spec.loader.exec_module(native_publish)
 
+oci_spec = importlib.util.spec_from_file_location(
+    "_embedding_oci_fixture", Path(__file__).resolve().parents[2] / "eng" / "oci_fixture.py"
+)
+assert oci_spec is not None and oci_spec.loader is not None
+oci_fixture = importlib.util.module_from_spec(oci_spec)
+oci_spec.loader.exec_module(oci_fixture)
+
 PACKAGE_IDS = ("XRegistry", "XRegistry.Client", "XRegistry.Server",
                "XRegistry.AspNetCore", "XRegistry.Models", "XRegistry.Validation",
                "XRegistry.Storage.File", "XRegistry.Federation", "XRegistry.Bindings.File",
@@ -59,7 +66,7 @@ RUNTIME_MEASUREMENTS = {
     "federationEscapedMetadataForms": 9, "federationEscapedDocumentForms": 6,
     "federationEscapedDocumentBytes": 90, "federationEscapedInvalidTargets": 6,
     "publicationChannelEpoch": 1, "publicationBundleObjects": 1,
-    "wotRetainedContractRevision": 1, "wotRetainedViewBytes": 138,
+    "wotRetainedContractRevision": 1, "wotRetainedViewBytes": 169,
     "rtspInterleavedPacketBytes": 16,
 }
 
@@ -914,7 +921,7 @@ def source_manifest(root: Path) -> dict:
         if path.is_file():
             add(path)
     for name in ("test-embedding-packages.ps1", "packages.json", "package_build.py", "check_packages.py",
-                 "specification/safe_xml.py", "specification/native_publish.py"):
+                 "specification/safe_xml.py", "specification/native_publish.py", "oci_fixture.py"):
         add(root / "eng" / name)
     directories, fixture_files = fixture_inputs(root)
     for _, directory in directories:
@@ -997,6 +1004,7 @@ def stage_fixtures(root: Path, destination: Path, artifact_root: Path | None = N
     relative_root = artifact_relative_path(artifact_root, destination)
     directories, files = fixture_inputs(root)
     prepared = []
+    overlay = {}
     for item, source in directories:
         entries = []
         for path in input_files(root, source):
@@ -1006,6 +1014,9 @@ def stage_fixtures(root: Path, destination: Path, artifact_root: Path | None = N
         digest = hashlib.sha256(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         require(digest == item["treeSha256"] and len(entries) == item["files"]
                 and sum(entry["bytes"] for entry in entries) == item["bytes"], "Independent frozen fixture bytes changed.")
+        if item["name"] == "oci":
+            overlay = {Path("oci") / path: (Path("oci") / target, data)
+                       for path, (target, data) in oci_fixture.current_model_overlay(source).items()}
         for entry in entries:
             prepared.append((source / entry["path"], Path(item["name"]) / entry["path"],
                              entry["sha256"], entry["bytes"]))
@@ -1017,9 +1028,17 @@ def stage_fixtures(root: Path, destination: Path, artifact_root: Path | None = N
     destination.mkdir(parents=True, exist_ok=False)
     for source, relative, digest, size in prepared:
         checked_input(root, source)
+        data = None
+        if relative in overlay:
+            require(sha256(source) == digest, "Fixture bytes changed before applying the model overlay.")
+            relative, data = overlay[relative]
+            digest, size = hashlib.sha256(data).hexdigest(), len(data)
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        if data is not None:
+            target.write_bytes(data)
+        else:
+            shutil.copyfile(source, target)
         require(sha256(target) == digest, "Fixture bytes changed while copying.")
         retained.append({"path": relative.as_posix(), "sha256": digest, "bytes": size})
     return {"schemaVersion": 2, "root": relative_root, "files": retained}

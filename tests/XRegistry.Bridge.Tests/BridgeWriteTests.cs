@@ -968,7 +968,7 @@ public class BridgeWriteTests
             Interlocked.Increment(ref secondHits);
             http.Response.StatusCode = 409;
             http.Response.ContentType = "application/problem+json";
-            http.Response.Headers["xRegistry-xregcorrelationid"] = "literal-upstream-correlation";
+            http.Response.Headers["xRegistry-txid"] = "literal-upstream-transaction";
             await http.Response.Body.WriteAsync(Encoding.UTF8.GetBytes(problem));
         });
         var source = new ControlledSource("unused", "v1", []);
@@ -980,7 +980,7 @@ public class BridgeWriteTests
         using var response = await client.DeleteAsync("/registries/second/dirs/g/files/item");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
         await Assert.That(await response.Content.ReadAsStringAsync()).IsEqualTo(problem);
-        await Assert.That(response.Headers.GetValues("xRegistry-xregcorrelationid").Single()).IsEqualTo("literal-upstream-correlation");
+        await Assert.That(response.Headers.GetValues("xRegistry-txid").Single()).IsEqualTo("literal-upstream-transaction");
         await Assert.That(firstHits).IsEqualTo(0);
         await Assert.That(secondHits).IsEqualTo(1);
         await Assert.That(source.Opens).IsEqualTo(0);

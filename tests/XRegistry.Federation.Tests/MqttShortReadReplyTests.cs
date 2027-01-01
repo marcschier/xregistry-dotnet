@@ -14,6 +14,71 @@ public class MqttShortReadReplyTests
     private const string Origin = """{"source":"broker-local","selectedxid":"/gs/g/rs/r/versions/1","revision":null}""";
 
     [Test]
+    [Arguments("result")]
+    [Arguments("origin")]
+    [Arguments("catalog")]
+    [Arguments("value")]
+    public async Task OnlyMetadataAcceptsExtraMembersAmongReadWrappers(string location)
+    {
+        var payload = JsonNode.Parse("""
+            {"result":{"value":{"xid":"/gs/g/rs/r/versions/1"},
+             "origin":{"source":"broker","selectedxid":"/gs/g/rs/r/versions/1","revision":null,
+             "catalog":{"source":"public","selectedxid":"/categories/public/registries/schemas/versions/v1",
+             "advertisement":{"binding":"http","endpoint":"https://target.example/"}}}}}
+            """)!;
+        var result = payload["result"]!;
+        var target = location switch
+        {
+            "result" => result,
+            "catalog" => result["origin"]!["catalog"]!,
+            _ => result[location]!
+        };
+        target["vendor"] = 42;
+        var request = new MqttShortReadRequest("entity", RegistryPath.Parse(Version), null, null);
+        MqttShortReadReply Parse() => MqttShortReadReply.Parse(Encoding.UTF8.GetBytes(payload.ToJsonString()), request, new());
+        if (location == "value")
+        {
+            await Assert.That(Parse().Result.GetProperty("value").GetProperty("vendor").GetInt32()).IsEqualTo(42);
+            return;
+        }
+        var failure = await Assert.That(Parse).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    [Arguments("model", """{"model":{"groups":false}}""")]
+    [Arguments("model", """{"model":{},"modelsource":{"attributes":[]}}""")]
+    [Arguments("capabilities", """{"shortself":null}""")]
+    public async Task ShortReadsValidateTheContentsOfServiceObjects(string operation, string value)
+    {
+        var request = new MqttShortReadRequest(operation, RegistryPath.Parse("/"), null, null);
+        var payload = Encoding.UTF8.GetBytes("""
+            {"result":{"origin":{"source":"local","selectedxid":"/","revision":null},"value":
+            """ + value + "}}");
+        var failure = await Assert.That(() => MqttShortReadReply.Parse(payload, request, new())).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    [Arguments("""{"flags":{"doc":true,"\u0064oc":false}}""")]
+    [Arguments("""{"page":{"next":"one","\u006eext":"two"}}""")]
+    [Arguments("""{"document":{"base64":"AA==","\u0062ase64":"AQ=="}}""")]
+    [Arguments("""{"origin":{"source":"first","\u0073ource":"second"}}""")]
+    [Arguments("""{"result":{"value":{},"\u0076alue":{}}}""")]
+    [Arguments("""{"error":{"code":"not_found","\u0063ode":"other"}}""")]
+    public async Task EscapedDuplicateNamesFailBeforeInterpretingRequestOrReplyWrappers(string wrapper)
+    {
+        var request = Encoding.UTF8.GetBytes("""{"operation":"document","target":"/gs/g/rs/r/versions/1","nested":""" + wrapper + "}");
+        var invalid = await Assert.That(() => MqttShortReadRequest.Parse(request, new())).Throws<RegistryException>();
+        await Assert.That(invalid!.Diagnostic.Code).IsEqualTo("invalid_package");
+        await Assert.That((invalid.InnerException as RegistryException)?.Diagnostic.Code).IsEqualTo("duplicate_member");
+        var read = new MqttShortReadRequest("document", RegistryPath.Parse(Version), null, null);
+        var duplicate = await Assert.That(() => MqttShortReadReply.Parse(Encoding.UTF8.GetBytes(wrapper), read, new(), Resource(true)))
+            .Throws<RegistryException>();
+        await Assert.That(duplicate!.Diagnostic.Code).IsEqualTo("duplicate_member");
+    }
+
+    [Test]
     [Arguments("""{"base64":""}""", 0)]
     [Arguments("""{"base64":"AP8=","contenttype":"application/octet-stream"}""", 2)]
     public async Task DocumentBytesRequireAnApplicableModel(string value, int length)
@@ -36,9 +101,7 @@ public class MqttShortReadReplyTests
     [Arguments("""{"base64":"AP8=\n"}""")]
     [Arguments("""{"base64":"AP9="}""")]
     [Arguments("""{"base64":"AP8=","contenttype":null}""")]
-    [Arguments("""{"base64":"AP8=","contenttype":"application/*"}""")]
-    [Arguments("""{"base64":"AP8=","contenttype":"text/plain; charset"}""")]
-    [Arguments("""{"base64":"AP8=","contenttype":"text/plain; charset=utf-8; CHARSET=utf-16"}""")]
+    [Arguments("""{"base64":"AP8=","contenttype":42}""")]
     [Arguments("""{"url":"https://example.test/document"}""")]
     public async Task ByteResultsRejectNonCanonicalOrNonByteRepresentations(string value)
     {

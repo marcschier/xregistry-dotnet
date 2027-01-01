@@ -16,19 +16,31 @@ public static partial class MessageDefinitionMaterializer
 
     private static readonly string[] HeaderDeclarationSections = ["headers"];
 
+    private static readonly string[] HttpDeclarationSections = ["headers", "query"];
+
     private static readonly string[] UserPropertyDeclarationSections = ["user_properties"];
 
     private static string[] DeclarationSections(string protocol) => protocol switch
     {
         "AMQP/1.0" => AmqpDeclarationSections,
         "MQTT/5.0" => UserPropertyDeclarationSections,
+        "HTTP" => HttpDeclarationSections,
         _ => HeaderDeclarationSections
     };
 
     private sealed partial class Operation
     {
+        internal RegistryJson CompleteAvailableDeclarations(RegistryJson metadata)
+        {
+            var declarations = CompleteDeclarations(metadata, null);
+            if (declarations is null) { return metadata; }
+            var result = JsonNode.Parse(metadata.RootElement.GetRawText())!.AsObject();
+            RestoreDeclarations(result, declarations.RootElement);
+            return RegistryJson.Create(writer => result.WriteTo(writer), options.JsonLimits);
+        }
+
         private RegistryJson? CompleteDeclarations(RegistryJson metadata,
-            IReadOnlyDictionary<string, RegistryAttributeDefinition> attributes)
+            IReadOnlyDictionary<string, RegistryAttributeDefinition>? attributes)
         {
             var root = metadata.RootElement;
             var projection = new JsonObject();
@@ -94,10 +106,10 @@ public static partial class MessageDefinitionMaterializer
             string.Equals(value.GetString(), expected, StringComparison.OrdinalIgnoreCase);
 
         private static bool EffectiveSelector(JsonElement metadata,
-            IReadOnlyDictionary<string, RegistryAttributeDefinition> attributes, string name, string expected)
+            IReadOnlyDictionary<string, RegistryAttributeDefinition>? attributes, string name, string expected)
         {
             var present = metadata.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null;
-            if (!present && attributes.TryGetValue(name, out var definition))
+            if (!present && attributes is not null && attributes.TryGetValue(name, out var definition))
             {
                 value = definition.DefaultValue;
             }

@@ -210,7 +210,7 @@ internal static class OciRecords
         FederationReadBudget budget, CancellationToken cancellationToken)
     {
         var document = OciJson.Required(data, "document");
-        OciJson.Fields(document, "mode", "base", "origin");
+        OciJson.Fields(document, "mode", "base", "origin", "size", "digest");
         var mode = OciJson.Text(document, "mode");
         var locatorName = resource.Singular + "url";
         if (mode is not ("embedded" or "external" or "metadata-only") ||
@@ -224,9 +224,18 @@ internal static class OciRecords
         {
             if (document.TryGetProperty(name, out _))
             {
-                if (mode != "embedded") { throw OciJson.Invalid("Only embedded documents retain base or origin."); }
+                if (mode == "metadata-only" || mode == "external" && name == "origin")
+                {
+                    throw OciJson.Invalid("The captured document mode does not permit this reference field.");
+                }
                 FederationJson.DocumentAbsoluteReference(OciJson.Text(document, name), budget, cancellationToken);
             }
+        }
+        if (document.TryGetProperty("size", out _) || document.TryGetProperty("digest", out _))
+        {
+            if (mode != "external") { throw OciJson.Invalid("Only external documents can declare a size and digest pair."); }
+            _ = OciJson.Integer(document, "size");
+            OciFormat.Digest(OciJson.Text(document, "digest"));
         }
         if (mode == "external" &&
             !FederationJson.DocumentUrlReference(OciJson.Text(entity, locatorName), budget, cancellationToken))

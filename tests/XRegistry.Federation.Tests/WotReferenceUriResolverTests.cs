@@ -2476,7 +2476,7 @@ public class WotReferenceUriResolverTests
     [Arguments("//example.test/caf\u00e9#/title", "https://example.test/caf%C3%A9", "#/title", false)]
     [Arguments("td.json?revision=2", "https://example.test/models/td.json?revision=2", null, false)]
     [Arguments("https://EXAMPLE.test:443/models/td.json#/properties/status",
-        "https://example.test/models/td.json", "#/properties/status", true)]
+        "https://example.test/models/td.json", "#/properties/status", false)]
     public async Task ResolvesReferenceAgainstCapturedBaseAndClassifiesDocumentLocality(
         string reference, string expectedDocumentUri, string? expectedFragment, bool expectedLocal)
     {

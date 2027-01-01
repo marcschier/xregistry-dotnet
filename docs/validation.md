@@ -7,6 +7,19 @@ metadata or application data instances. `BuiltInDocumentValidator` returns `Vali
 turns an unsupported construct, exhausted budget or unresolved reference into
 successful validation.
 
+API storage, validation and operation selection are separate. The API model
+accepts Documents without requiring an operation resolver. With
+`validateformat: true`, the Registry uses its enabled `formats` and the
+configured validator. A valid result sets `formatvalidated: true`. A profile
+violation rejects the entire write, even with `strictvalidation: false`.
+An unchecked Document is not a successful validation.
+
+`ApiOperationDocumentResolver.Capabilities` lists the optional resolver's
+formats, media types and selector forms. Select the API Version first, then
+apply the profile's selector to that Document. A selector match does not
+validate the whole Document or authorize a service call. The profile sections
+below describe supported subsets and dependency limits.
+
 `ResolveReference` receives the reference, which can include URI user information
 or query data. If no Document is supplied, the `reference.unresolved` diagnostic
 detail does not echo the reference value.
@@ -332,7 +345,8 @@ decimal precision does not acquire a host decimal range limit.
 This policy does not validate application logical values or serialize them.
 
 `AvroIDL/1.12.0` validation requires a protocol as the root document. A
-schema-only root returns `Unsupported`, while a caller-resolved schema-only
+schema-only root returns `Invalid` (`avroidl.schema_only`) even when Registry
+validation is advisory, while a caller-resolved schema-only
 import can supply named types. A protocol file cannot contain top-level
 namespace, schema, import or named schema declarations. Protocol imports
 belong inside the protocol body. A schema-only file can begin with an optional
@@ -1009,6 +1023,18 @@ interface field rules as the SDL validator. The resolver applies these checks
 before selecting an exact root field. Custom scalar defaults that need
 application-defined coercion report `Unsupported`. Neither entry point fetches
 URLs or checks schema details that introspection does not represent.
+
+A standalone response cannot reveal a producer that filtered out an entire
+deprecated field, argument, input field, enum value or unreferenced type.
+Supply the authoritative UTF-8 SDL for the same revision in
+`DocumentValidationOptions.GraphQlInventorySdl` or call
+`ApiOperationDocumentResolver.ResolveGraphQlIntrospectionAsync` to compare
+application inventories before accepting the export or selecting a field.
+Both documents share the same limits. The comparison checks roots, type
+kinds, interfaces, unions, member names, field and argument types, member
+deprecation and OneOf status. It does not compare descriptions, defaults,
+directive definitions or applications, or deprecation reasons.
+
 When an introspection type declaration or reference includes a field that does
 not apply to its kind, that field must be `null`. Only custom scalars can declare a non-null
 `specifiedByURL`.
@@ -1385,9 +1411,10 @@ and invalid encoded bytes report `Invalid`.
 
 String-inlined XML Documents use the same decoding precedence. If their bytes
 cannot be decoded, the inline representation uses base64 of the original bytes.
-Read responses inline the exact four-byte JSON Document `null`. Padded JSON
-null uses base64 to preserve its bytes. In a metadata write, a null Document
-field still requests an empty Document; use base64 to write the literal `null`.
+Read responses use base64 for a JSON Document whose value is `null`, with
+or without surrounding whitespace. This preserves its bytes on replay. A
+null Document field in a metadata write requests an empty Document. The JSON
+string `"null"` can still be inlined as a string.
 An inline string write uses the MIME charset. Without one, it uses the XML
 declaration's encoding, or UTF-8 when neither is present. An unavailable
 encoding or an unrepresentable character rejects the write. Raw Document reads retain the

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using TUnit.Assertions;
@@ -31,14 +32,23 @@ public class WotIncrementalPublicationTests
         await Assert.That(notice.Message)
             .IsEqualTo("This revision is not eligible for automatic compatibility-line selection.");
         await Assert.That(created.Kind).IsEqualTo(RegistryResultKind.Created);
+        await Assert.That(created.WotCompatibilityClaims).IsEmpty();
         var replay = await Publish(engine, path + "/versions/1", Document, "{}");
         await Assert.That(replay.Notices.Single()).IsEqualTo(notice);
+        var digest = "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Document))).ToLowerInvariant();
+        await Assert.That(created.WotRevisions.Single()).IsEqualTo(new WotRevisionReceipt(path + "/versions/1", digest));
+        await Assert.That(replay.WotRevisions.Single()).IsEqualTo(created.WotRevisions.Single());
         var read = await Send(engine, RegistryAction.Read, path + "/versions/1");
         using var reader = new StreamReader(read.Document!.OpenRead());
         await Assert.That(await reader.ReadToEndAsync()).IsEqualTo(Document);
         await Assert.That(read.Notices.Count).IsEqualTo(0);
+        await Assert.That(read.WotRevisions.Count).IsZero();
         var next = await Publish(engine, path, Document, Line, RegistryAction.Post);
         await Assert.That(next.Path.VersionId!.Value).IsEqualTo("2");
+        await Assert.That(next.WotRevisions.Single()).IsEqualTo(new WotRevisionReceipt(path + "/versions/2", digest));
+        await Assert.That(next.WotCompatibilityClaims.Single()).IsEqualTo(new WotCompatibilityClaim(
+            WotVersionProfile.Incremental, "https://registry.example/catalog", path + "/versions/2",
+            "urn:example:pump", "urn:example:line:a", digest));
         await Assert.That(next.Notices.Count).IsEqualTo(0);
         var details = await Send(engine, RegistryAction.Read, path + "/versions/1$details");
         await Assert.That(details.Metadata!.RootElement.TryGetProperty("compatibilityline", out _)).IsFalse();
@@ -49,14 +59,18 @@ public class WotIncrementalPublicationTests
     {
         var result = await Send(CreateEngine(), RegistryAction.Replace, "/", """
             {"thingmodelgroups":{"g":{"thingmodels":{
-              "z":{"thingmodel":{"id":"urn:example:z"}},
-              "a":{"thingmodel":{"id":"urn:example:a"}},
-              "lined":{"compatibilityline":"urn:example:line:a","thingmodel":{"id":"urn:example:lined"}}
+              "z":{"wotid":"urn:example:z","thingmodel":{"id":"urn:example:z"}},
+              "a":{"wotid":"urn:example:a","thingmodel":{"id":"urn:example:a"}},
+              "lined":{"wotid":"urn:example:lined","compatibilityline":"urn:example:line:a","thingmodel":{"id":"urn:example:lined"}}
             }}}}
             """);
         await Assert.That(string.Join(",", result.Notices.Select(notice => notice.Path)))
             .IsEqualTo("/thingmodelgroups/g/thingmodels/a/versions/1,/thingmodelgroups/g/thingmodels/z/versions/1");
         await Assert.That(result.Notices.All(notice => notice.Code == "wot-line-ineligible")).IsTrue();
+        await Assert.That(result.WotRevisions.Select(receipt => receipt.VersionXid).SequenceEqual([
+            "/thingmodelgroups/g/thingmodels/a/versions/1",
+            "/thingmodelgroups/g/thingmodels/lined/versions/1",
+            "/thingmodelgroups/g/thingmodels/z/versions/1"])).IsTrue();
     }
 
     [Test]
@@ -67,8 +81,10 @@ public class WotIncrementalPublicationTests
         var patched = await Send(engine, RegistryAction.Patch, Resource + "/versions/1$details",
             """{"description":"updated metadata"}""");
         await Assert.That(patched.Notices.Count).IsEqualTo(0);
+        await Assert.That(patched.WotRevisions.Count).IsZero();
         var deleted = await Send(engine, RegistryAction.Delete, Resource);
         await Assert.That(deleted.Notices.Count).IsEqualTo(0);
+        await Assert.That(deleted.WotRevisions.Count).IsZero();
     }
 
     [Test]
@@ -77,6 +93,7 @@ public class WotIncrementalPublicationTests
         var engine = Create(WotRegistryProfiles.Compile(WotVersionProfile.SemVer).Source.RootElement.GetRawText());
         var result = await Publish(engine, Resource, Document, "{}");
         await Assert.That(result.Notices.Count).IsEqualTo(0);
+        await Assert.That(result.WotRevisions.Count).IsZero();
     }
 
     [Test]
@@ -112,7 +129,7 @@ public class WotIncrementalPublicationTests
         await Assert.That(BuiltInRegistryModels.Compile(RegistryModelKind.Wot)
             .Groups["thingmodelgroups"].Resources["thingmodels"].VersionMode).IsEqualTo("semver");
         await Assert.That(BuiltInRegistryModels.Compile(RegistryModelKind.Wot)
-            .Attributes.ContainsKey("wotversionprofile")).IsFalse();
+            .Attributes["wotversionprofile"].DefaultValue.GetString()).IsEqualTo("semver");
     }
 
     [Test]
@@ -170,6 +187,64 @@ public class WotIncrementalPublicationTests
     }
 
     [Test]
+    [Arguments("""{"binding":"http://opcfoundation.org/UA/WoT-Binding/"}""", "binding:compatibilityLine")]
+    [Arguments("""{"line":"binding:compatibilityLine","binding":"http://opcfoundation.org/UA/WoT-Binding/"}""", "line")]
+    [Arguments("""{"line":{"@id":"binding:compatibilityLine","@type":"@id"},"binding":{"@id":"http://opcfoundation.org/UA/WoT-Binding/","@prefix":true}}""", "line")]
+    [Arguments("""{"@vocab":"http://opcfoundation.org/UA/WoT-Binding/"}""", "compatibilityLine")]
+    [Arguments("""{"uav":"http://opcfoundation.org/UA/WoT-Binding/"}""", "uav:compatibilityLine")]
+    public async Task StandardTdContextAndLocalBindingsSelectTheExpandedLine(string context, string name)
+    {
+        var engine = CreateEngine();
+        var document = $$"""
+            {"@context":["https://www.w3.org/2022/wot/td/v1.1",{{context}}],
+             "id":"urn:example:pump","{{name}}":"urn:example:line:\u0061"}
+            """;
+        var result = await Publish(engine, Resource, document, "{}", RegistryAction.Post);
+        await Assert.That(result.Notices).IsEmpty();
+        var details = await Send(engine, RegistryAction.Read, Resource + "/versions/1$details");
+        await Assert.That(details.Metadata!.RootElement.GetProperty("compatibilityline").GetString()).IsEqualTo("urn:example:line:a");
+        var stored = await Send(engine, RegistryAction.Read, Resource + "/versions/1");
+        using var reader = new StreamReader(stored.Document!.OpenRead());
+        await Assert.That(await reader.ReadToEndAsync()).IsEqualTo(document);
+    }
+
+    [Test]
+    [Arguments("""{"floor":"https://www.w3.org/2019/wot/tm#minVersion"}""", "floor", "invalid-floor")]
+    [Arguments("""{"td":"https://www.w3.org/2019/wot/td#"}""", "td:minVersion", "invalid-floor")]
+    [Arguments("""{"alt":"http://opcfoundation.org/UA/WoT-Binding/"}""", "alt:minVersion", "invalid-floor")]
+    [Arguments("""{"line":{"@id":"http://opcfoundation.org/UA/WoT-Binding/compatibilityLine"}}""", "line", "invalid-line")]
+    public async Task RootSelectorAliasesAreValidatedBeforeAllocation(string context, string name, string error)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = CreateEngine(store);
+        var document = $$"""{"@context":{{context}},"id":"urn:example:pump","{{name}}":null}""";
+        await ExpectCode(async () => await Publish(engine, Resource, document, Line), error);
+        using var snapshot = await store.ReadSnapshotAsync();
+        await Assert.That(snapshot.Generation).IsZero();
+        await Assert.That(snapshot.Find("$wotalloc" + Resource)).IsNull();
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsZero();
+        var result = await Publish(engine, Resource, Document, Line, RegistryAction.Post);
+        await Assert.That(result.Path.VersionId!.Value).IsEqualTo("1");
+    }
+
+    [Test]
+    public async Task ReboundPrefixesDoNotImposeSelectorsOrRetargetEarlierAliases()
+    {
+        const string document = """
+            {"@context":["https://www.w3.org/2022/wot/td/v1.1",
+              {"uav":"http://opcfoundation.org/UA/WoT-Binding/","line":"uav:compatibilityLine"},
+              {"uav":"urn:vendor:","tm":"https://www.w3.org/2022/wot/tm#"}],
+             "id":"urn:example:pump","uav:compatibilityLine":null,"tm:minVersion":null,
+             "line":"urn:example:line:a"}
+            """;
+        var engine = CreateEngine();
+        await ExpectCode(async () => await Publish(engine, Resource, document,
+            """{"compatibilityline":"urn:example:line:A"}"""), "inconsistent-publication");
+        var result = await Publish(engine, Resource, document, Line, RegistryAction.Post);
+        await Assert.That(result.Path.VersionId!.Value).IsEqualTo("1");
+    }
+
+    [Test]
     public async Task NullJsonLdContextResetsEarlierUnresolvedContext()
     {
         const string prefix = "http://opcfoundation.org/UA/WoT-Binding/";
@@ -209,7 +284,7 @@ public class WotIncrementalPublicationTests
         var engine = CreateEngine();
 
         await ExpectCode(async () => await Publish(engine, Resource, document,
-            """{"compatibilityline":"urn:example:line:b"}"""), "invalid-line");
+            """{"compatibilityline":"urn:example:line:b"}"""), "inconsistent-publication");
         var retry = await Publish(engine, Resource, document, Line, RegistryAction.Post);
 
         await Assert.That(retry.Path.VersionId!.Value).IsEqualTo("1");
@@ -256,6 +331,18 @@ public class WotIncrementalPublicationTests
     }
 
     [Test]
+    [Arguments("""{"compatibilityline":null}""", """{"id":"urn:example:pump"}""", "invalid-line")]
+    [Arguments("{}", """{"id":"urn:example:pump","uav:minVersion":"1"}""", "invalid-floor")]
+    [Arguments(Line, """{"id":"urn:example:pump","http://opcfoundation.org/UA/WoT-Binding/compatibilityLine":"relative"}""", "invalid-line")]
+    public async Task InvalidRootRequirementsDoNotAdvanceTheCounter(string metadata, string document, string expected)
+    {
+        var engine = CreateEngine();
+        await ExpectCode(async () => await Publish(engine, Resource, document, metadata), expected);
+        var result = await Publish(engine, Resource, Document, Line, RegistryAction.Post);
+        await Assert.That(result.Path.VersionId!.Value).IsEqualTo("1");
+    }
+
+    [Test]
     public async Task RejectedWritesDoNotAllocateCountersOrChangeBytesOrOutbox()
     {
         var store = new InMemoryRegistryPersistence();
@@ -284,9 +371,9 @@ public class WotIncrementalPublicationTests
         await Publish(engine, Resource, Document, withLine ? Line : "{}");
         using var before = await store.ReadSnapshotAsync();
         await ExpectCode(async () => await Send(engine, RegistryAction.Patch, Resource + "/versions/1$details",
-            withLine ? """{"compatibilityline":null}""" : Line), "invalid-line");
+            withLine ? """{"compatibilityline":null}""" : Line), "inconsistent-publication");
         await ExpectCode(async () => await Send(engine, RegistryAction.Patch, Resource + "/versions/1$details",
-            """{"compatibilityline":"urn:example:line:b"}"""), "invalid-line");
+            """{"compatibilityline":"urn:example:line:b"}"""), "inconsistent-publication");
         using var after = await store.ReadSnapshotAsync();
         await Assert.That(after.Generation).IsEqualTo(before.Generation);
         var details = await Send(engine, RegistryAction.Read, Resource + "/versions/1$details");
@@ -303,7 +390,7 @@ public class WotIncrementalPublicationTests
         await ExpectCode(async () => await Publish(engine, Resource + "/versions/1",
             Document + " ", Line), "invalid_attribute");
         await ExpectCode(async () => await Publish(engine, Resource + "/versions/1", Document,
-            """{"compatibilityline":"urn:example:line:b"}"""), "invalid-line");
+            """{"compatibilityline":"urn:example:line:b"}"""), "inconsistent-publication");
         var next = await Publish(engine, Resource, Document, Line, RegistryAction.Post);
         await Assert.That(next.Path.VersionId!.Value).IsEqualTo("2");
     }
@@ -319,12 +406,47 @@ public class WotIncrementalPublicationTests
         var explicitLine = await Publish(engine, Resource, document, Line);
         await Assert.That(explicitLine.Notices.Count).IsEqualTo(0);
         await ExpectCode(async () => await Publish(engine, Resource, document,
-            """{"compatibilityline":"urn:example:line:A"}""", RegistryAction.Post), "invalid-line");
+            """{"compatibilityline":"urn:example:line:A"}""", RegistryAction.Post), "inconsistent-publication");
         var derived = await Publish(engine, Resource, document, "{}", RegistryAction.Post);
         await Assert.That(derived.Notices.Count).IsEqualTo(0);
         var details = await Send(engine, RegistryAction.Read, derived.Path.EscapedPath + "$details");
         await Assert.That(details.Metadata!.RootElement.GetProperty("compatibilityline").GetString())
             .IsEqualTo("urn:example:line:a");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnpublishedCompositeProfileDoesNotPreventCustomModelInstallation(bool persistRoot)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = RegistryCapabilityTests.MutableEngine(store, BuiltInRegistryModels.CompileAllForServer());
+        if (persistRoot) { await Send(engine, RegistryAction.Patch, "/", """{"name":"retained"}"""); }
+        var initial = (await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement;
+        await Assert.That(initial.GetProperty("wotversionprofile").GetString()).IsEqualTo("semver");
+        await Send(engine, RegistryAction.Replace, "/modelsource", """{"groups":{"dirs":{"singular":"dir"}}}""");
+
+        var reopened = RegistryCapabilityTests.MutableEngine(store, BuiltInRegistryModels.CompileAllForServer());
+        var root = (await Send(reopened, RegistryAction.Read, "/")).Metadata!.RootElement;
+        await Assert.That(root.TryGetProperty("wotversionprofile", out _)).IsFalse();
+        await Assert.That(root.GetProperty("dirscount").GetInt32()).IsZero();
+        if (persistRoot) { await Assert.That(root.GetProperty("name").GetString()).IsEqualTo("retained"); }
+    }
+
+    [Test]
+    public async Task PublishedSemVerProfileSurvivesDeletionAndRestart()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var model = WotRegistryProfiles.Compile(WotVersionProfile.SemVer).Source.RootElement.GetRawText();
+        var engine = Create(model, store);
+        await Publish(engine, Resource, Document, "{}");
+        await Send(engine, RegistryAction.Delete, "/thingmodelgroups/g");
+        var reopened = Create(model, store);
+        await ExpectCode(async () => await Send(reopened, RegistryAction.Replace, "/modelsource",
+            WotRegistryProfiles.Compile(WotVersionProfile.Incremental).Source.RootElement.GetRawText()),
+            "model_compliance_error");
+        await Assert.That((await Send(reopened, RegistryAction.Read, "/")).Metadata!.RootElement
+            .GetProperty("wotversionprofile").GetString()).IsEqualTo("semver");
     }
 
     [Test]
@@ -413,9 +535,9 @@ public class WotIncrementalPublicationTests
         };
         await Assert.That(async () => await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(Resource))
         {
-            Metadata = RegistryJson.Parse("{}"),
+            Metadata = RegistryJson.Parse("""{"wotid":"urn:example:pump"}"""),
             Document = stream,
-            ContentType = "application/json"
+            ContentType = "application/tm+json"
         }, context)).Throws<IOException>();
         await Assert.That(proposed!.Code).IsEqualTo("wot-line-ineligible");
         await Assert.That(proposed.Path).IsEqualTo(Resource + "/versions/1");
@@ -498,8 +620,8 @@ public class WotIncrementalPublicationTests
                 var result = await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(Resource))
                 {
                     Document = stream,
-                    ContentType = "application/json",
-                    Metadata = RegistryJson.Parse(Line)
+                    ContentType = "application/tm+json",
+                    Metadata = RegistryJson.Parse("""{"wotid":"urn:example:pump","compatibilityline":"urn:example:line:a"}""")
                 }, context);
                 await Assert.That(result.Path.VersionId!.Value).IsEqualTo("1");
                 return true;
@@ -546,11 +668,12 @@ public class WotIncrementalPublicationTests
         string metadata, RegistryAction action = RegistryAction.Replace)
     {
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(document));
+        var properties = JsonNode.Parse(metadata)!.AsObject();
+        properties["wotid"] ??= "urn:example:pump";
         return await engine.ExecuteAsync(new(action, RegistryPath.Parse(path))
         {
-            Metadata = RegistryJson.Parse(metadata),
-            Document = stream,
-            ContentType = "application/json"
+            Metadata = RegistryJson.Parse(properties.ToJsonString()),
+            Document = stream
         }, Writer());
     }
 

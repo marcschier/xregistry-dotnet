@@ -209,12 +209,13 @@ internal sealed class QueryCursorStore(RegistryQueryLimits limits, TimeProvider 
 
 internal static class QueryBinding
 {
-    internal static byte[] Caller(ClaimsPrincipal caller, QueryBudget budget)
+    internal static byte[] Caller(ClaimsPrincipal caller, QueryBudget budget, WotDiscoveryVisibility discoveryVisibility)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartArray();
+            writer.WriteNumberValue((int)discoveryVisibility);
             foreach (var identity in caller.Identities)
             {
                 budget.Spend();

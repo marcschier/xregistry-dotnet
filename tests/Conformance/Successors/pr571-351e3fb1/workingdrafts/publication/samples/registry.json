@@ -1,0 +1,708 @@
+{
+  "specversion": "1.0-rc4",
+  "registryid": "publication-example",
+  "self": "#",
+  "xid": "/",
+  "epoch": 1,
+  "createdat": "2026-01-01T00:00:00Z",
+  "modifiedat": "2026-01-01T00:00:00Z",
+  "capabilities": {
+    "available": {
+      "capabilities": {
+        "mutable": false
+      },
+      "entities": {
+        "mutable": false
+      },
+      "model": {
+        "mutable": false
+      },
+      "modelsource": {
+        "mutable": false
+      }
+    },
+    "flags": [
+      "doc",
+      "inline"
+    ]
+  },
+  "modelsource": {
+    "groups": {
+      "sets": {
+        "singular": "set",
+        "resources": {
+          "documents": {
+            "singular": "file"
+          }
+        }
+      }
+    }
+  },
+  "model": {
+    "attributes": {
+      "specversion": {
+        "name": "specversion",
+        "type": "string",
+        "readonly": true,
+        "required": true,
+        "default": "1.0-rc4"
+      },
+      "registryid": {
+        "name": "registryid",
+        "type": "string",
+        "readonly": true,
+        "immutable": true,
+        "required": true
+      },
+      "self": {
+        "name": "self",
+        "type": "url",
+        "readonly": true,
+        "immutable": true,
+        "required": true
+      },
+      "shortself": {
+        "name": "shortself",
+        "type": "url",
+        "readonly": true,
+        "immutable": true
+      },
+      "xid": {
+        "name": "xid",
+        "type": "xid",
+        "readonly": true,
+        "immutable": true,
+        "required": true
+      },
+      "epoch": {
+        "name": "epoch",
+        "type": "uinteger",
+        "readonly": true,
+        "required": true
+      },
+      "name": {
+        "name": "name",
+        "type": "string"
+      },
+      "description": {
+        "name": "description",
+        "type": "string"
+      },
+      "documentation": {
+        "name": "documentation",
+        "type": "url"
+      },
+      "icon": {
+        "name": "icon",
+        "type": "url"
+      },
+      "labels": {
+        "name": "labels",
+        "type": "map",
+        "item": {
+          "type": "string"
+        }
+      },
+      "createdat": {
+        "name": "createdat",
+        "type": "timestamp",
+        "required": true
+      },
+      "modifiedat": {
+        "name": "modifiedat",
+        "type": "timestamp",
+        "required": true
+      },
+      "capabilities": {
+        "name": "capabilities",
+        "type": "object",
+        "attributes": {
+          "*": {
+            "name": "*",
+            "type": "any"
+          }
+        }
+      },
+      "model": {
+        "name": "model",
+        "type": "object",
+        "readonly": true,
+        "attributes": {
+          "*": {
+            "name": "*",
+            "type": "any"
+          }
+        }
+      },
+      "modelsource": {
+        "name": "modelsource",
+        "type": "object",
+        "attributes": {
+          "*": {
+            "name": "*",
+            "type": "any"
+          }
+        }
+      },
+      "setsurl": {
+        "name": "setsurl",
+        "type": "url",
+        "readonly": true,
+        "immutable": true,
+        "required": true
+      },
+      "setscount": {
+        "name": "setscount",
+        "type": "uinteger",
+        "readonly": true,
+        "required": true
+      },
+      "sets": {
+        "name": "sets",
+        "type": "map",
+        "item": {
+          "type": "object",
+          "attributes": {
+            "*": {
+              "name": "*",
+              "type": "any"
+            }
+          }
+        }
+      }
+    },
+    "groups": {
+      "sets": {
+        "plural": "sets",
+        "singular": "set",
+        "attributes": {
+          "setid": {
+            "name": "setid",
+            "type": "string",
+            "immutable": true,
+            "required": true
+          },
+          "self": {
+            "name": "self",
+            "type": "url",
+            "readonly": true,
+            "immutable": true,
+            "required": true
+          },
+          "shortself": {
+            "name": "shortself",
+            "type": "url",
+            "readonly": true,
+            "immutable": true
+          },
+          "xid": {
+            "name": "xid",
+            "type": "xid",
+            "readonly": true,
+            "immutable": true,
+            "required": true
+          },
+          "epoch": {
+            "name": "epoch",
+            "type": "uinteger",
+            "readonly": true,
+            "required": true
+          },
+          "name": {
+            "name": "name",
+            "type": "string"
+          },
+          "description": {
+            "name": "description",
+            "type": "string"
+          },
+          "documentation": {
+            "name": "documentation",
+            "type": "url"
+          },
+          "icon": {
+            "name": "icon",
+            "type": "url"
+          },
+          "labels": {
+            "name": "labels",
+            "type": "map",
+            "item": {
+              "type": "string"
+            }
+          },
+          "createdat": {
+            "name": "createdat",
+            "type": "timestamp",
+            "required": true
+          },
+          "modifiedat": {
+            "name": "modifiedat",
+            "type": "timestamp",
+            "required": true
+          },
+          "deprecated": {
+            "name": "deprecated",
+            "type": "object",
+            "attributes": {
+              "alternative": {
+                "name": "alternative",
+                "type": "url"
+              },
+              "documentation": {
+                "name": "documentation",
+                "type": "url"
+              },
+              "effective": {
+                "name": "effective",
+                "type": "timestamp"
+              },
+              "removal": {
+                "name": "removal",
+                "type": "timestamp"
+              },
+              "*": {
+                "name": "*",
+                "type": "any"
+              }
+            }
+          },
+          "constraints": {
+            "name": "constraints",
+            "type": "map",
+            "item": {
+              "type": "object",
+              "attributes": {
+                "default": {
+                  "name": "default",
+                  "type": "any"
+                },
+                "enum": {
+                  "name": "enum",
+                  "type": "array",
+                  "item": {
+                    "type": "any"
+                  }
+                },
+                "equals": {
+                  "name": "equals",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "documentsurl": {
+            "name": "documentsurl",
+            "type": "url",
+            "readonly": true,
+            "immutable": true,
+            "required": true
+          },
+          "documentscount": {
+            "name": "documentscount",
+            "type": "uinteger",
+            "readonly": true,
+            "required": true
+          },
+          "documents": {
+            "name": "documents",
+            "type": "map",
+            "item": {
+              "type": "object",
+              "attributes": {
+                "*": {
+                  "name": "*",
+                  "type": "any"
+                }
+              }
+            }
+          }
+        },
+        "resources": {
+          "documents": {
+            "plural": "documents",
+            "singular": "file",
+            "maxversions": 0,
+            "setversionid": true,
+            "hasdocument": true,
+            "versionmode": "manual",
+            "singleversionroot": false,
+            "validateformat": false,
+            "validatecompatibility": false,
+            "strictvalidation": false,
+            "attributes": {
+              "fileid": {
+                "name": "fileid",
+                "type": "string",
+                "immutable": true,
+                "required": true
+              },
+              "versionid": {
+                "name": "versionid",
+                "type": "string",
+                "immutable": true,
+                "required": true
+              },
+              "self": {
+                "name": "self",
+                "type": "url",
+                "readonly": true,
+                "immutable": true,
+                "required": true
+              },
+              "shortself": {
+                "name": "shortself",
+                "type": "url",
+                "readonly": true,
+                "immutable": true
+              },
+              "xid": {
+                "name": "xid",
+                "type": "xid",
+                "readonly": true,
+                "immutable": true,
+                "required": true
+              },
+              "epoch": {
+                "name": "epoch",
+                "type": "uinteger",
+                "readonly": true,
+                "required": true
+              },
+              "name": {
+                "name": "name",
+                "type": "string"
+              },
+              "isdefault": {
+                "name": "isdefault",
+                "type": "boolean",
+                "readonly": true,
+                "required": true,
+                "default": false
+              },
+              "description": {
+                "name": "description",
+                "type": "string"
+              },
+              "documentation": {
+                "name": "documentation",
+                "type": "url"
+              },
+              "icon": {
+                "name": "icon",
+                "type": "url"
+              },
+              "labels": {
+                "name": "labels",
+                "type": "map",
+                "item": {
+                  "type": "string"
+                }
+              },
+              "createdat": {
+                "name": "createdat",
+                "type": "timestamp",
+                "required": true
+              },
+              "modifiedat": {
+                "name": "modifiedat",
+                "type": "timestamp",
+                "required": true
+              },
+              "ancestorid": {
+                "name": "ancestorid",
+                "type": "string",
+                "required": true
+              },
+              "contenttype": {
+                "name": "contenttype",
+                "type": "string"
+              },
+              "format": {
+                "name": "format",
+                "type": "string"
+              },
+              "formatvalidated": {
+                "name": "formatvalidated",
+                "type": "boolean",
+                "readonly": true
+              },
+              "formatvalidatedreason": {
+                "name": "formatvalidatedreason",
+                "type": "string",
+                "readonly": true
+              },
+              "compatibilityvalidated": {
+                "name": "compatibilityvalidated",
+                "type": "boolean",
+                "readonly": true
+              },
+              "compatibilityvalidatedreason": {
+                "name": "compatibilityvalidatedreason",
+                "type": "string",
+                "readonly": true
+              },
+              "fileurl": {
+                "name": "fileurl",
+                "type": "uri"
+              },
+              "file": {
+                "name": "file",
+                "type": "any"
+              },
+              "filebase64": {
+                "name": "filebase64",
+                "type": "string"
+              },
+              "documenturl": {
+                "name": "documenturl",
+                "type": "uri",
+                "readonly": true
+              }
+            },
+            "resourceattributes": {
+              "fileid": {
+                "name": "fileid",
+                "type": "string",
+                "immutable": true,
+                "required": true
+              },
+              "self": {
+                "name": "self",
+                "type": "url",
+                "readonly": true,
+                "immutable": true,
+                "required": true
+              },
+              "shortself": {
+                "name": "shortself",
+                "type": "url",
+                "readonly": true,
+                "immutable": true
+              },
+              "xid": {
+                "name": "xid",
+                "type": "xid",
+                "readonly": true,
+                "immutable": true,
+                "required": true
+              },
+              "meta": {
+                "name": "meta",
+                "type": "object",
+                "attributes": {
+                  "*": {
+                    "name": "*",
+                    "type": "any"
+                  }
+                }
+              },
+              "metaurl": {
+                "name": "metaurl",
+                "type": "url",
+                "readonly": true,
+                "immutable": true,
+                "required": true
+              },
+              "versionsurl": {
+                "name": "versionsurl",
+                "type": "url",
+                "readonly": true,
+                "immutable": true,
+                "required": true
+              },
+              "versionscount": {
+                "name": "versionscount",
+                "type": "uinteger",
+                "readonly": true,
+                "required": true
+              },
+              "versions": {
+                "name": "versions",
+                "type": "map",
+                "item": {
+                  "type": "object",
+                  "attributes": {
+                    "*": {
+                      "name": "*",
+                      "type": "any"
+                    }
+                  }
+                }
+              }
+            },
+            "metaattributes": {
+              "fileid": {
+                "name": "fileid",
+                "type": "string",
+                "immutable": true,
+                "required": true
+              },
+              "self": {
+                "name": "self",
+                "type": "url",
+                "readonly": true,
+                "immutable": true,
+                "required": true
+              },
+              "shortself": {
+                "name": "shortself",
+                "type": "url",
+                "readonly": true,
+                "immutable": true
+              },
+              "xid": {
+                "name": "xid",
+                "type": "xid",
+                "readonly": true,
+                "immutable": true,
+                "required": true
+              },
+              "xref": {
+                "name": "xref",
+                "type": "xid"
+              },
+              "epoch": {
+                "name": "epoch",
+                "type": "uinteger",
+                "readonly": true,
+                "required": true
+              },
+              "labels": {
+                "name": "labels",
+                "type": "map",
+                "item": {
+                  "type": "string"
+                }
+              },
+              "createdat": {
+                "name": "createdat",
+                "type": "timestamp",
+                "required": true
+              },
+              "modifiedat": {
+                "name": "modifiedat",
+                "type": "timestamp",
+                "required": true
+              },
+              "readonly": {
+                "name": "readonly",
+                "type": "boolean",
+                "readonly": true,
+                "required": true,
+                "default": false
+              },
+              "compatibility": {
+                "name": "compatibility",
+                "type": "string",
+                "enum": [
+                  "backward",
+                  "backward_transitive",
+                  "forward",
+                  "forward_transitive",
+                  "full",
+                  "full_transitive"
+                ],
+                "strict": true
+              },
+              "deprecated": {
+                "name": "deprecated",
+                "type": "object",
+                "attributes": {
+                  "alternative": {
+                    "name": "alternative",
+                    "type": "url"
+                  },
+                  "documentation": {
+                    "name": "documentation",
+                    "type": "url"
+                  },
+                  "effective": {
+                    "name": "effective",
+                    "type": "timestamp"
+                  },
+                  "removal": {
+                    "name": "removal",
+                    "type": "timestamp"
+                  },
+                  "*": {
+                    "name": "*",
+                    "type": "any"
+                  }
+                }
+              },
+              "defaultversionid": {
+                "name": "defaultversionid",
+                "type": "string",
+                "required": true
+              },
+              "defaultversionurl": {
+                "name": "defaultversionurl",
+                "type": "url",
+                "readonly": true,
+                "required": true
+              },
+              "defaultversionsticky": {
+                "name": "defaultversionsticky",
+                "type": "boolean",
+                "required": true,
+                "default": false
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "setsurl": "#/sets",
+  "setscount": 1,
+  "sets": {
+    "manual": {
+      "setid": "manual",
+      "self": "#/sets/manual",
+      "xid": "/sets/manual",
+      "epoch": 1,
+      "createdat": "2026-01-01T00:00:00Z",
+      "modifiedat": "2026-01-01T00:00:00Z",
+      "documentsurl": "#/sets/manual/documents",
+      "documentscount": 1,
+      "documents": {
+        "intro": {
+          "fileid": "intro",
+          "self": "#/sets/manual/documents/intro",
+          "xid": "/sets/manual/documents/intro",
+          "metaurl": "#/sets/manual/documents/intro/meta",
+          "meta": {
+            "fileid": "intro",
+            "self": "#/sets/manual/documents/intro/meta",
+            "xid": "/sets/manual/documents/intro/meta",
+            "epoch": 1,
+            "createdat": "2026-01-01T00:00:00Z",
+            "modifiedat": "2026-01-01T00:00:00Z",
+            "readonly": true,
+            "defaultversionid": "7",
+            "defaultversionurl": "#/sets/manual/documents/intro/versions/7",
+            "defaultversionsticky": false
+          },
+          "versionsurl": "#/sets/manual/documents/intro/versions",
+          "versionscount": 1,
+          "versions": {
+            "7": {
+              "fileid": "intro",
+              "versionid": "7",
+              "self": "#/sets/manual/documents/intro/versions/7",
+              "xid": "/sets/manual/documents/intro/versions/7",
+              "epoch": 1,
+              "createdat": "2026-01-01T00:00:00Z",
+              "modifiedat": "2026-01-01T00:00:00Z",
+              "isdefault": true,
+              "ancestorid": "7",
+              "contenttype": "text/plain",
+              "description": "Captured bytes are associated by the publication manifest."
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -132,7 +132,7 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
                     }
                     else
                     {
-                        file = OpenLinuxAt(parent, parts[index], directory);
+                        file = OpenLinuxAt(parent, parts[index], directory, cancellationToken);
                     }
 
                     if (directory)
@@ -190,19 +190,28 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
 
     private static SafeFileHandle OpenWindows(string path, bool directory)
     {
+        // An overlong component can surface as a missing path or an invalid name.
+        if (Path.GetFileName(path).Length > 255)
+        {
+            throw new FederationException(FederationErrorCode.LimitExceeded, "The Windows File component exceeds 255 characters.");
+        }
         var handle = CreateFile(path, directory ? 0x80u : 0x80000000u,
             directory ? 3u : 1u, 0, 3, 0x02200000, 0);
         if (handle.IsInvalid)
         {
             var error = Marshal.GetLastPInvokeError();
             handle.Dispose();
+            if (error == 206) // ERROR_FILENAME_EXCED_RANGE
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded, "The File path exceeds native limits.",
+                    innerException: new Win32Exception(error));
+            }
             if (error is 2 or 3)
             {
                 throw new FileNotFoundException("The root-relative object is absent.");
             }
 
-            throw new FederationException(FederationErrorCode.PolicyDenied, "The File object cannot be opened safely.",
-                innerException: new Win32Exception(error));
+            throw NativeError("The File object cannot be opened safely.", error);
         }
 
         try
@@ -241,7 +250,7 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
         var descriptor = OpenNative("/", LinuxOpenFlags(directory: true));
         if (descriptor < 0)
         {
-            throw Denied("The filesystem root cannot be opened safely.");
+            throw NativeError("The filesystem root cannot be opened safely.", Marshal.GetLastPInvokeError());
         }
 
         var handle = new SafeFileHandle(descriptor, true);
@@ -263,31 +272,53 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
         }
     }
 
-    private static SafeFileHandle OpenLinuxAt(SafeFileHandle parent, string name, bool directory)
+    private static SafeFileHandle OpenLinuxAt(SafeFileHandle parent, string name, bool directory,
+        CancellationToken cancellationToken = default)
     {
-        var descriptor = OpenAt(parent, name, LinuxOpenFlags(directory) | 0x800);
+        // O_PATH pins a leaf without opening a device, socket or FIFO for I/O.
+        var descriptor = OpenAt(parent, name, LinuxOpenFlags(directory) | (directory ? 0 : 0x200000));
         if (descriptor < 0)
         {
             var error = Marshal.GetLastPInvokeError();
+            if (error == 36) // ENAMETOOLONG
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded, "The File path exceeds native limits.",
+                    innerException: new Win32Exception(error));
+            }
             if (error == 2)
             {
                 throw new FileNotFoundException("The root-relative object is absent.");
             }
 
-            throw new FederationException(FederationErrorCode.PolicyDenied, "The relative File object cannot be opened without following links.",
-                innerException: new Win32Exception(error));
+            throw NativeError("The relative File object cannot be opened without following links.", error);
         }
 
         var handle = new SafeFileHandle(descriptor, true);
         try
         {
-            if (Statx(handle, "", 0x1000, 0x7ff, out var info) != 0 ||
-                (info.Mode & 0xf000) != (directory ? 0x4000 : 0x8000))
+            if (Statx(handle, "", 0x1000, 0x7ff, out var info) != 0)
+            {
+                throw NativeError("The opened File object's type cannot be read.", Marshal.GetLastPInvokeError());
+            }
+            if ((info.Mode & 0xf000) != (directory ? 0x4000 : 0x8000))
             {
                 throw Denied("The root-relative object is not the required regular file or directory.");
             }
+            if (name != ".")
+            {
+                VerifyLinuxName(handle, name);
+                VerifyLinuxEntry(parent, name, cancellationToken);
+            }
 
-            return handle;
+            if (directory) { return handle; }
+            // Reopen the verified regular file, never its potentially replaced directory entry.
+            var readable = OpenNative($"/proc/self/fd/{handle.DangerousGetHandle()}", 0x80000);
+            if (readable < 0)
+            {
+                throw NativeError("The verified File object cannot be opened for reading.", Marshal.GetLastPInvokeError());
+            }
+            handle.Dispose();
+            return new SafeFileHandle(readable, true);
         }
         catch
         {
@@ -297,6 +328,59 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
     }
 
     private static FederationException Denied(string message) => new(FederationErrorCode.PolicyDenied, message);
+
+    private static void VerifyLinuxEntry(SafeFileHandle parent, string name, CancellationToken cancellationToken)
+    {
+        // A normalizing mount can echo the lookup spelling in /proc/self/fd, even for an alias.
+        var directory = $"/proc/self/fd/{parent.DangerousGetHandle()}";
+        try
+        {
+            var inspected = 0;
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (++inspected > 65_536)
+                {
+                    throw new FederationException(FederationErrorCode.LimitExceeded,
+                        "The File directory exceeds the entry spelling check budget.");
+                }
+                if (Path.GetFileName(entry).Equals(name, StringComparison.Ordinal)) { return; }
+            }
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new FederationException(FederationErrorCode.PolicyDenied,
+                "The File directory cannot be inspected for the stored spelling.", innerException: exception);
+        }
+        catch (IOException exception)
+        {
+            throw new FederationException(FederationErrorCode.Unavailable,
+                "The File directory could not be inspected for the stored spelling.", innerException: exception);
+        }
+        finally { GC.KeepAlive(parent); }
+        throw new FederationException(FederationErrorCode.InvalidPackage,
+            "The opened File object's spelling is absent from its parent directory.");
+    }
+
+    internal static void VerifyLinuxName(SafeFileHandle handle, string expected)
+    {
+        // Compare the opened directory entry, not its inode: two hard links can have distinct valid names.
+        var target = new FileInfo($"/proc/self/fd/{handle.DangerousGetHandle()}").LinkTarget;
+        GC.KeepAlive(handle);
+        if (target is null) { throw Denied("The opened File object's directory entry cannot be verified."); }
+        if (!string.Equals(Path.GetFileName(target), expected, StringComparison.Ordinal))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The opened File object's directory entry does not match the stored spelling.");
+        }
+    }
+
+    internal static FederationException NativeError(string message, int error)
+    {
+        var denied = OperatingSystem.IsWindows() ? error is 5 or 4390 or 4392 : error is 1 or 13 or 20 or 40;
+        return new(denied ? FederationErrorCode.PolicyDenied : FederationErrorCode.Unavailable,
+            message, innerException: new Win32Exception(error));
+    }
 
     [StructLayout(LayoutKind.Explicit, Size = 256)]
     private struct StatxInfo

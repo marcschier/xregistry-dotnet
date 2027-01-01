@@ -20,11 +20,11 @@ complete xRegistry conformance.
 | WoT containing-revision resolution | `XRegistry.Federation.WotRegistryResolver.ResolveLocalAsync` | Resolves a parsed local reference against an already acquired `WotResolvedDocument`. Uses its retained bytes and kind. SemVer floors check the authored version; incremental requirements check the captured revision number and line. It cannot select another Registry Version. |
 | WoT JSON Pointer selection | `XRegistry.Federation.WotRegistryResolver.SelectFragmentAsync` | Applies an RFC 6901 URI-fragment pointer to the acquired document after Version or local-revision selection. Returns the selected JSON value with the containing document's full-byte digest and origin. |
 | CloudEvents WoT source | `XRegistry.Models.WotCloudEventSourceQuery.ParseSource` and `EncodeSource` | Reads or writes the standardized parameters in an absolute or relative source URI-reference. The encoder keeps the path, any additional query parameters, and the fragment as authored. Use `Parse` and `Encode` for raw queries. These helpers do not select a TD or establish a resolved view. |
-| CloudEvents WoT producer addressing | `XRegistry.Federation.WotRegistryResolver.PrepareCloudEventAddressAsync` | Creates `source` with the exact selected Version and checks that `subject` identifies a value in those bytes. Supply a publication Version that already contains the resolved Thing Description. The helper does not publish the view or determine the event payload contract. |
+| CloudEvents WoT producer addressing | `XRegistry.Federation.WotRegistryResolver.PrepareCloudEventAddressAsync` | Supplies `source`, `subject` and a fragment-free `describedby` URL. The Descriptor identifies the resolved Thing Description and optional affordance. The helper does not publish the view or determine the event payload contract. |
 | CloudEvents WoT structured JSON | `XRegistry.Federation.WotRegistryResolver.PrepareStructuredCloudEventAsync` | Prepares an `application/cloudevents+json` envelope with the checked address, a caller-assigned ID, and a versioned payload type. An optional `dataschema` must be an absolute URI. The helper does not fetch it or use it to assign the type. A null argument omits `data`; a JSON null document emits explicit null. |
 | CloudEvents WoT payload-contract revisions | `XRegistry.Models.RegistryDomainRules.FingerprintDescriptorWotPayloadContract` and `AssignDescriptorWotEventType` | Hash a JSON declaration of the payload contract, then reuse a known type or assign the next revision. Declare the envelope and members, including their types, optionality, and meaning. Leave out event values and Thing Description Versions. Append new fingerprints atomically before sending. |
 | CloudEvents WoT retained revisions | `XRegistry.Publication.Server.WotPayloadContractRevisionStore.AssignAsync` | Commits a new type revision before returning it, or returns the existing revision for the same declared contract. Reuse the same durable persistence for one publisher's namespace. Each type family can retain up to 2,048 revisions. If a commit outcome is unknown, repeat the same assignment to reconcile it before sending. |
-| CloudEvents WoT resolved-view publication | `XRegistry.Server.RegistryEngine.PublishResolvedWotDescriptionAsync` | Stores already resolved bytes in a new Thing Description Version using the Registry's configured profile. The same commit retains the Document, its WoT identity, media type, and format. Later writes cannot replace or remove the view, including through pruning. Bookkeeping edits remain available. Retain authored sources separately. |
+| CloudEvents WoT resolved-view publication | `XRegistry.Server.RegistryEngine.PublishResolvedWotDescriptionAsync` | Use a dedicated resolved Resource and supply a fresh profile-valid `version.instance` for each changed view or closure. The same commit retains the Document, its WoT identity, media type, and format. Later writes cannot replace or remove the view, including through pruning. Bookkeeping edits remain available. Retain authored sources separately. |
 | WoT captured closure change detection | `XRegistry.Federation.WotRegistryResolver.FingerprintCapturedDependencyGraph` and `XRegistry.Server.RegistryEngine.PublishResolvedWotDescriptionIfChangedAsync` | Fingerprint the captured inputs, then pass the digest and resolved view bytes to the server. It compares both against the last producer publication, not the current Core default. Identical inputs return the retained Version; a change publishes a new one. Retry a concurrency conflict with a fresh stream. The fingerprint does not establish that the graph includes every composition input. |
 | WoT publication from a captured model | `XRegistry.Federation.WotRegistryResolver.PublishCapturedThingDescriptionAsync` | Derives and completes one Thing Description using the concrete Thing's absolute identifier, not the model's identifier. Pass whole-affordance pointers to omit declared optional affordances; leave those out of the completion data. The helper validates through the caller and publishes only when the view or closure changes. It supports the partial derivation subset and never fetches or rewrites source Documents. |
 
@@ -43,7 +43,8 @@ concurrency conflict instead of writing or reusing a Version under the new model
 Before reusing a Version, the server verifies its stored bytes. If they differ,
 it reports an integrity error without publishing a replacement.
 | CloudEvents WoT subject selection | `XRegistry.Federation.WotRegistryResolver.AcquireCloudEventSubjectAsync` | Selects the exact `wotversion` or captured Core default in one authorized TD Resource collection, then applies the subject pointer to that Version's Document bytes. The selected Version must contain the published resolved TD view; this method does not compose authored sources or resolve live dependencies. Both operations share one finite read budget. |
-| Structured CloudEvents input | `XRegistry.Federation.WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync` | Checks the CloudEvents version, ID, revisioned WoT type, source query, and subject pointer syntax before reading the caller-authorized Registry collection. It does not open the event's source URI or validate the payload contract. |
+| Structured CloudEvents input | `XRegistry.Federation.WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync` | Checks the CloudEvent routing attributes and calls the authorized reader for `describedby` and the selected Thing Description. Neither `source` nor `subject` substitutes for the Descriptor. |
+| Exact published Registry TD | `XRegistry.Federation.WotRegistryResolver.AcquirePublishedCloudEventSubjectAsync` | Supply an independently authorized published TD, its exact document URL and whole-object validators for the Descriptor and resolved TD. The method reads only the Descriptor, checks the selected URL, `version.instance`, optional `id`, forms and security, then applies the affordance selector to the original bytes. It never reconstructs the view or fetches live dependencies. |
 | WoT incremental assignment calculation | `XRegistry.Models.WotIncrementalVersionAllocator.Assign` | Calculates a new integer revision from explicit durable high-water state. It does not publish, persist a counter, activate an incremental endpoint or implement compatibility-line selection. |
 | WoT incremental publication | `XRegistry.Models.WotRegistryProfiles.Compile(WotVersionProfile.Incremental)` with `RegistryEngine` | Provisions a separate fixed-profile model. Publication commits the counter with Documents, metadata and Core state; revision bytes and compatibility lines cannot change. |
 | Generic operation dispatch | `RegistryEngine.ExecuteAsync(RegistryOperation, RegistryOperationContext, CancellationToken)` in `XRegistry.Server` | The engine owns model, lifecycle, versions, validation and atomic change preparation. |
@@ -565,6 +566,15 @@ the Resource's default and any alias used to select it. If that metadata
 disappears or the selection changes, the reader reports `InconsistentSnapshot`
 without retrying or selecting another Version. Authorization denials remain
 denials. These checks do not provide an atomic snapshot.
+
+Set `FederationReadBudget.AcceptApiDocument` to apply consumer policy to
+the acquired entry after integrity and selection checks. For example, check
+each effective service URL against approved API destinations and each OAuth
+URL against the approved identity provider. Return `false` for an untrusted
+description (`PolicyDenied`). Apply the same rules to imported descriptions
+and expanded server templates before use. Without a callback, acquisition
+returns untrusted data. Registry credentials are not API credentials.
+Neither acquisition nor operation selection authorizes a network call.
 
 `ApiOperationDocumentResolver.Capabilities` advertises finite parser and retrieval
 budgets: 1 MiB per document, 4 MiB total, 100,000 parsed JSON values or source
@@ -2882,15 +2892,15 @@ default-Version attributes. The reader currently rejects Version validation
 statuses and their reasons. Core explicitly removes the statuses, but whether it
 also removes the reasons remains unclear. The retained bytes are not changed.
 
-For document-bearing Versions, an inline `<RESOURCE>` value, including JSON
-`null`, cannot coexist with a non-null `<RESOURCE>base64` or `<RESOURCE>url`.
+For document-bearing Versions, an inline `<RESOURCE>` value cannot coexist
+with a non-null `<RESOURCE>base64` or `<RESOURCE>url`. Captured Versions must
+use Base64 for an empty Document or one whose JSON value is `null`.
 Base64 must decode and match the exact bytes of any associated Document. An empty Base64
 string represents empty bytes. Inline JSON is compared by value: object member
 order and numeric spelling can differ, but array order cannot. Inline text uses
 the declared charset, or UTF-8 when none is declared. An unsupported or
 ambiguous charset reports an unsupported operation when text interpretation is
-needed. JSON comparison accepts UTF-8 bytes, and inline JSON `null` is
-indistinguishable from an absent representation. Neither inline values nor URLs
+needed. JSON comparison accepts UTF-8 bytes. Neither inline values nor URLs
 replace missing Document associations, and the original bytes are retained.
 
 The `available` capability must include `capabilities`, `entities` and `model`.
@@ -2949,8 +2959,9 @@ Structurally similar independent types do not become interchangeable.
 
 Use `WotCapturedUriIdentityIndex.CaptureRegistryAsync` to build URI associations
 from this retained source. Applicable `wotid` values identify Resources;
-retained document bases identify their exact associated Versions. Two Versions
-with the same base remain ambiguous for URI lookup. Publication graph inputs
+retained document bases do not identify targets. Supply explicit
+`DocumentView` associations for original Resource and exact Version URLs.
+Publication graph inputs
 selected by exact Version XID can still use both Documents and retain their
 shared base for relative resolution. Missing
 bases remain absent, and storage locators, document origins and Publication
@@ -3224,7 +3235,8 @@ The helper rechecks retained Publication access for the plan and its
 reachable dependencies before calling the validator and before returning.
 Pass `selectHostForms` when validation needs host-selected captured forms.
 To require this check when opening a Publication snapshot,
-register `WotPublicationGraphValidator.ForBoundSourcesWithProjectionValidation`.
+register the `ProfileValidators` returned by
+`WotPublicationGraphValidator.ForBoundSourcesWithProjectionValidation`.
 It verifies the closure before preparing and validating the captured plans.
 Use `ForBoundSources` for closure checks on snapshots without projection plans.
 Producers can apply the same check before receiving an offline candidate:
@@ -3633,6 +3645,13 @@ each selected document's authored `id` against its retained `wotid` when
 present, and rechecks retained Publication access for the source and targets.
 It does not use the producer's `derivedfrom` index or include local
 references, transitive dependencies, or projection sources.
+Before publishing an authored Version, call `PrepareCapturedWotIdentityAsync`
+with the graph and its source node. It returns `wotid` and, when direct
+model targets exist, `derivedfrom` in first-occurrence order. Supply existing
+Version metadata to reject a missing or changed identity and an inconsistent
+index before writing. It checks TD 1.1 context and TM declaration markers
+without rewriting the Document. Ordinary storage does not run this optional
+check or claim full W3C validation.
 `OverlayGraphThingModelReferenceAsync` applies the Thing Model's RFC 7396
 merge rule along a captured ordinary `tm:ref` chain. Every link in the chain
 must carry an explicit JSON Pointer fragment. Version floors affect selection
@@ -3680,10 +3699,12 @@ Version reselection. Raw exact replay does not apply those checks.
 
 These graph checks do not establish complete syntactic-subtree discovery or
 general pinned offline composition. To admit a required WoT closure extension,
-register `WotPublicationGraphValidator.ForBoundSources` and provide retained
-inputs. For snapshots containing projection plans, register
-`ForBoundSourcesWithProjectionValidation` and supply an ordinary TD/TM
-validator. Neither mode is enabled by default.
+create `WotPublicationGraphValidator.ForBoundSources` with retained inputs.
+For projection plans, use `ForBoundSourcesWithProjectionValidation` with
+an ordinary TD/TM validator. Pass `validator.ProfileValidators` as
+`extensionValidators` and both `WotPublicationClosure.ExtensionUri` and
+`WotPublicationClosure.DocumentIdentitiesUri` as `requiredProfileExtensions`.
+Neither mode is enabled by default.
 
 `ResolveCapturedLocalReferenceAsync` revalidates an ordinary authored reference,
 derives its floor and compatibility line under captured contexts, and applies
@@ -3743,6 +3764,11 @@ rechecks retained access before reading and before returning the value.
 The URI-reference overloads establish locality before selecting a Registry
 Version. Their JSON-LD overloads use the captured source bytes and explicit
 captured contexts; they do not fetch contexts from a live endpoint.
+For ordinary `tm:ref` and `td:ref` occurrences, compare the fragment-free
+resolved URI with the selected source base, not a retrieval alias. A TD's
+embedded `base` takes precedence over the Version association. A TM uses
+the association. A reference to a different URI needs its own binding
+even when that binding ultimately identifies the same captured Version.
 `ResolveAsync` rejects local requests; `ResolveLocalAsync` rejects Registry
 pins. Acquisition stays within caller-authorized sources, and external document
 descriptors are not dereferenced. These URI-reference overloads do not admit
@@ -3779,11 +3805,26 @@ known-not-committed conflict can be retried against the new state. Missing,
 malformed or inconsistent retained allocation history fails instead of restarting
 the sequence.
 
+`RegistryResult.WotRevisions` returns the exact Version XID and `sha256:`
+digest for each incremental TM or TD Document published or replayed by the
+operation. The digest covers the stored bytes, including whitespace. A
+nested write returns receipts in ordinal XID order. They are provisional
+until the operation commits. Metadata-only changes and reads return none.
+For a single Document write that returns the published bytes, the HTTP
+adapter sends `xRegistry-versionid` and the corresponding SHA-256
+`Content-Digest` in HTTP structured field syntax. A metadata response does
+not carry a digest for a different representation.
+
 An incremental revision's `compatibilityline`, including absence, is fixed at
 creation. Authorized metadata can supply an absolute URI; a document declaration
 using the expanded `http://opcfoundation.org/UA/WoT-Binding/compatibilityLine`
-IRI must agree exactly. Compact JSON-LD terms are rejected until context
-processing is implemented. A lineless revision can be stored and read directly,
+IRI must agree exactly. The publisher recognizes the TD 1.1 context, inline
+prefixes, explicit `@id` aliases and `@vocab` for root selectors. A later
+prefix binding does not change an earlier alias. The server does not retrieve
+remote contexts or imports. An unresolved context prevents using a compact
+binding declaration until a context reset. Supply expanded IRIs or reviewed
+metadata when the document needs other context processing.
+A lineless revision can be stored and read directly,
 but cannot satisfy automatic line selection; its publication diagnostic is
 available through `RegistryResult.Notices`. A successful Document publication or
 exact replay without a line returns `wot-line-ineligible` against the assigned
@@ -3815,6 +3856,9 @@ positive integer syntax within Core's 128-character id limit. Selection uses
 the highest numeric revision in that exact line, unless a sticky Core default
 must be checked instead. A conflicting sticky default fails without falling
 forward. Incremental TDs have no SemVer major cap or prerelease filter.
+When acquiring bytes through `WotRegistryResolver`, configure the
+[Incremental claim policy](wot-versioning.md#incremental-claim-admission).
+An asserted line in Registry metadata alone no longer authorizes selection.
 
 `WotVersionResource.DefaultVersionSticky` is nullable: `null` means that the
 captured Meta omitted the value. Unpinned SemVer and incremental selection

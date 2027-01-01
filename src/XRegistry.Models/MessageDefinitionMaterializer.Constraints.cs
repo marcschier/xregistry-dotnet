@@ -107,7 +107,7 @@ public static partial class MessageDefinitionMaterializer
         var model = definition.Model ?? DefinitionModel.Value;
         if (definition.Path is { } path)
         {
-            if (path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && !path.IsDetails &&
+            if (path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && !path.HasView &&
                 path.VersionId?.Value is not ("null" or "request") &&
                 model.Groups.TryGetValue(path.GroupType!, out var group) &&
                 group.Resources.TryGetValue(path.ResourceType!, out var resource) &&

@@ -53,7 +53,7 @@ public static class WotIncrementalVersionAllocator
             assigned = (maximum + BigInteger.One).ToString(CultureInfo.InvariantCulture);
             if (assigned.Length > 128)
             {
-                throw Error("invalid-version", "The incremental revision sequence is exhausted.");
+                throw Error("version-exhausted", "The incremental revision sequence is exhausted.");
             }
         }
 

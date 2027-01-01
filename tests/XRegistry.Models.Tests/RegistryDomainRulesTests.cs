@@ -32,7 +32,7 @@ public class RegistryDomainRulesTests
                         remaining /= roles.Length;
                     }
                     var sharedConnection = protocol.ToUpperInvariant() is
-                        "MQTT" or "MQTT/3.1.1" or "MQTT/5.0" or "AMQP" or "AMQP/1.0" or "NATS";
+                        "MQTT/3.1.1" or "MQTT/5.0" or "AMQP/1.0" or "NATS";
                     var valid = length == 1 || length == 2 && names.Distinct(StringComparer.Ordinal).Count() == 2 &&
                         !names.Contains("producer", StringComparer.Ordinal) && sharedConnection;
                     var usage = new JsonArray(names.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());

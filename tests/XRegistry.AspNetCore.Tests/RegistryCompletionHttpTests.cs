@@ -31,10 +31,10 @@ public class RegistryCompletionHttpTests
         await Assert.That(capabilities.GetProperty("available").GetProperty("capabilities").GetProperty("mutable").GetBoolean()).IsTrue();
         using var root = await host.Client.GetAsync("/registry");
         var rootShort = RegistryJson.Parse(await root.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("shortself").GetString()!;
-        using var invalidRootDetails = await host.Client.GetAsync(new Uri(rootShort).AbsolutePath + "$details");
-        await Assert.That(invalidRootDetails.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-        await Assert.That(RegistryJson.Parse(await invalidRootDetails.Content.ReadAsByteArrayAsync()).RootElement
-            .GetProperty("code").GetString()).IsEqualTo("bad_details");
+        using var rootDetails = await host.Client.GetAsync(new Uri(rootShort).AbsolutePath + "$details");
+        await Assert.That(rootDetails.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(RegistryJson.Parse(await rootDetails.Content.ReadAsByteArrayAsync()).RootElement
+            .GetProperty("self").GetString()).IsEqualTo("https://public.example/registry");
         using var request = new HttpRequestMessage(HttpMethod.Put, "/registry/teams/g/files/f") { Content = new ByteArrayContent([0, 255, 123, 0]) };
         request.Headers.Host = "attacker.invalid";
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
@@ -73,11 +73,52 @@ public class RegistryCompletionHttpTests
         var body = RegistryJson.Parse(await details.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(body.GetProperty("self").GetString()).IsEqualTo("https://public.example/registry/teams/g/notes/n");
         await Assert.That(body.GetProperty("documentation").GetString()).IsEqualTo("https://public.example/registry/teams/g/notes/n");
-        using var document = await host.Client.GetAsync(new Uri(shortUrl).AbsolutePath + "?doc&inline=*");
+        using var document = await host.Client.GetAsync(new Uri(shortUrl).AbsolutePath + "$doc?inline=*");
         var doc = RegistryJson.Parse(await document.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(doc.TryGetProperty("shortself", out _)).IsFalse();
         await Assert.That(doc.GetProperty("meta").TryGetProperty("shortself", out _)).IsFalse();
         await Assert.That(doc.GetProperty("versions").GetProperty("1").TryGetProperty("shortself", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews()
+    {
+        await using var host = await Host.Start();
+        using var seeded = await host.Client.PutAsync("/registry/teams/g/notes/n", Json("""{"name":"example"}"""));
+        await Assert.That(seeded.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var paths = new[] { "/", "/teams/g", "/teams/g/notes/n", "/teams/g/notes/n/meta", "/teams/g/notes/n/versions/1" };
+        var links = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var enabled in new[] { true, false, true })
+        {
+            using var changed = await host.Client.PatchAsync("/registry/capabilities",
+                Json(enabled ? """{"shortself":true}""" : """{"shortself":false}"""));
+            await Assert.That(changed.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            foreach (var path in paths)
+            {
+                var target = "/registry" + path;
+                foreach (var view in new[] { "", "$details", "$doc", "$bare" })
+                {
+                    using var response = await host.Client.GetAsync(target + view);
+                    await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+                    var metadata = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
+                    var present = metadata.TryGetProperty("shortself", out var link);
+                    await Assert.That(present).IsEqualTo(enabled && view is "" or "$details");
+                    if (!present) { continue; }
+                    var url = link.GetString()!;
+                    await Assert.That(url.StartsWith("https://public.example/registry/~/", StringComparison.Ordinal)).IsTrue();
+                    await Assert.That(url.Contains('$', StringComparison.Ordinal)).IsFalse();
+                    if (links.TryAdd(path, url))
+                    {
+                        using var resolved = await host.Client.GetAsync(new Uri(url).AbsolutePath);
+                        await Assert.That(resolved.StatusCode).IsEqualTo(HttpStatusCode.OK);
+                        await Assert.That(RegistryJson.Parse(await resolved.Content.ReadAsByteArrayAsync())
+                            .RootElement.GetProperty("xid").GetString()).IsEqualTo(path);
+                    }
+                    await Assert.That(url).IsEqualTo(links[path]);
+                }
+            }
+        }
+        await Assert.That(links.Values.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(paths.Length);
     }
 
     [Test]

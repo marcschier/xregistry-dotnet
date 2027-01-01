@@ -131,12 +131,7 @@ internal abstract record DeploymentRequest
                 return new InspectTarget(ParseTarget(record), ParseFields(record));
             case "begin":
                 RequireOnly(record, "target", "mode", "descriptor");
-                var mode = Text(record, "mode") switch
-                {
-                    "create" => DeploymentMode.Create,
-                    "replace" => DeploymentMode.Replace,
-                    _ => throw Invalid("The deployment mode must be create or replace.", "/mode")
-                };
+                var mode = ParseMode(Text(record, "mode"));
                 return new Begin(ParseTarget(record), mode, ParseDescriptor(Required(record, "descriptor")));
             case "inspectStage":
                 RequireOnly(record, "target", "stage");
@@ -144,11 +139,7 @@ internal abstract record DeploymentRequest
                     ? Opaque(ValueText(value, "/stage"), 128, "/stage") : null);
             case "commit":
                 RequireOnly(record, stageInArguments ? ["stage", "token", "metadata"] : ["token", "metadata"]);
-                var metadata = Required(record, "metadata");
-                if (metadata.ValueKind != JsonValueKind.Object)
-                {
-                    throw Invalid("Deployment metadata must be an object.", "/metadata");
-                }
+                var metadata = ParseMetadata(Required(record, "metadata"));
                 return new Commit(Opaque(stageInArguments ? Text(record, "stage") : routeStage, 128, "/stage"),
                     Opaque(Text(record, "token"), 512, "/token"), metadata);
             case "abort":
@@ -178,16 +169,27 @@ internal abstract record DeploymentRequest
         data.IsEmpty ? throw Invalid("An append chunk must not be empty.", "/data")
             : new(address.Stage, address.Offset, data);
 
-    internal static RegistryPath ParseTarget(JsonElement record)
+    internal static DeploymentMode ParseMode(string mode) => mode switch
     {
-        var target = Text(record, "target");
+        "create" => DeploymentMode.Create,
+        "replace" => DeploymentMode.Replace,
+        _ => throw Invalid("The deployment mode must be create or replace.", "/mode")
+    };
+
+    internal static JsonElement ParseMetadata(JsonElement value) => value.ValueKind == JsonValueKind.Object
+        ? value : throw Invalid("Deployment metadata must be an object.", "/metadata");
+
+    internal static RegistryPath ParseTarget(JsonElement record) => ParseTarget(Text(record, "target"));
+
+    internal static RegistryPath ParseTarget(string target)
+    {
         RegistryPath path;
         try { path = RegistryPath.Parse(target); }
         catch (RegistryException exception)
         {
             throw new RegistryException(new("invalid_request", "/target", "An exact Version XID is required."), exception);
         }
-        if (path.Kind != RegistryPathKind.Version || path.IsDetails)
+        if (path.Kind != RegistryPathKind.Version || path.HasView)
         {
             throw Invalid("An exact Version XID is required.", "/target");
         }
@@ -201,20 +203,27 @@ internal abstract record DeploymentRequest
         {
             throw Invalid("Deployment fields must be an array.", "/fields");
         }
+        return ParseFields(fields.EnumerateArray().Select(static field =>
+            field.ValueKind == JsonValueKind.String ? field.GetString() : null));
+    }
+
+    internal static ReadOnlyCollection<string> ParseFields(IEnumerable<string?> fields)
+    {
         var unique = new HashSet<string>(StringComparer.Ordinal);
-        var result = new string[fields.GetArrayLength()];
-        var index = 0;
-        foreach (var field in fields.EnumerateArray())
+        var result = new List<string>();
+        foreach (var name in fields)
         {
-            var path = $"/fields/{index}";
-            var name = ValueText(field, path);
+            if (string.IsNullOrEmpty(name))
+            {
+                throw Invalid("A nonempty string is required.", $"/fields/{result.Count}");
+            }
             if (!unique.Add(name))
             {
-                throw Invalid("Deployment fields must be distinct.", path);
+                throw Invalid("Deployment fields must be distinct.", $"/fields/{result.Count}");
             }
-            result[index++] = name;
+            result.Add(name);
         }
-        return Array.AsReadOnly(result);
+        return result.AsReadOnly();
     }
 
     internal static DeploymentDescriptor? ParseDescriptor(JsonElement value)

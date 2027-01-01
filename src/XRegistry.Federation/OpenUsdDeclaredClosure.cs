@@ -18,6 +18,8 @@ public sealed record OpenUsdArtifactVersion(string AssetIdentifier, string Versi
     public string? Digest { get; init; }
     /// <summary>Gets the optional digest algorithm; a present digest without an algorithm uses Sha256.</summary>
     public string? DigestAlgorithm { get; init; }
+    /// <summary>Whether dependson was supplied, including an explicitly empty array.</summary>
+    public bool DependsOnDeclared { get; init; } = true;
 
     internal bool IsUsdz => OpenUsdIdentifiers.IsUsdzPackage(Format, AssetKind);
 }
@@ -37,6 +39,9 @@ public delegate ValueTask<FederationDocument?> OpenUsdExternalArtifactReader(str
 /// <summary>The selected Version and its owned bytes, checked against any declared digest.</summary>
 public sealed record OpenUsdAcquiredArtifact(OpenUsdArtifactVersion Version, FederationDocument Document);
 
+/// <summary>A checked codeless plugin pair. Registration remains the native host's responsibility.</summary>
+public sealed record OpenUsdSchemaPlugin(OpenUsdAcquiredArtifact Manifest, OpenUsdAcquiredArtifact GeneratedSchema);
+
 /// <summary>Bytes resolved from an acquired closure, and the Version from which they came.</summary>
 /// <param name="AssetIdentifier">The normalized identifier the caller requested.</param>
 /// <param name="Source">The exact artifact supplying the bytes, which may be the containing package.</param>
@@ -45,13 +50,69 @@ public sealed record OpenUsdResolvedClosureAsset(string AssetIdentifier, OpenUsd
     FederationDocument Document);
 
 /// <summary>Plans retrieval for the dependencies declared by a captured Asset Container.</summary>
-public static class OpenUsdDeclaredClosure
+public static partial class OpenUsdDeclaredClosure
 {
-    private const string OpenUsdModelUri = "https://xregistry.io/xreg/domains/openusd/specs/model.json";
+    private const string OpenUsdModelUri = OpenUsdIdentifiers.ModelUri;
+
+    /// <summary>Admits the complete default pair from a single authorized Schema Plugin Group for registration.</summary>
+    /// <remarks>The caller supplies the captured default Versions and a native format validator.
+    /// No plugin code is loaded and no include is followed.</remarks>
+    public static OpenUsdSchemaPlugin PrepareSchemaPlugin(OpenUsdGroupResolution group,
+        IReadOnlyList<OpenUsdAcquiredArtifact> defaults, Func<OpenUsdAcquiredArtifact, bool> validateFormat,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        ArgumentNullException.ThrowIfNull(defaults);
+        ArgumentNullException.ThrowIfNull(validateFormat);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (group.Kind != OpenUsdGroupKind.SchemaPlugin || defaults.Count != 2)
+        {
+            throw FederationJson.Invalid("Registration requires one manifest and one generated schema.");
+        }
+        budget ??= new();
+        var manifest = defaults[0];
+        var schema = defaults[1];
+        if (schema.Version.AssetKind == "SchemaPlugin") { (manifest, schema) = (schema, manifest); }
+        var manifestId = Check(manifest, "SchemaPlugin", "plugInfo.json");
+        var schemaId = Check(schema, "GeneratedSchema", "generatedSchema.usda");
+        if (string.Equals(manifestId, schemaId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw FederationJson.Invalid("Schema plugin documents require distinct Resources.");
+        }
+        budget.CheckResultBytes(manifest.Document.Length + schema.Document.Length);
+        var json = FederationJson.ParseSpan(manifest.Document.ExactBytes, budget, cancellationToken);
+        if (OpenUsdIdentifiers.CodelessPluginName(json) != group.Name)
+        {
+            throw FederationJson.Invalid("The codeless manifest must declare the selected plugin name.");
+        }
+        foreach (var artifact in new[] { manifest, schema })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var valid = validateFormat(artifact);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!valid) { throw FederationJson.Invalid("A schema plugin document failed native validation."); }
+        }
+        return new(manifest, schema);
+
+        string Check(OpenUsdAcquiredArtifact artifact, string kind, string identifier)
+        {
+            budget.ChargeObject();
+            budget.ChargeWork(artifact.Version.VersionXid.Length + 1L);
+            var path = RegistryPath.Parse(artifact.Version.VersionXid);
+            if (path.Kind != RegistryPathKind.Version || path.HasView || path.GroupType != "usdschemaplugingroups" ||
+                path.GroupId!.Value != group.GroupId || path.ResourceType != "usdassets" ||
+                artifact.Version.AssetKind != kind || artifact.Version.AssetIdentifier != identifier)
+            {
+                throw FederationJson.Invalid("A schema plugin artifact has the wrong Group, identifier or role.");
+            }
+            ChargeAndVerifySuppliedArtifact(artifact, budget, cancellationToken);
+            return path.ResourceId!.Value;
+        }
+    }
 
     /// <summary>Resolves an identifier from acquired bytes without re-reading any Version or URL.</summary>
-    /// <remarks>An individually published member takes precedence. If absent, the member is read from
-    /// its acquired package. No path or network fallback is attempted.</remarks>
+    /// <remarks>The outer package takes precedence. Only its absence permits an individually published
+    /// member. An invalid package, failed integrity check or missing member ends resolution.</remarks>
     public static async ValueTask<OpenUsdResolvedClosureAsset> ResolveAssetAsync(string assetIdentifier,
         IReadOnlyList<OpenUsdAcquiredArtifact> closure, FederationReadBudget? budget = null,
         CancellationToken cancellationToken = default)
@@ -74,23 +135,23 @@ public static class OpenUsdDeclaredClosure
                 if (direct is not null) { throw FederationJson.Invalid("The OpenUSD closure repeats the requested artifact."); }
                 direct = artifact;
             }
-            if (packageId is not null && artifact.Version.AssetIdentifier == packageId && artifact.Version.IsUsdz)
+            if (packageId is not null && artifact.Version.AssetIdentifier == packageId)
             {
                 if (package is not null) { throw FederationJson.Invalid("The OpenUSD closure repeats the requested package."); }
                 package = artifact;
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
+        if (package is not null)
+        {
+            var member = await OpenUsdPackageMembers.ReadAsync(package, identifier, budget, cancellationToken).ConfigureAwait(false);
+            return new(identifier, package, member);
+        }
         if (direct is not null)
         {
             budget.CheckResultBytes(direct.Document.Length);
             ChargeAndVerifySuppliedArtifact(direct, budget, cancellationToken);
             return new(identifier, direct, direct.Document);
-        }
-        if (package is not null)
-        {
-            var member = await OpenUsdPackageMembers.ReadAsync(package, identifier, budget, cancellationToken).ConfigureAwait(false);
-            return new(identifier, package, member);
         }
         throw new FederationException(FederationErrorCode.Unavailable, "The requested OpenUSD asset is not in the acquired closure.");
     }
@@ -205,6 +266,7 @@ public static class OpenUsdDeclaredClosure
             inventory.Add(new(identifier, request.Target,
                 FederationJson.String(entity, "assetkind"), dependencies.AsReadOnly())
             {
+                DependsOnDeclared = entity.TryGetProperty("dependson", out _),
                 Format = entity.TryGetProperty("format", out _) ? FederationJson.String(entity, "format") : null,
                 Digest = entity.TryGetProperty("digest", out _) ? FederationJson.String(entity, "digest") : null,
                 DigestAlgorithm = entity.TryGetProperty("digestalg", out _) ? FederationJson.String(entity, "digestalg") : null
@@ -591,7 +653,8 @@ public static class OpenUsdDeclaredClosure
         {
             throw FederationJson.Invalid("The captured OpenUSD Asset Container has no RootLayer.");
         }
-        if (rootIdentifier is not null && NormalizeIdentifier(rootIdentifier, budget, cancellationToken) != root.AssetIdentifier)
+        if (rootIdentifier is not null && (NormalizeIdentifier(rootIdentifier, budget, cancellationToken) != rootIdentifier ||
+            rootIdentifier != root.AssetIdentifier))
         {
             throw FederationJson.Invalid("The selected OpenUSD rootlayer does not identify a captured RootLayer.");
         }
@@ -608,22 +671,26 @@ public static class OpenUsdDeclaredClosure
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var name = NormalizeIdentifier(dependency, budget, cancellationToken);
+                if (name != dependency)
+                {
+                    throw FederationJson.Invalid("An OpenUSD dependency must use the supplying Resource's exact assetidentifier.");
+                }
                 if (model is null ? IsContainerVersionReference(name, containerMember!) :
                     OpenUsdIdentifiers.IsModeledVersionReference(name, model))
                 {
                     throw FederationJson.Invalid("A specific Registry Version XID cannot be an OpenUSD dependency identifier.");
                 }
                 var bracket = name.IndexOf('[', StringComparison.Ordinal);
-                if (assets.TryGetValue(name, out var direct))
+                if (bracket > 0 && name.EndsWith(']') && assets.TryGetValue(name[..bracket], out var package))
                 {
-                    Add(direct, depth + 1);
-                }
-                else if (bracket > 0 && name.EndsWith(']') && assets.TryGetValue(name[..bracket], out var package) &&
-                    package.IsUsdz)
-                {
+                    if (!package.IsUsdz) { throw FederationJson.Invalid("The selected outer artifact is not a USDZ package."); }
                     OpenUsdPackageMembers.ValidateMemberSelector(name.AsSpan(bracket + 1), budget, cancellationToken);
                     onPackageMember?.Invoke(package.AssetIdentifier, name);
                     Add(package, depth + 1);
+                }
+                else if (assets.TryGetValue(name, out var direct))
+                {
+                    Add(direct, depth + 1);
                 }
                 else
                 {
@@ -688,7 +755,7 @@ public static class OpenUsdDeclaredClosure
     private static string ReadResourceId(RegistryPath path, RegistryPath? containerMember, bool allowResources = false)
     {
         if (path.Kind != RegistryPathKind.Version && !(allowResources && path.Kind == RegistryPathKind.Resource) ||
-            path.IsDetails ||
+            path.HasView ||
             containerMember is not null && (path.GroupType != containerMember.GroupType ||
                 !Equals(path.GroupId, containerMember.GroupId) || path.ResourceType != containerMember.ResourceType))
         {

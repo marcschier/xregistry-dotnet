@@ -98,6 +98,8 @@ public static class FileOciLayout
             await package.PublishAsync(publisher, reference, budget, deadline.Token).ConfigureAwait(false);
             var context = new NativeRegistryContext("file", destination.AbsoluteUri, package.RootDigest, true, package.RootDigest[7..])
             {
+                RegistryUri = package.RegistryUri,
+                RootIdentityChecked = true,
                 RequestedRevision = reference,
                 FileOrigin = new("oci-layout", false, package.RootDigest[7..]),
             };

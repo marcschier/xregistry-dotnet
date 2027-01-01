@@ -34,6 +34,8 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
     private readonly Dictionary<string, int> _encodedDocumentLengths = new(StringComparer.Ordinal);
     private readonly ReadOnlyMemory<byte> _registryBytes;
     private readonly FederationReadBudget _budget;
+    internal Func<NativeRegistryContext, WotCompatibilityClaim, bool>? AcceptWotClaim => _budget.AcceptWotClaim;
+    internal Func<NativeRegistryContext, string, bool>? HasWotClaim => _budget.HasWotClaim;
     private readonly VersionMatchingConstraints _matchingAttributes = new();
     private readonly Dictionary<IReadOnlyDictionary<string, RegistryAttributeDefinition>, MetadataShape>
         _metadataShapes = new(ReferenceEqualityComparer.Instance);
@@ -85,16 +87,19 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         {
             throw new FederationException(FederationErrorCode.IntegrityError, "Captured Registry bytes disagree with the selected root commitment.");
         }
+        _root = validatedRoot.ValueKind == JsonValueKind.Undefined
+            ? FederationJson.Parse(_registryBytes, _budget, cancellationToken)
+            : validatedRoot;
         Context = new(context.Binding, context.Source, context.Revision, true, digest)
         {
+            RegistryUri = FederationSyntax.RegistryIdentity(_root),
+            RootIdentityChecked = true,
             RootPath = context.RootPath,
             RequestedRevision = context.RequestedRevision,
             CatalogOrigin = context.CatalogOrigin,
             FileOrigin = context.FileOrigin
         };
-        _root = validatedRoot.ValueKind == JsonValueKind.Undefined
-            ? FederationJson.Parse(_registryBytes, _budget, cancellationToken)
-            : validatedRoot;
+        Context.CheckIdentity(context.RegistryUri);
         if (FederationJson.String(_root, "specversion") != "1.0-rc4")
         {
             throw new FederationException(FederationErrorCode.UnsupportedVersion, "Unsupported captured Core version.");
@@ -160,6 +165,65 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         CancellationToken cancellationToken = default) =>
         FromPublicationAsync(snapshot, model, budget, sourceAndRegistryReserved: false, cancellationToken);
 
+    /// <summary>Opens a pinned Publication through its authorized bindings and checks the materialized graph.</summary>
+    /// <remarks>Uses one budget for the manifest, Registry, required extensions and associated documents.
+    /// The reader controls binding authorization, per-Version policy and atomic capture requirements.
+    /// Publication failures retain their diagnostic as the inner exception of a Federation failure.</remarks>
+    public static async ValueTask<CapturedRegistryReadSource> OpenPublicationAsync(
+        PublicationReadClient reader, PublicationOpenRecord record, RegistryModel? model = null,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ArgumentNullException.ThrowIfNull(record);
+        cancellationToken.ThrowIfCancellationRequested();
+        budget ??= new();
+        try
+        {
+            var snapshot = await OpenPinnedRecordAsync(reader, record, budget, cancellationToken).ConfigureAwait(false);
+            return await FromPublicationAsync(snapshot, model, budget, sourceAndRegistryReserved: true, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (PublicationException exception)
+        {
+            throw FederationException.FromPublication(exception);
+        }
+        catch (RegistryException exception)
+        {
+            throw FederationJson.FromCore(exception);
+        }
+    }
+
+    internal static ValueTask<PublicationOpenedSnapshot> OpenPinnedRecordAsync(PublicationReadClient reader,
+        PublicationOpenRecord record, FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        if (record.Snapshot.Size > budget.Limits.MaxObjectBytes || record.Registry.Size > budget.Limits.MaxObjectBytes)
+        {
+            throw new FederationException(FederationErrorCode.LimitExceeded,
+                "The selected manifest or Registry Document exceeds the object limit.");
+        }
+        ReservePinnedReads((long)record.Snapshot.Size + (long)record.Registry.Size, 2);
+        var destinations = new HashSet<string>(StringComparer.Ordinal);
+        return reader.WithAccessBudget(ReserveDestination).OpenRecordAsync(record, budget.Limits.MaxObjectBytes,
+            ReservePinnedReads, cancellationToken);
+
+        void ReserveDestination(PublicationRegistryAccess access)
+        {
+            var key = PublicationReferenceComparer.GetAccessIdentityKey(access);
+            lock (destinations)
+            {
+                if (destinations.Contains(key)) { return; }
+                budget.ChargeSource();
+                destinations.Add(key);
+            }
+        }
+
+        void ReservePinnedReads(long bytes, int count)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            budget.ReserveReads(bytes, count, sourceCount: 0, workCount: bytes);
+        }
+    }
+
     internal static async ValueTask<CapturedRegistryReadSource> FromPublicationAsync(
         PublicationOpenedSnapshot snapshot, RegistryModel? model, FederationReadBudget? budget,
         bool sourceAndRegistryReserved, CancellationToken cancellationToken)
@@ -218,15 +282,15 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
             {
                 bytes = await snapshot.ReadDocumentAsync(association.ViewVersion, cancellationToken).ConfigureAwait(false);
             }
-            catch (PublicationException exception) when (exception.Code == "policy_denied")
+            catch (PublicationException exception)
             {
-                throw new FederationException(FederationErrorCode.PolicyDenied,
-                    "The retained Publication Document is not authorized.", innerException: exception);
+                throw FederationException.FromPublication(exception);
             }
             cancellationToken.ThrowIfCancellationRequested();
             source.CheckEncodedDocument(key, bytes, cancellationToken);
             source.CheckInlineDocument(key, bytes, cancellationToken);
-            source._documents.Add(key, FederationDocument.TakeOwnership(bytes, contentType, documentBase: association.Base));
+            source._documents.Add(key, FederationDocument.TakeOwnership(bytes, contentType, documentBase: association.Base,
+                publicationOrigin: new(association.OriginRegistry, association.OriginVersion, association.Base)));
         }
         CheckAssociationPolicies();
         source.CheckRetainedContextPolicy(cancellationToken);
@@ -511,6 +575,12 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         return copy;
     }
 
+    internal bool MatchesRegistryBytes(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        CheckRetainedContextPolicy(token);
+        return _registryBytes.Span.SequenceEqual(bytes);
+    }
+
     internal IEnumerable<(string Xid, string Kind, JsonElement Version)> ResourceMetadata(
         FederationReadBudget budget, CancellationToken token)
     {
@@ -537,6 +607,15 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
             {
                 yield return member.Xid;
             }
+        }
+    }
+
+    internal void RequireDocumentIdentityTarget(string xid, bool version)
+    {
+        if (!_entities.TryGetValue(xid, out var entity) || entity.Parts.Length != (version ? 6 : 4) ||
+            !DocumentTreeFormat.Resource(Model, entity.Parts).HasDocument)
+        {
+            throw FederationJson.Invalid("The document identity target is absent or has the wrong scope in the captured Registry.");
         }
     }
 
@@ -632,6 +711,7 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
+        Context.CheckIdentity(request.ExpectedRegistryUri);
         _budget.ChargeWork();
         if (request.Representation != FederationRepresentation.DocumentView)
         {
@@ -747,6 +827,10 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
             parts.Length == 5 && !value.TryGetProperty("xref", out _))
         {
             CheckCommonMetadata(value, token);
+        }
+        if (parts.Length is 4 or 6 && value.TryGetProperty("documenturl", out _))
+        {
+            throw FederationJson.Invalid("A captured document view must omit documenturl.");
         }
         if (parts.Length == 6)
         {
@@ -988,6 +1072,7 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
             }
             if (parts.Length == 6)
             {
+                omitted.Add("documenturl");
                 omitted.UnionWith(DocumentViewVersionFields.Validation);
             }
             var optional = new HashSet<string>(StringComparer.Ordinal);
@@ -1092,6 +1177,10 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
 
         if (value.TryGetProperty(singular, out var inline))
         {
+            if (inline.ValueKind == JsonValueKind.Null)
+            {
+                throw FederationJson.Invalid("An empty Document or a JSON null Document must use its base64 representation.");
+            }
             var contentType = value.TryGetProperty("contenttype", out var type) && type.ValueKind == JsonValueKind.String
                 ? type.GetString() : null;
             RegistryDocumentFormat? format = null;
@@ -1403,21 +1492,23 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "This captured Resource type has no document.");
         }
-        if (parts.Length == 4)
+        if (parts.Length is 4 or 6)
         {
-            var meta = GetEntity(key + "/meta").Value;
+            var owner = DocumentTreeFormat.XidPath(parts.Take(4));
+            var meta = GetEntity(owner + "/meta").Value;
             if (meta.TryGetProperty("xref", out var xref))
             {
                 var target = FederationSyntax.Xid(xref.GetString()!);
                 if (target.Length != 4) { throw FederationJson.Invalid("A captured alias must identify a Resource."); }
-                key = DocumentTreeFormat.XidPath(target);
-                meta = GetEntity(key + "/meta").Value;
+                owner = DocumentTreeFormat.XidPath(target);
+                meta = GetEntity(owner + "/meta").Value;
                 if (meta.TryGetProperty("xref", out _))
                 {
                     throw NotFound();
                 }
             }
-            key += "/versions/" + Uri.EscapeDataString(FederationJson.String(meta, "defaultversionid"));
+            key = owner + "/versions/" + Uri.EscapeDataString(parts.Length == 6
+                ? parts[5] : FederationJson.String(meta, "defaultversionid"));
         }
         _ = GetEntity(key);
         if (!_documents.TryGetValue(key, out var document)) { throw NotFound(); }

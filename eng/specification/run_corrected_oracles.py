@@ -2,7 +2,7 @@
 # Copyright (c) 2026 xregistry-dotnet contributors.
 # SPDX-License-Identifier: MIT
 
-"""Run independent pytest oracles on an isolated frozen or active-corrected corpus."""
+"""Run independent pytest oracles on an isolated original, corrected or working-draft corpus."""
 
 from __future__ import annotations
 
@@ -39,6 +39,16 @@ STANDARD_MODULES = tuple("tools/" + name for name in (
     "test_oci_examples.py",
     "test_http_examples.py",
 ))
+DRAFT_MODULES = (
+    "workingdrafts/federation/tools/test_spec_examples.py",
+    "workingdrafts/federation/tools/test_mqtt_wire_examples.py",
+    "workingdrafts/federation/tools/test_deployment_examples.py",
+    "workingdrafts/models/registry/tools/test_registry_model.py",
+    "workingdrafts/models/wot/tests/test_incremental_profile.py",
+    "workingdrafts/models/wot/tests/test_wot_examples.py",
+    "workingdrafts/publication/tools/test_publication_examples.py",
+)
+PACKAGE_TESTS = "workingdrafts/publication/tools/test_publication_examples.py::"
 REGRESSION_MODULE = re.compile(r"tools/test_implementation_[a-z0-9_]+\.py")
 SELECTOR = "not opcua"
 ARTIFACTS = Path("artifacts") / "specification-oracles"
@@ -102,6 +112,8 @@ def source_state(root: Path) -> tuple[dict, dict, dict, list[dict]]:
 def validate_modules(modules: list[str]) -> None:
     require(isinstance(modules, list) and all(isinstance(path, str) for path in modules),
             "Oracle modules must be an explicit list of paths.")
+    if modules == list(DRAFT_MODULES):
+        return
     require(modules[:len(STANDARD_MODULES)] == list(STANDARD_MODULES),
             "All seven standard oracle modules are required in their explicit order.")
     require(len(set(modules)) == len(modules), "Duplicate oracle modules.")
@@ -110,8 +122,19 @@ def validate_modules(modules: list[str]) -> None:
                 f"Unsupported corrected regression module: {path}")
 
 
+def draft_exclusions(overlay: Path) -> list[str]:
+    if os.name == "nt":
+        return []
+    sample = overlay / "workingdrafts" / "publication" / "samples" / "intro.txt"
+    require(sample.is_file(), "The draft Publication sample is missing.")
+    excluded = [PACKAGE_TESTS + "test_package_reports_unrepresentable_host_path"]
+    if not sample.with_name("INTRO.txt").is_file():
+        excluded.append(PACKAGE_TESTS + "test_package_rejects_case_aliases_on_case_insensitive_host")
+    return sorted(excluded)
+
+
 def materialize(root: Path, output: str, mode: str) -> dict[str, Any]:
-    require(mode in {"original", "corrected"}, "Oracle mode must be original or corrected.")
+    require(mode in {"original", "corrected", "draft"}, "Oracle mode must be original, corrected or draft.")
     lock, original, heads, protected = source_state(root)
     output = output.replace("\\", "/")
     directory = manage.contained(root, output)
@@ -120,15 +143,24 @@ def materialize(root: Path, output: str, mode: str) -> dict[str, Any]:
     require(not directory.exists(), f"Oracle output already exists: {output}")
     effective = original | heads if mode == "corrected" else original
     modules = list(STANDARD_MODULES)
+    draft_source = {}
     if mode == "corrected":
         modules += sorted(path for path in heads if REGRESSION_MODULE.fullmatch(path))
+    if mode == "draft":
+        sources = manage.successor_sources(root, manage.load_scope(root))
+        selected = [entry for entry in sources if entry["role"] == "normative"
+                    and entry["path"] == "workingdrafts/federation/spec.md"]
+        require(len(selected) == 1, "The selected Federation draft must identify a single oracle source.")
+        effective = {entry["path"]: entry for entry in sources if entry["sourceId"] == selected[0]["sourceId"]}
+        draft_source = {"successorsSha256": lock["successorsSha256"], "commit": selected[0]["commit"]}
+        modules = list(DRAFT_MODULES)
     validate_modules(modules)
     require(all(path in effective for path in modules), "A required oracle module is missing.")
     buffers: dict[str, bytes] = {}
     files = []
     for path, entry in sorted(effective.items()):
         corrected = mode == "corrected" and path in heads
-        source = entry["file"] if corrected else (manage.CORPUS / path).as_posix()
+        source = entry["file"] if corrected or mode == "draft" else (manage.CORPUS / path).as_posix()
         data = manage.verify_source(root, source, entry)
         manage.contained(directory / "overlay", path)
         buffers[path] = data
@@ -147,7 +179,8 @@ def materialize(root: Path, output: str, mode: str) -> dict[str, Any]:
     manifest = next((entry for entry in protected if entry["path"] == manage.CORRECTIONS.as_posix()), None)
     return {
         "schemaVersion": 1, "kind": "independent-python-oracles", "mode": mode,
-        "framework": "pytest", "output": output, "selector": SELECTOR, "modules": modules,
+        "framework": "pytest", "output": output, "selector": "" if mode == "draft" else SELECTOR, "modules": modules,
+        **draft_source,
         "baselineManifestSha256": lock["baselineManifestSha256"],
         "correctionsSha256": manifest["sha256"] if manifest else None,
         "originalFileCount": len(original), "activeCorrectionCount": len(heads) if mode == "corrected" else 0,
@@ -193,7 +226,8 @@ def read_junit(path: Path) -> dict[str, Any]:
     return {**counts, "sha256": manage.sha256(data), "cases": cases}
 
 
-def validate_accounting(account: Any, junit: dict, modules: list[str], exit_code: int) -> dict[str, int]:
+def validate_accounting(account: Any, junit: dict, modules: list[str], exit_code: int,
+                        *, overlay: Path | None = None) -> dict[str, int]:
     validate_modules(modules)
     require(isinstance(account, dict) and set(account) == {
         "schemaVersion", "framework", "frameworkVersion", "pythonVersion", "modules", "selector",
@@ -203,7 +237,8 @@ def validate_accounting(account: Any, junit: dict, modules: list[str], exit_code
             and account["framework"] == "pytest", "Unexpected accounting framework.")
     require(all(isinstance(account[key], str) and account[key].strip()
                 for key in ("frameworkVersion", "pythonVersion")), "Missing oracle runtime versions.")
-    require(account["modules"] == modules and account["selector"] == SELECTOR,
+    draft = modules == list(DRAFT_MODULES)
+    require(account["modules"] == modules and account["selector"] == ("" if draft else SELECTOR),
             "Pytest accounting changed the requested module inventory or selector.")
     require(type(account["exitCode"]) is int and account["exitCode"] == exit_code == 0,
             "The pytest process did not exit successfully.")
@@ -215,16 +250,20 @@ def validate_accounting(account: Any, junit: dict, modules: list[str], exit_code
                 and all(isinstance(value, str) and value for value in item.values()),
                 "Malformed collected oracle node.")
         require(item["module"] in modules and item["nodeId"].startswith(item["module"] + "::")
-                and "opcua" not in item["nodeId"].casefold()
+                and (draft or "opcua" not in item["nodeId"].casefold())
                 and item["nodeId"] not in expected, "Duplicate, excluded or unexpected selected oracle node.")
         expected[item["nodeId"]] = item
     require({item["module"] for item in selected} == set(modules),
             "Every requested oracle module must execute nonempty in-scope tests.")
     deselected = account["deselected"]
-    require(isinstance(deselected, list)
-            and all(isinstance(node, str) and "opcua" in node.casefold()
-                    and node.split("::", 1)[0] in modules for node in deselected),
-            "Only explicitly OPC-UA-named cases may be deselected.")
+    require(isinstance(deselected, list) and all(isinstance(node, str) for node in deselected),
+            "Invalid deselected oracle nodes.")
+    if draft:
+        exclusions = draft_exclusions(overlay) if overlay is not None else []
+        require(sorted(deselected) == exclusions, "Unexpected or missing draft platform deselections.")
+    else:
+        require(all("opcua" in node.casefold() and node.split("::", 1)[0] in modules for node in deselected),
+                "Only explicitly OPC-UA-named cases may be deselected.")
     require(len(set(deselected)) == len(deselected) and not set(deselected) & expected.keys(),
             "Duplicate or overlapping deselected oracle nodes.")
     require(type(account["sessionTestsCollected"]) is int
@@ -412,18 +451,21 @@ def worker(directory: Path) -> int:
     manage.contained(manage.ROOT, relative.as_posix())
     require(relative.parts[0] == "artifacts", "Oracle workers must stay under repository artifacts.")
     control = manage.read_json(directory / "control.json")
-    require(isinstance(control, dict) and set(control) == {"modules", "selector"}
-            and control["selector"] == SELECTOR, "Invalid oracle worker control.")
+    require(isinstance(control, dict) and set(control) == {"modules", "selector"}, "Invalid oracle worker control.")
     modules = control["modules"]
     validate_modules(modules)
+    draft = modules == list(DRAFT_MODULES)
+    require(control["selector"] == ("" if draft else SELECTOR), "Invalid oracle worker selector.")
     overlay = directory / "overlay"
     for module in modules:
         require(manage.contained(overlay, module).is_file(), f"Missing oracle module: {module}")
     import pytest
+    if draft:
+        sys.path.insert(0, str(overlay))
 
     account = {
         "schemaVersion": 1, "framework": "pytest", "frameworkVersion": pytest.__version__,
-        "pythonVersion": sys.version, "modules": modules, "selector": SELECTOR,
+        "pythonVersion": sys.version, "modules": modules, "selector": control["selector"],
         "selected": [], "deselected": [], "sessionTestsCollected": 0, "exitCode": None, "reports": [],
     }
 
@@ -446,11 +488,12 @@ def worker(directory: Path) -> int:
         def pytest_sessionfinish(self, session, exitstatus):
             account["sessionTestsCollected"] = session.testscollected
 
+    selection = ["--deselect=" + node for node in draft_exclusions(overlay)] if draft else ["-k", SELECTOR]
     arguments = [
         "-c", str(directory / "pytest.ini"), "--rootdir", str(overlay), "--noconftest",
         "-p", "no:cacheprovider", "-o", "junit_family=xunit2", "-o", "junit_suite_name=pytest",
         "-o", "xfail_strict=true", "--basetemp", str(directory / "pytest-tmp"),
-        "-k", SELECTOR, "-q", "--junitxml", str(directory / "results.xml"), *modules,
+        *selection, "-q", "--junitxml", str(directory / "results.xml"), *modules,
     ]
     exit_code = int(pytest.main(arguments, plugins=[AccountingPlugin()]))
     account["exitCode"] = exit_code
@@ -466,7 +509,7 @@ def run_oracles(
             and 0 < timeout_seconds <= 900, "Oracle deadline must be finite and within 900 seconds.")
     require(type(max_log_bytes) is int and 0 < max_log_bytes <= MAX_REPORT_BYTES,
             "Oracle output byte budget is invalid.")
-    output = output if output is not None else (ARTIFACTS / f"{mode}-{uuid.uuid4().hex}").as_posix()
+    output = output if output is not None else (ARTIFACTS / f"{mode}-{uuid.uuid4().hex[:12]}").as_posix()
     report = materialize(root, output, mode)
     directory = manage.contained(root, report["output"])
     overlay = directory / "overlay"
@@ -478,7 +521,7 @@ def run_oracles(
     )
     try:
         manage.write_output(directory / "control.json", manage.encoded({
-            "modules": report["modules"], "selector": SELECTOR,
+            "modules": report["modules"], "selector": report["selector"],
         }))
         manage.write_output(directory / "pytest.ini", b"[pytest]\n")
         temporary = directory / "tmp"
@@ -499,7 +542,9 @@ def run_oracles(
         junit = read_junit(manage.contained(root, report["output"] + "/results.xml"))
         report["junit"] = {key: value for key, value in junit.items() if key != "cases"}
         account = manage.read_json(manage.contained(root, report["output"] + "/accounting.json"))
-        report["counts"] = validate_accounting(account, junit, report["modules"], exit_code)
+        report["counts"] = validate_accounting(account, junit, report["modules"], exit_code, overlay=overlay)
+        if mode == "draft":
+            report["platformExclusions"] = account["deselected"]
         report["frameworkVersion"] = account["frameworkVersion"]
         report["pythonVersion"] = account["pythonVersion"]
     except (manage.SpecificationError, OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
@@ -529,7 +574,7 @@ def run_oracles(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("original", "corrected"), default="corrected")
+    parser.add_argument("--mode", choices=("original", "corrected", "draft"), default="corrected")
     parser.add_argument("--output", help="New relative run directory under artifacts/specification-oracles.")
     parser.add_argument("--timeout-seconds", type=int, default=DEFAULT_TIMEOUT)
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)

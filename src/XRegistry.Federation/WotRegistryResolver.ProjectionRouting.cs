@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using XRegistry.Models;
 
 namespace XRegistry.Federation;
 
@@ -34,6 +35,17 @@ public sealed record WotProjectionFormRoute(string TargetReference, Uri? Target,
 {
     /// <summary>Gets the copied form with its target and security updated, before final context relocation.</summary>
     public JsonElement Form { get; internal init; }
+    /// <summary>Matches this resolved Form's exact absolute address against a caller-selected,
+    /// materialized Endpoint Group. Templates do not match. This does not authorize a connection.</summary>
+    public bool MatchesEndpoint(EndpointDefinition endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        if (Target is not { IsAbsoluteUri: true } || Target.OriginalString != TargetReference) { return false; }
+        var addresses = endpoint.GetProtocolOption("endpoints");
+        return addresses.ValueKind == JsonValueKind.Array && addresses.EnumerateArray().Any(address =>
+            address.TryGetProperty("uri", out var uri) && uri.ValueKind == JsonValueKind.String &&
+            uri.GetString() == TargetReference);
+    }
     internal IReadOnlyList<WotProjectionUriVariable> UriVariables { get; init; } = [];
     internal IReadOnlySet<string>? SecurityVariables { get; init; }
 }

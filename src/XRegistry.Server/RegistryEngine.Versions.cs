@@ -79,7 +79,7 @@ public sealed partial class RegistryEngine
             }
 
             var singleTarget = _operation.Path.Kind == RegistryPathKind.Version ||
-                _operation.Path.Kind == RegistryPathKind.Resource && definition.HasDocument && !_operation.Path.IsDetails;
+                _operation.Path.Kind == RegistryPathKind.Resource && definition.HasDocument && !_operation.Path.HasView;
             if (!singleTarget)
             {
                 return null;
@@ -257,13 +257,24 @@ public sealed partial class RegistryEngine
 
             var path = RegistryPath.Parse(resource.Key);
             var definition = ResourceDefinition(path);
-            var versions = Children(resource.Key + "/versions").ToList();
-            if (versions.Count == 0)
+            var candidates = Children(resource.Key + "/versions");
+            if (candidates.Count == 0)
             {
+                if (_flags.SetDefault is { } requested && requested is not ("null" or "request"))
+                {
+                    throw ServerErrors.With("unknown_id", resource.Key, "The requested default Version does not exist.",
+                        ("singular", "version"), ("id", requested));
+                }
                 DeleteEntity(resource, new JsonObject());
                 return;
             }
 
+            // Reverse Group constraints apply to all candidates, even those removed by retention.
+            if (definition.MaxVersions > 0 && candidates.Count > definition.MaxVersions)
+            {
+                (_versionsBeforePruning ??= new(StringComparer.Ordinal))[resource.Key] = candidates;
+            }
+            var versions = candidates.ToList();
             RebuildAncestry(versions, definition);
             var requestedDefault = _flags.SetDefault;
             if (requestedDefault == "request")

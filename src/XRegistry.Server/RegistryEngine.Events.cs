@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Frozen;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Numerics;
@@ -25,14 +26,16 @@ public sealed record RegistryEventBatch
         new ReadOnlyDictionary<string, RegistryDeprecationTransition>(
             new Dictionary<string, RegistryDeprecationTransition>(StringComparer.Ordinal));
 
-    /// <summary>Creates a batch with optional commit-time deprecation transitions keyed by event ID.</summary>
+    /// <summary>Creates a batch with optional commit-time native event context keyed by event ID.</summary>
     public RegistryEventBatch(string correlationId, RegistryJson events,
-        IEnumerable<KeyValuePair<string, RegistryDeprecationTransition>>? deprecationTransitions = null)
+        IEnumerable<KeyValuePair<string, RegistryDeprecationTransition>>? deprecationTransitions = null,
+        IEnumerable<string>? unavailableDefaultEpochs = null)
     {
         ArgumentNullException.ThrowIfNull(correlationId);
         ArgumentNullException.ThrowIfNull(events);
         CorrelationId = correlationId;
         Events = events;
+        UnavailableDefaultEpochs = unavailableDefaultEpochs?.ToFrozenSet(StringComparer.Ordinal) ?? FrozenSet<string>.Empty;
         if (deprecationTransitions is null)
         {
             DeprecationTransitions = s_noTransitions;
@@ -59,6 +62,8 @@ public sealed record RegistryEventBatch
     public RegistryJson Events { get; }
     /// <summary>Gets the commit-time deprecation transition for each applicable event ID.</summary>
     public IReadOnlyDictionary<string, RegistryDeprecationTransition> DeprecationTransitions { get; }
+    /// <summary>Resource update event IDs without a committed default Version epoch, e.g. dangling aliases.</summary>
+    public IReadOnlySet<string> UnavailableDefaultEpochs { get; }
 
     /// <summary>Prepares one committed event as an unsent binary CloudEvents HTTP POST.</summary>
     /// <remarks>The caller owns the request. This does not deliver or acknowledge the batch.</remarks>
@@ -110,7 +115,10 @@ public sealed partial class RegistryEngine
             var metadata = record.Metadata.RootElement;
             result.Add(new(metadata.GetProperty("correlationid").GetString()!,
                 RegistryJson.FromElement(metadata.GetProperty("events"), Limits.Json with { MaxBytes = Limits.MaxResponseBytes }),
-                ReadDeprecationTransitions(metadata)));
+                ReadDeprecationTransitions(metadata),
+                metadata.TryGetProperty("unavailabledefaultepochs", out var ids)
+                    ? ids.EnumerateArray().Select(static value => value.GetString()!)
+                    : null));
         }
 
         return result.AsReadOnly();
@@ -245,7 +253,7 @@ public sealed partial class RegistryEngine
             foreach (var entity in dirty)
             {
                 Work();
-                if (!entity.IsNew && !entity.Deleted && RegistryPath.Parse(entity.Key).Kind == RegistryPathKind.Resource &&
+                if (!entity.Deleted && RegistryPath.Parse(entity.Key).Kind == RegistryPathKind.Resource &&
                     !ServerJson.Equal(entity.Original["xref"], entity.Attributes["xref"]))
                 {
                     projections.Add(entity.Key);
@@ -255,7 +263,14 @@ public sealed partial class RegistryEngine
             {
                 Work();
                 var path = RegistryPath.Parse(entity.Key);
-                if (path.Kind == RegistryPathKind.Version && projections.Contains(ResourceKey(path)))
+                var prunedCreation = path.Kind == RegistryPathKind.Version && entity.IsNew && entity.Deleted;
+                if (prunedCreation)
+                {
+                    // Retention can prune a Version during the write that created it.
+                    interaction.Record(RegistryEventEntity.Version, RegistryEventAction.Created, entity.Key,
+                        epoch: ServerJson.Unsigned(entity.Attributes["epoch"]!, entity.Key));
+                }
+                else if (path.Kind == RegistryPathKind.Version && projections.Contains(ResourceKey(path)))
                 {
                     // Physical changes during conversion are replaced by the visible Version delta.
                     continue;
@@ -408,10 +423,16 @@ public sealed partial class RegistryEngine
 
             var events = new JsonArray();
             var deprecationTransitions = new JsonObject();
+            var unavailableDefaultEpochs = new JsonArray();
             foreach (var change in interaction.Seal())
             {
                 _ct.ThrowIfCancellationRequested();
                 events.Add(JsonNode.Parse(change.ToJson().RootElement.GetRawText()));
+                if (change.Entity == RegistryEventEntity.Resource && change.Action == RegistryEventAction.Updated &&
+                    CurrentDefaultVersionEpoch(_entities[change.Subject]) is null)
+                {
+                    unavailableDefaultEpochs.Add((JsonNode?)JsonValue.Create(change.Id));
+                }
                 if (change.Action == RegistryEventAction.Deprecated)
                 {
                     if (!_entities.TryGetValue(change.Subject, out var entity) || entity.Deleted)
@@ -437,6 +458,10 @@ public sealed partial class RegistryEngine
             if (deprecationTransitions.Count != 0)
             {
                 batch["deprecationtransitions"] = deprecationTransitions;
+            }
+            if (unavailableDefaultEpochs.Count != 0)
+            {
+                batch["unavailabledefaultepochs"] = unavailableDefaultEpochs;
             }
             return RegistryMutation.Put(EventsKey + "/" + correlationId,
                 ServerJson.Own(batch, _engine.Limits.Json with { MaxBytes = _engine.Limits.MaxResponseBytes }));

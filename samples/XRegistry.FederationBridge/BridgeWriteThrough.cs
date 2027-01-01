@@ -14,7 +14,7 @@ internal static class BridgeWriteThrough
 {
     private static readonly HashSet<string> s_flags = new(StringComparer.Ordinal)
     {
-        "binary", "collections", "doc", "epoch", "filter", "ignore", "inline",
+        "binary", "collections", "epoch", "filter", "ignore", "inline",
         "setdefaultversionid", "sort", "specversion", "limit", "offset"
     };
     private static readonly HashSet<string> s_requestHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -65,10 +65,10 @@ internal static class BridgeWriteThrough
         {
             throw new BridgeHttpException(501, "unsupported_administration", "This fixed-model mount does not enable upstream model/capability administration.");
         }
-        if (method == "PATCH" && resource?.HasDocument == true && !path.IsDetails &&
+        if (method == "PATCH" && resource?.HasDocument == true && !path.HasView &&
             path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version)
         {
-            throw new BridgeHttpException(405, "details_required", "Document-bearing PATCH requests require the metadata path.");
+            throw new BridgeHttpException(405, "view_required", "Document-bearing PATCH requests require the metadata path.");
         }
         ValidateQuery(rawQuery, options.MaxQueryCharacters);
         BridgeApplication.CheckHeaders(http.Request.Headers, options.MaxHeaderBytes);
@@ -85,7 +85,7 @@ internal static class BridgeWriteThrough
         {
             throw new BridgeHttpException(413, "too_large", "The request body exceeds its byte budget.");
         }
-        var document = resource?.HasDocument == true && !path.IsDetails &&
+        var document = resource?.HasDocument == true && !path.HasView &&
             path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version;
         ValidateMetadataHeaders(http.Request.Headers, resource, document && mutation, options.MaxHeaderBytes);
         if (!await options.AuthorizeMount(http.User, mount.Name, new HttpMethod(method), token).ConfigureAwait(false))
@@ -117,7 +117,7 @@ internal static class BridgeWriteThrough
             }
         }
         var root = mount.UpstreamRoot.AbsoluteUri.TrimEnd('/');
-        var uri = new Uri(root + (path.Kind == RegistryPathKind.Registry ? "" : path.EscapedPath) + rawQuery,
+        var uri = new Uri(root + (path.EscapedPath == "/" ? "" : path.EscapedPath) + rawQuery,
             new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true });
         var policy = new RegistryHttpConnectionPolicy(mount.UpstreamRoot, mount.AllowLoopbackHttp, mount.AllowPrivateOrigin);
         CheckUri(policy, mount.UpstreamRoot, uri);
@@ -527,7 +527,8 @@ internal static class BridgeWriteThrough
                     throw new BridgeHttpException(502, "invalid_representation", "The upstream collection representation has ambiguous members.");
                 }
                 ValidateMetadataBody(System.Text.Encoding.UTF8.GetBytes(entry.Value.GetRawText()), model,
-                    RegistryPath.Parse(path.EscapedPath + "/" + Uri.EscapeDataString(entry.Name)), maximum, policy, root, request, token);
+                    RegistryPath.Parse(path.PathWithoutView + "/" + Uri.EscapeDataString(entry.Name) + path.ViewSuffix),
+                    maximum, policy, root, request, token);
             }
             return;
         }
@@ -584,7 +585,7 @@ internal static class BridgeWriteThrough
         {
             throw new BridgeHttpException(502, "inconsistent_response", "The upstream metadata contains a malformed XID.");
         }
-        return !actual.IsDetails && actual.Kind == expected.Kind &&
+        return !actual.HasView && actual.Kind == expected.Kind &&
             actual.GroupType == expected.GroupType && actual.GroupId?.Value == expected.GroupId?.Value &&
             actual.ResourceType == expected.ResourceType && actual.ResourceId?.Value == expected.ResourceId?.Value &&
             actual.VersionId?.Value == expected.VersionId?.Value;

@@ -34,6 +34,9 @@ public sealed record DescriptorOpenUsdContainer(IFederationReadSource Source, st
 {
     /// <summary>Gets the authorized delegated reader, if the selected source declares external documents.</summary>
     public OpenUsdExternalArtifactReader? ResolveExternal { get; init; }
+    /// <summary>Optional independent publisher check for every acquired Version. When supplied,
+    /// each artifact must pass before composition. A document digest alone is not provenance.</summary>
+    public Func<OpenUsdAcquiredArtifact, CancellationToken, ValueTask<bool>>? VerifyProvenance { get; init; }
 }
 
 /// <summary>Composes a stage from a matched Descriptor asset and verified declared closure.</summary>
@@ -91,6 +94,23 @@ public static class DescriptorOpenUsdAssociations
                 "The Descriptor asset disagrees with the captured OpenUSD root bytes, base, or media type.");
         }
         cancellationToken.ThrowIfCancellationRequested();
+        if (container.VerifyProvenance is { } verify)
+        {
+            foreach (var artifact in closure)
+            {
+                budget.ChargeWork(artifact.Document.Length + 1);
+                var pending = verify(artifact, cancellationToken);
+                var accepted = pending.IsCompletedSuccessfully ? pending.Result :
+                    await pending.AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!accepted)
+                {
+                    throw new FederationException(FederationErrorCode.PolicyDenied,
+                        "An OpenUSD artifact failed the configured publisher policy.");
+                }
+            }
+            OpenUsdDeclaredClosure.RecheckRetainedArtifactPolicies(container.Source, closure, budget, cancellationToken);
+        }
         var stage = await composeStage(asset, closure, cancellationToken).ConfigureAwait(false);
         return await ResolveStageAsync(data, entry, stage, budget, cancellationToken,
             () => OpenUsdDeclaredClosure.RecheckRetainedArtifactPolicies(container.Source, closure, budget, cancellationToken))
@@ -219,19 +239,17 @@ public static class DescriptorOpenUsdAssociations
         ArgumentNullException.ThrowIfNull(metadata);
         FederationJson.CountWork(metadata.RootElement, budget, cancellationToken);
         RegistryDomainRules.ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
-        JsonProperty? selected = null;
-        foreach (var entry in metadata.RootElement.GetProperty("entries").EnumerateObject())
+        if (!metadata.RootElement.TryGetProperty("usdasset", out var assets) || assets.ValueKind != JsonValueKind.Object)
+        {
+            throw FederationJson.Invalid("The Descriptor has no usdasset map.");
+        }
+        foreach (var entry in assets.EnumerateObject())
         {
             cancellationToken.ThrowIfCancellationRequested();
             budget.ChargeWork();
-            if ((namedEntry is not null && entry.Name != namedEntry) || entry.Value.GetProperty("class").GetString() != "usdasset")
-            {
-                continue;
-            }
-            if (selected is not null) { throw FederationJson.Invalid("Select one OpenUSD asset entry by exact name."); }
-            selected = entry;
+            if (entry.Name == namedEntry) { return entry; }
         }
-        return selected ?? throw FederationJson.Invalid("The selected OpenUSD asset entry is missing or has the wrong class.");
+        throw FederationJson.Invalid("Select an OpenUSD asset by its exact agreed name; there is no default.");
     }
 
     private static bool ContainsField(JsonElement value, string pointer, FederationReadBudget budget, CancellationToken token)

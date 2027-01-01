@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -11,16 +12,22 @@ namespace XRegistry.Federation;
 
 internal static class MqttTlsConnection
 {
-    // The host supplies the specifically authorized broker, not an endpoint taken directly from a request.
-    // The returned stream owns its underlying socket.
-    internal static async ValueTask<SslStream> ConnectAsync(Uri endpoint, TimeSpan timeout,
-        X509Certificate2? trustRoot = null, CancellationToken cancellationToken = default)
+    internal static DnsEndPoint BrokerAddress(Uri endpoint)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (!CatalogBindingSyntax.IsMqttTlsEndpoint(endpoint))
         {
             throw new ArgumentException("Expected an MQTT TLS broker URI with only a host and optional port.", nameof(endpoint));
         }
+        return new(endpoint.IdnHost, endpoint.Port < 0 ? 8883 : endpoint.Port);
+    }
+
+    // The host supplies the specifically authorized broker, not an endpoint taken directly from a request.
+    // The returned stream owns its underlying socket.
+    internal static async ValueTask<SslStream> ConnectAsync(Uri endpoint, TimeSpan timeout,
+        X509Certificate2? trustRoot = null, CancellationToken cancellationToken = default)
+    {
+        var address = BrokerAddress(endpoint);
         if (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromMinutes(10))
         {
             throw new ArgumentOutOfRangeException(nameof(timeout));
@@ -33,12 +40,11 @@ internal static class MqttTlsConnection
         SslStream? tls = null;
         try
         {
-            var host = endpoint.IdnHost;
-            await socket.ConnectAsync(host, endpoint.Port < 0 ? 8883 : endpoint.Port, lifetime.Token).ConfigureAwait(false);
+            await socket.ConnectAsync(address, lifetime.Token).ConfigureAwait(false);
             tls = new SslStream(new NetworkStream(socket, ownsSocket: true));
             var options = new SslClientAuthenticationOptions
             {
-                TargetHost = host,
+                TargetHost = address.Host,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                 CertificateRevocationCheckMode = X509RevocationMode.Online
             };

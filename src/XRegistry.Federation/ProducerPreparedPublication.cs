@@ -54,6 +54,39 @@ public sealed record ProducerSourceSnapshotProvenanceInput(
 
 public sealed partial class ProducerPublicationCapture
 {
+    /// <summary>Prepares a compatible SemVer Thing Model publication only after checking every
+    /// retained Core ancestor of the selected entry against the proposed revision.</summary>
+    /// <remarks>The graph must include the exact candidate and its lineage. The producer must
+    /// explicitly validate the public contract, including constraints outside the structural checker.
+    /// Return false when compatibility is unproved. Publish breaking changes in a successor Resource.</remarks>
+    public async ValueTask<ProducerPreparedPublication> PrepareCompatibleThingModelOfflineAsync(string scope,
+        PublicationRegistryAccess storageRegistry, string objectCollection, CapturedRegistryReadSource registry,
+        string versionXid, WotCapturedDependencyGraph graph,
+        Func<WotCapturedDependencyNode, WotCapturedDependencyNode, FederationReadBudget, CancellationToken, ValueTask<bool>> isCompatible,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(versionXid);
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(isCompatible);
+        cancellationToken.ThrowIfCancellationRequested();
+        budget ??= new();
+        budget.CheckObjectBytes(_registryBytes.Length);
+        budget.ChargeWork(_registryBytes.Length + (long)graph.Entries.Count);
+        if (!registry.MatchesRegistryBytes(_registryBytes, cancellationToken) ||
+            WotRegistryProfiles.Read(registry.Model) != WotVersionProfile.SemVer ||
+            !graph.Entries.Any(node => node.VersionXid == versionXid && node.Document.Context == registry.Context &&
+                node.Document.Kind == WotReferenceTargetKind.ThingModel))
+        {
+            throw FederationJson.Invalid("The selected Thing Model must be a SemVer entry in this exact Registry capture.");
+        }
+        var lineage = await WotRegistryResolver.ReadCapturedThingModelVersionLineageAsync(registry, versionXid,
+            budget, cancellationToken).ConfigureAwait(false);
+        await WotRegistryResolver.CompareCapturedThingModelVersionStructureAsync(registry, graph, lineage,
+            budget, cancellationToken, isCompatible).ConfigureAwait(false);
+        return PrepareWotClosureOffline(scope, storageRegistry, objectCollection, graph, budget, cancellationToken);
+    }
+
     /// <summary>Prepares a candidate with a required WoT closure record derived from the supplied graph.</summary>
     /// <remarks>The caller must independently discover the graph and complete domain admission before publishing.
     /// Projection plans require <see cref="PrepareValidatedWotClosureOfflineAsync"/>.</remarks>
@@ -238,7 +271,7 @@ public sealed partial class ProducerPublicationCapture
             PublicationJson.RequirePinnedAccess(access);
             PublicationJson.RequireSelectedBindingSyntax(access);
             var collection = RegistryPath.Parse(objectCollection);
-            if (collection.Kind != RegistryPathKind.ResourceCollection || collection.IsDetails)
+            if (collection.Kind != RegistryPathKind.ResourceCollection || collection.HasView)
             {
                 throw new ArgumentException("A Resource collection XID is required.", nameof(objectCollection));
             }
@@ -257,6 +290,8 @@ public sealed partial class ProducerPublicationCapture
                     registryDigest, true, registryDigest),
                 new Dictionary<string, FederationDocument>(StringComparer.Ordinal), budget, false, cancellationToken);
             var expected = graph.DocumentVersionXids(budget, cancellationToken).ToHashSet(StringComparer.Ordinal);
+            var hasOpenUsd = model.Groups.Values.Any(group => group.Resources.Values.Any(resource =>
+                resource.Annotations.ModelCompatibleWith == OpenUsdIdentifiers.ModelUri));
             foreach (var document in Documents)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -281,6 +316,20 @@ public sealed partial class ProducerPublicationCapture
                 ChargeText(document.Origin.Registry);
                 ChargeText(document.Origin.VersionXid);
                 ChargeText(document.Origin.Base);
+                if (hasOpenUsd && DocumentTreeFormat.Resource(model, FederationSyntax.Xid(document.ViewVersionXid))
+                    .Annotations.ModelCompatibleWith == OpenUsdIdentifiers.ModelUri)
+                {
+                    var format = FederationJson.String(graph.GetCapturedVersionMetadata(document.ViewVersionXid), "format");
+                    if (OpenUsdIdentifiers.RequiresNativeValidation(format))
+                    {
+                        var validate = OpenUsdValidator ?? throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                            "Publication of a reserved OpenUSD format requires an explicit native format validator.");
+                        budget.CheckObjectBytes(document.Document.Length);
+                        var accepted = validate(document.ViewVersionXid, format, document.Document, budget, cancellationToken);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!accepted) { throw FederationJson.Invalid("The captured artifact failed native OpenUSD format validation."); }
+                    }
+                }
                 documents.Add(new(document.ViewVersionXid, document.Origin.Registry, document.Origin.VersionXid,
                     document.Origin.Base, Describe(document.Document)));
             }
@@ -309,11 +358,15 @@ public sealed partial class ProducerPublicationCapture
             }
             if (closureGraph is not null)
             {
-                var closure = WotPublicationClosure.Encode(closureGraph, budget, cancellationToken);
+                // The unvalidated entry points have already rejected projection plans.
+                var closure = WotPublicationClosure.Encode(closureGraph, budget, allowProjectionOperator: true, cancellationToken);
                 extensions ??= new(StringComparer.Ordinal);
                 extensions.Add(WotPublicationClosure.ExtensionUri,
                     Describe(FederationDocument.TakeOwnership(closure, "application/json")));
-                requiredExtensions = [WotPublicationClosure.ExtensionUri];
+                var identities = WotPublicationDocumentIdentities.Encode(closureGraph, graph, budget, cancellationToken);
+                extensions.Add(WotPublicationClosure.DocumentIdentitiesUri,
+                    Describe(FederationDocument.TakeOwnership(identities, "application/json")));
+                requiredExtensions = [WotPublicationClosure.ExtensionUri, WotPublicationClosure.DocumentIdentitiesUri];
             }
             if (sourceSnapshot is { } provenance)
             {

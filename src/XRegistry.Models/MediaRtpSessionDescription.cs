@@ -84,7 +84,7 @@ internal static class MediaRtpSessionDescription
 {
     internal const int MaximumDescriptionLength = 65_536;
 
-    internal enum Mode { Rtp, WhipOffer, WhipAnswer, WhepCounterOffer, WhepAnswer, WhepPlayerOffer, WhepPlayerAnswer }
+    internal enum Mode { Rtp, Srtp, WhipOffer, WhipAnswer, WhepCounterOffer, WhepAnswer, WhepPlayerOffer, WhepPlayerAnswer }
 
     internal static void CheckAnswerMappings(IReadOnlyList<MediaRtpPayloadMapping> offer,
         IReadOnlyList<MediaRtpPayloadMapping> answer, bool offerSends, CancellationToken cancellationToken)
@@ -209,7 +209,8 @@ internal static class MediaRtpSessionDescription
             (MediaRtpPayloadMapping Mapping, HashSet<string>? WildcardFeedback, HashSet<string>? SpecificFeedback,
                 (string? PacketTime, string? MaxPacketTime, string? FrameRate) Timing)>();
         var bundleOnlyIds = new HashSet<string>(StringComparer.Ordinal);
-        var readBundle = mode != Mode.Rtp;
+        var nativeRtp = mode is Mode.Rtp or Mode.Srtp;
+        var readBundle = !nativeRtp;
         var sessionExtensionUris = new Dictionary<int, (string Uri, bool Encrypted)>();
         var mediaExtensionUris = new Dictionary<int, (string Uri, bool Encrypted)>();
         var hasSessionExtensions = false;
@@ -227,6 +228,12 @@ internal static class MediaRtpSessionDescription
         (string? PacketTime, string? MaxPacketTime, string? FrameRate) timing = default;
         var requiredVideo = CodecEncoding(videoCodec);
         var requiredAudio = CodecEncoding(audioCodec);
+        if (streamFormat == "rtp" && (videoCodec is not (null or "none") && requiredVideo is null ||
+            audioCodec is not (null or "none") && requiredAudio is null))
+        {
+            throw new RegistryException(new("unsupported_operation", "/protocoloptions/sessiondescription",
+                "The built-in SDP reader has no RTP mapping for a required codec."));
+        }
         var hasVideo = false;
         var hasAudio = false;
         var hasTransportStream = false;
@@ -248,6 +255,7 @@ internal static class MediaRtpSessionDescription
             firstLine = false;
 
             if (line.StartsWith("k=", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("a=key-mgmt:", StringComparison.OrdinalIgnoreCase) ||
                 line.StartsWith("a=crypto:", StringComparison.OrdinalIgnoreCase))
             {
                 throw Invalid("A public SDP description must not contain SDP key or inline crypto fields.");
@@ -299,7 +307,7 @@ internal static class MediaRtpSessionDescription
             else if (line.StartsWith("c=", StringComparison.Ordinal))
             {
                 var connection = ParseConnection(line[2..]);
-                if (mode == Mode.Rtp) { allConnections.Add((connection.AddressType, AddressKey(connection.Host))); }
+                if (nativeRtp) { allConnections.Add((connection.AddressType, AddressKey(connection.Host))); }
                 if (hasMedia)
                 {
                     mediaConnections.Add(connection);
@@ -313,7 +321,7 @@ internal static class MediaRtpSessionDescription
                     sessionConnection = connection;
                 }
             }
-            else if (mode == Mode.Rtp && line.StartsWith("a=source-filter:", StringComparison.Ordinal))
+            else if (nativeRtp && line.StartsWith("a=source-filter:", StringComparison.Ordinal))
             {
                 (hasMedia ? mediaFilters : sessionFilters).Add(ParseSourceFilter(line[16..]));
             }
@@ -644,7 +652,7 @@ internal static class MediaRtpSessionDescription
             }
             if (isAnswer && enabled && bundleTag is not null) { requiredBundleMuxTags.Add(bundleTag); }
             if (isAnswer && mediaPort != 0 && mid is not null && rtcpMux) { activeMuxMids.Add(mid); }
-            if (enabled && (bundleTag is not null || rtcpMux && (rtcpMuxOnly || isAnswer || mode == Mode.Rtp)) &&
+            if (enabled && (bundleTag is not null || rtcpMux && (rtcpMuxOnly || isAnswer || nativeRtp)) &&
                 advertised.Any(static payloadType => !MediaRtcp.IsMultiplexableRtpPayloadType(payloadType)))
             {
                 throw Invalid("Multiplexed RTP and RTCP cannot use RTP payload types 64 through 95.");
@@ -679,7 +687,11 @@ internal static class MediaRtpSessionDescription
                         : "The WHEP player offer must use recvonly or sendrecv for enabled RTP media.");
                 }
             }
-            if (enabled && mode is not (Mode.Rtp or Mode.WhipOffer) &&
+            if (enabled && mode == Mode.Srtp && profile is not ("RTP/SAVP" or "RTP/SAVPF"))
+            {
+                throw Invalid("Every enabled media section requires an SRTP profile for this session.");
+            }
+            if (enabled && !nativeRtp &&
                 profile is not ("UDP/TLS/RTP/SAVP" or "UDP/TLS/RTP/SAVPF" or "TCP/DTLS/RTP/SAVP" or "TCP/DTLS/RTP/SAVPF"))
             {
                 throw Invalid("Enabled WebRTC media must use a DTLS-SRTP profile.");
@@ -715,7 +727,11 @@ internal static class MediaRtpSessionDescription
                         ("audio" or "video", 33) => new("MP2T", 90_000, null),
                         _ => null
                     };
-                    if (known is not { } knownMapping) { continue; }
+                    if (known is not { } knownMapping)
+                    {
+                        if (enabled && mode == Mode.Srtp) { throw Invalid("The protected RTP payload mapping is unknown."); }
+                        continue;
+                    }
                     mapping = knownMapping;
                 }
                 var payload = new MediaRtpPayloadMapping(mediaSectionIndex, mediaKind, mediaPort, profile, canReceive, payloadType,
@@ -759,8 +775,8 @@ internal static class MediaRtpSessionDescription
                 }
                 result.Add(payload);
                 if (!canReceive) { continue; }
-                hasVideo |= mediaKind == "video" && MatchesEncoding(mapping.Encoding, requiredVideo);
-                hasAudio |= mediaKind == "audio" && MatchesEncoding(mapping.Encoding, requiredAudio);
+                hasVideo |= mediaKind == "video" && mapping.Encoding.Equals(requiredVideo, StringComparison.OrdinalIgnoreCase);
+                hasAudio |= mediaKind == "audio" && mapping.Encoding.Equals(requiredAudio, StringComparison.OrdinalIgnoreCase);
                 hasTransportStream |= mapping.Encoding.Equals("MP2T", StringComparison.OrdinalIgnoreCase);
             }
         }
@@ -985,6 +1001,52 @@ internal static class MediaRtpSessionDescription
 
     internal static int ValidateH264Parameters(string parameters) => ReadH264Parameters(parameters).PacketizationMode;
 
+    internal static int ValidateAacHighBitRate(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> audioSpecificConfig,
+        byte? profileLevelId)
+    {
+        if (mapping.FormatParameters is not { Length: > 0 and <= MaximumDescriptionLength } text ||
+            audioSpecificConfig.Length != 2)
+        {
+            throw Invalid("AAC-hbr needs a receiving format declaration and a two-byte AAC-LC AudioSpecificConfig.");
+        }
+        var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in text.Split(';'))
+        {
+            var separator = item.IndexOf('=');
+            if (separator <= 0 || !fields.TryAdd(item[..separator].Trim(), item[(separator + 1)..].Trim()))
+            {
+                throw Invalid("An AAC format parameter is malformed or repeated.");
+            }
+        }
+        if (!string.Equals(fields.GetValueOrDefault("mode"), "AAC-hbr", StringComparison.OrdinalIgnoreCase) ||
+            fields.GetValueOrDefault("sizelength") != "13" || fields.GetValueOrDefault("indexlength") != "3" ||
+            fields.GetValueOrDefault("indexdeltalength") != "3" ||
+            fields.GetValueOrDefault("streamtype") is not (null or "5") ||
+            fields.TryGetValue("profile-level-id", out var level) && level != profileLevelId?.ToString(CultureInfo.InvariantCulture) ||
+            !string.Equals(fields.GetValueOrDefault("config"), Convert.ToHexString(audioSpecificConfig), StringComparison.OrdinalIgnoreCase))
+        {
+            throw Invalid("The receiving AAC-hbr format does not match the encoder configuration.");
+        }
+        foreach (var name in fields.Keys)
+        {
+            if (name.ToLowerInvariant() is not ("mode" or "sizelength" or "indexlength" or "indexdeltalength" or
+                "streamtype" or "config" or "profile-level-id"))
+            {
+                throw new NotSupportedException("The packetizer does not implement this AAC format parameter.");
+            }
+        }
+        ReadOnlySpan<int> rates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+        var config = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(audioSpecificConfig);
+        var frequency = (config >> 7) & 15;
+        var channels = (config >> 3) & 15;
+        if (config >> 11 != 2 || (config & 7) != 0 || frequency >= rates.Length ||
+            channels is not (1 or 2) || (mapping.EncodingParameters ?? "1") != channels.ToString(CultureInfo.InvariantCulture))
+        {
+            throw Invalid("The AAC-LC object type, frame size, sampling rate or channel count is not supported by this mapping.");
+        }
+        return rates[frequency];
+    }
+
     private static (int PacketizationMode, uint ProfileLevelId) ReadH264Parameters(
         string parameters, Dictionary<string, string>? additional = null)
     {
@@ -1029,10 +1091,6 @@ internal static class MediaRtpSessionDescription
         "AAC" => "MPEG4-GENERIC",
         _ => null
     };
-
-    private static bool MatchesEncoding(string encoding, string? expected) =>
-        encoding.Equals(expected, StringComparison.OrdinalIgnoreCase) ||
-        expected == "MPEG4-GENERIC" && encoding.Equals("MP4A-LATM", StringComparison.OrdinalIgnoreCase);
 
     private static RegistryException Invalid(string message) =>
         new(new("invalid_attribute", "/protocoloptions/sessiondescription", message));

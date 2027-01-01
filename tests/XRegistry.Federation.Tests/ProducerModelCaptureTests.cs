@@ -26,7 +26,7 @@ public class ProducerModelCaptureTests
         await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
 
         var initial = await Assert.That(async () => { await view.ReadAsync(RegistryPath.Parse("/")); }).Throws<FederationException>();
-        await Assert.That(initial!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(initial!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         var repeated = await Assert.That(async () => { await view.ReadAsync(RegistryPath.Parse("/")); }).Throws<FederationException>();
         await Assert.That(repeated!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
         await Assert.That(data.Reads.Count).IsEqualTo(0);

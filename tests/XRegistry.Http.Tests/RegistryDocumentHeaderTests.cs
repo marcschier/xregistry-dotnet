@@ -90,7 +90,9 @@ public class RegistryDocumentHeaderTests
         await read.CopyDocumentToAsync(downloaded);
         await Assert.That(Convert.ToHexString(downloaded.ToArray())).IsEqualTo("00FF0D0A807B00");
         await Assert.That(readMetadata.RootElement.GetProperty("self").GetString())
-            .IsEqualTo("https://public.example/registry/" + DocumentPath + "$details");
+            .IsEqualTo("https://public.example/registry/" + DocumentPath);
+        await Assert.That(readMetadata.RootElement.GetProperty("documenturl").GetString())
+            .IsEqualTo("https://public.example/registry/" + DocumentPath);
         read.Dispose();
         response.Dispose();
         client.Dispose();
@@ -244,6 +246,37 @@ public class RegistryDocumentHeaderTests
     }
 
     [Test]
+    [Arguments("PUT", "")]
+    [Arguments("POST", "")]
+    [Arguments("PUT", "/versions/v1")]
+    public async Task ClientLeavesNavigationAndDefaultSelectionToTheServer(string method, string suffix)
+    {
+        string[]? submitted = null;
+        await using var app = await StartRegistryAsync(context =>
+        {
+            if (context.Request.Method == method) { submitted = context.Request.Headers.Keys.ToArray(); }
+        });
+        using var client = Client(app);
+        using var bytes = new MemoryStream([1]);
+        using var result = await client.SendDocumentAsync(new HttpMethod(method), DocumentPath + suffix, bytes,
+            RegistryJson.Parse("""{"versionid":"v1","documenturl":"https://wrong.example/","isdefault":false}"""), s_resource);
+        await Assert.That(result.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(submitted).IsNotNull();
+        await Assert.That(submitted!.Contains("xRegistry-versionid", StringComparer.OrdinalIgnoreCase)).IsTrue();
+        foreach (var name in new[] { "xRegistry-detailsurl", "xRegistry-documenturl", "xRegistry-isdefault" })
+        {
+            await Assert.That(submitted!.Contains(name, StringComparer.OrdinalIgnoreCase)).IsFalse();
+        }
+        var metadata = result.ReadHeaderMetadata(s_resource).RootElement;
+        await Assert.That(metadata.GetProperty("isdefault").GetBoolean()).IsTrue();
+        var document = metadata.GetProperty("documenturl").GetString();
+        await Assert.That(document).IsEqualTo(metadata.GetProperty("self").GetString());
+        await Assert.That(document).DoesNotContain("wrong.example");
+        await Assert.That(RegistryHeaderEncoding.Decode(result.Headers.GetValues("xRegistry-detailsurl").Single()))
+            .IsEqualTo(document + "$details");
+    }
+
+    [Test]
     public async Task ActualMapAcceptsPostAndExplicitVersionDocumentTargets()
     {
         await using var app = await StartRegistryAsync();
@@ -251,7 +284,7 @@ public class RegistryDocumentHeaderTests
         using var firstBytes = new MemoryStream([1]);
         using var first = await client.SendDocumentAsync(HttpMethod.Post, DocumentPath, firstBytes,
             RegistryJson.Parse("""{"versionid":"v1","name":"first"}"""), s_resource);
-        await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.Created);
         await Assert.That(first.ReadHeaderMetadata(s_resource).RootElement.GetProperty("versionid").GetString()).IsEqualTo("v1");
 
         using var nextBytes = new MemoryStream([2]);

@@ -16,7 +16,7 @@ public sealed record HttpsDeploymentReceiverOptions
     public ulong MaxDocumentBytes { get; init; } = 4 * 1024 * 1024;
     /// <summary>Gets the maximum bytes in a single append.</summary>
     public uint MaxChunkBytes { get; init; } = 64 * 1024;
-    /// <summary>Gets the maximum bytes in a JSON control request or response.</summary>
+    /// <summary>Gets the separate request and response limits in bytes, measured in the binding's control encoding.</summary>
     public uint MaxControlBytes { get; init; } = 64 * 1024;
     /// <summary>Gets the maximum total declared bytes staged for each grant.</summary>
     public ulong MaxStageBytesPerGrant { get; init; } = 16 * 1024 * 1024;

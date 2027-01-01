@@ -16,6 +16,8 @@ public interface IFederationReadSource
     /// <summary>Gets the effective source model when needed to verify local alias type identity.</summary>
     RegistryModel? Model => null;
     /// <summary>Reads under that context; collection results use the complete directory-mapping envelope.</summary>
+    /// <remarks>Reserve NotFound for an absent target. When an adapter must report NotFound for a
+    /// failed source lookup, set <see cref="FederationException.IsSourceLookupFailure"/>.</remarks>
     ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, CancellationToken cancellationToken = default);
 }
 
@@ -33,30 +35,29 @@ public sealed class ResourceFederationResult
     public string Target { get; }
     /// <summary>The selected-origin result for a singular read or label selection.</summary>
     public FederationReadResult? Selected { get; }
-    /// <summary>The complete visible Resource set for an unselected collection, each retaining its own origin.</summary>
+    /// <summary>The complete visible member set for an unselected collection, each retaining its own origin.</summary>
     public ReadOnlyCollection<FederationReadResult> Members { get; }
 }
 
 /// <summary>Local-first Resource-level federation over an explicit eligible source policy.</summary>
-/// <remarks>Catalog discovery, type projection and frontend metadata materialization remain explicit host responsibilities.</remarks>
+/// <remarks>Source order applies uniformly to the same typed XID in each eligible Registry.
+/// There is no many-to-one path remapping. Catalog discovery, type projection and frontend
+/// metadata materialization remain explicit host responsibilities.</remarks>
 public sealed class ResourceFederationResolver
 {
     private static readonly AsyncLocal<int> Depth = new();
     private readonly IFederationReadSource _local;
     private readonly IReadOnlyList<IFederationReadSource> _sources;
     private readonly Func<IFederationReadSource, string, bool> _compatible;
-    private readonly bool _ordered;
     private readonly FederationReadBudget _budget;
 
     /// <summary>Creates a resolver with explicit source order and consumer-model compatibility policy.</summary>
     /// <param name="local">The local Registry view.</param>
     /// <param name="sources">Eligible already selected source contexts, not arbitrary catalog enumeration.</param>
     /// <param name="compatibleWithView">An explicit model/projection check before a nonlocal result is accepted.</param>
-    /// <param name="sourcesAreOrdered">False requires ambiguity detection rather than choosing a competing source by enumeration order.</param>
     /// <param name="budget">Cumulative source/composition limits.</param>
     public ResourceFederationResolver(IFederationReadSource local, IReadOnlyList<IFederationReadSource> sources,
-        Func<IFederationReadSource, string, bool> compatibleWithView,
-        bool sourcesAreOrdered = true, FederationReadBudget? budget = null)
+        Func<IFederationReadSource, string, bool> compatibleWithView, FederationReadBudget? budget = null)
     {
         ArgumentNullException.ThrowIfNull(local);
         ArgumentNullException.ThrowIfNull(sources);
@@ -64,11 +65,10 @@ public sealed class ResourceFederationResolver
         _local = local;
         _sources = Array.AsReadOnly(sources.ToArray());
         _compatible = compatibleWithView;
-        _ordered = sourcesAreOrdered;
         _budget = budget ?? new();
     }
 
-    /// <summary>Resolves Resource/Meta/Version reads and Resource collections without filling missing selected-origin Versions.</summary>
+    /// <summary>Resolves Group and Resource units in policy order without filling missing selected-origin Versions.</summary>
     public async ValueTask<ResourceFederationResult> ReadAsync(
         FederationReadRequest request, CancellationToken cancellationToken = default)
     {
@@ -80,8 +80,13 @@ public sealed class ResourceFederationResolver
         try
         {
             var captures = new Dictionary<IFederationReadSource, SourceCapture>(ReferenceEqualityComparer.Instance);
+            _local.Context.CheckIdentity(request.ExpectedRegistryUri);
             if (Capture(_local, captures).Owner == FederationResolutionOwner.Producer)
             {
+                if (request.Operation == FederationOperation.Collection && request.Selector is null)
+                {
+                    return await CollectionAsync(request, captures, cancellationToken, producerOwned: true).ConfigureAwait(false);
+                }
                 return new(request.Target, await ReadSourceAsync(_local, request, captures, cancellationToken).ConfigureAwait(false));
             }
 
@@ -95,24 +100,27 @@ public sealed class ResourceFederationResolver
                 _budget.ChargeSource();
             }
 
-            if (request.Operation == FederationOperation.Collection && request.Parts.Length == 3)
+            if (request.Operation == FederationOperation.Collection && request.Parts.Length is 1 or 3)
             {
                 return await CollectionAsync(request, captures, cancellationToken).ConfigureAwait(false);
             }
 
-            if (request.Parts.Length < 4)
+            if (request.Parts.Length < 2)
             {
                 throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                    "This resolver composes Resource units; Registry/Group view materialization is a separate host operation.");
+                    "Registry view materialization is a separate host operation.");
             }
 
-            var owner = "/" + string.Join('/', request.Parts.Take(4));
+            var owner = DocumentTreeFormat.XidPath(request.Parts.Take(4));
             var probe = new FederationReadRequest(FederationOperation.Entity, owner, representation: request.Representation);
             var local = await ProbeAsync(_local, probe, captures, cancellationToken).ConfigureAwait(false);
             if (local is not null)
             {
-                return new(request.Target, request.Operation == FederationOperation.Entity && request.Target == owner
-                    ? local : await ReadSourceAsync(_local, request, captures, cancellationToken).ConfigureAwait(false));
+                await CheckSiblingsAsync(request, _local, captures, cancellationToken).ConfigureAwait(false);
+                var result = request.Operation == FederationOperation.Entity && request.Target == owner
+                    ? local : await ReadSourceAsync(_local, request, captures, cancellationToken).ConfigureAwait(false);
+                CheckCaptures(captures);
+                return new(request.Target, result);
             }
 
             IFederationReadSource? selectedSource = null;
@@ -122,19 +130,16 @@ public sealed class ResourceFederationResolver
                 var found = await ProbeAsync(source, probe, captures, cancellationToken).ConfigureAwait(false);
                 if (found is null) { continue; }
                 Compatible(source, owner, captures);
-                if (selectedSource is not null)
-                {
-                    throw new FederationException(FederationErrorCode.Ambiguous, "Unordered source contexts compete for the same Resource.");
-                }
                 selectedSource = source;
                 selectedResource = found;
-                if (_ordered) { break; }
+                break;
             }
 
+            await CheckSiblingsAsync(request, selectedSource, captures, cancellationToken).ConfigureAwait(false);
             CheckCaptures(captures);
             if (selectedSource is null)
             {
-                throw new FederationException(FederationErrorCode.NotFound, "The Resource is absent from every eligible context.");
+                throw new FederationException(FederationErrorCode.NotFound, "The owning entity is absent from every eligible context.");
             }
 
             var selected = request.Operation == FederationOperation.Entity && request.Target == owner
@@ -148,17 +153,33 @@ public sealed class ResourceFederationResolver
         }
     }
 
+    private ValueTask<HashSet<IFederationReadSource>?> CheckSiblingsAsync(FederationReadRequest request,
+        IFederationReadSource? winner, Dictionary<IFederationReadSource, SourceCapture> captures, CancellationToken token) =>
+        CheckSiblingsAsync(request.Parts, winner, [_local, .. _sources], _budget,
+            (source, path) => ReadSourceAsync(source, new(FederationOperation.Collection, path,
+                representation: request.Representation), captures, token), token);
+
     private async ValueTask<ResourceFederationResult> CollectionAsync(
-        FederationReadRequest request, Dictionary<IFederationReadSource, SourceCapture> captures, CancellationToken cancellationToken)
+        FederationReadRequest request, Dictionary<IFederationReadSource, SourceCapture> captures, CancellationToken cancellationToken,
+        bool producerOwned = false)
     {
         var visible = new Dictionary<string, (IFederationReadSource Source, FederationReadResult Result)>(StringComparer.Ordinal);
         var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var source in new[] { _local }.Concat(_sources))
+        var groups = producerOwned ? null : await CheckSiblingsAsync(request, null, captures, cancellationToken).ConfigureAwait(false);
+        if (groups?.Count == 0)
         {
-            var unfiltered = new FederationReadRequest(FederationOperation.Collection, request.Target, representation: request.Representation);
+            throw new FederationException(FederationErrorCode.NotFound, "The requested Group is absent.");
+        }
+        var eligible = producerOwned ? [_local] : new[] { _local }.Concat(_sources);
+        foreach (var source in eligible)
+        {
+            if (groups is not null && !groups.Contains(source)) { continue; }
+            var unfiltered = producerOwned ? request :
+                new FederationReadRequest(FederationOperation.Collection, request.Target, representation: request.Representation);
             var response = await ReadSourceAsync(source, unfiltered, captures, cancellationToken).ConfigureAwait(false);
             var envelope = response.Metadata;
-            if (FederationJson.String(envelope, "kind") != "collection" ||
+            if (!FederationSyntax.SameXid(response.SelectedXid, request.Target, true) ||
+                FederationJson.String(envelope, "kind") != "collection" ||
                 !FederationSyntax.SameXid(FederationJson.String(envelope, "xid"), request.Target, true))
             {
                 throw FederationJson.Invalid("A source returned a collection for another typed path.");
@@ -189,14 +210,7 @@ public sealed class ResourceFederationResolver
                     throw new FederationException(FederationErrorCode.Ambiguous, "The visible collection contains case-colliding Resource identities.");
                 }
                 spellings[xid] = xid;
-                if (visible.TryGetValue(xid, out var prior))
-                {
-                    if (!_ordered && !ReferenceEquals(prior.Source, _local))
-                    {
-                        throw new FederationException(FederationErrorCode.Ambiguous, "Unordered sources have competing visible Resources.");
-                    }
-                    continue;
-                }
+                if (visible.ContainsKey(xid)) { continue; }
 
                 if (!ReferenceEquals(source, _local)) { Compatible(source, xid, captures); }
                 visible.Add(xid, (source, FederationReadResult.FromMetadata(xid, response.Context, entity)));
@@ -220,7 +234,7 @@ public sealed class ResourceFederationResolver
             {
                 labels = direct;
             }
-            else
+            else if (request.Parts.Length == 3)
             {
                 var meta = await ReadSourceAsync(member.Source,
                     new(FederationOperation.Entity, member.Result.SelectedXid + "/meta"), captures, cancellationToken).ConfigureAwait(false);
@@ -243,7 +257,7 @@ public sealed class ResourceFederationResolver
                         meta = await ReadSourceAsync(member.Source,
                             new(FederationOperation.Entity, target + "/meta"), captures, cancellationToken).ConfigureAwait(false);
                     }
-                    catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound)
+                    catch (FederationException exception) when (exception.IsTargetMiss)
                     {
                         continue;
                     }
@@ -280,8 +294,71 @@ public sealed class ResourceFederationResolver
         _ = Capture(source, captures);
         if (!compatible)
         {
-            throw FederationJson.Invalid("The source model or projection is incompatible with the consumer view.");
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "The source model or projection is incompatible with the consumer view.");
         }
+    }
+
+    internal static async ValueTask<HashSet<IFederationReadSource>?> CheckSiblingsAsync(string[] parts,
+        IFederationReadSource? winner, IReadOnlyList<IFederationReadSource> sources, FederationReadBudget budget,
+        Func<IFederationReadSource, string, ValueTask<FederationReadResult>> read, CancellationToken token)
+    {
+        if (sources.Count < 2 || parts.Length < 2) { return null; }
+        // Exact precedence does not exclude case-only siblings from later sources.
+        var groups = new HashSet<IFederationReadSource>(ReferenceEqualityComparer.Instance);
+        if (winner is not null) { groups.Add(winner); }
+        var otherGroup = false;
+        foreach (var source in sources)
+        {
+            if (ReferenceEquals(source, winner)) { continue; }
+            var group = await MembershipAsync(source, 1).ConfigureAwait(false);
+            if (group.Exact) { groups.Add(source); }
+            otherGroup |= group.Other;
+            if (groups.Count != 0 && otherGroup) { throw Collision(); }
+            if (winner is not null && parts.Length >= 4 && group.Exact &&
+                (await MembershipAsync(source, 3).ConfigureAwait(false)).Other)
+            {
+                throw Collision();
+            }
+        }
+        return groups;
+
+        async ValueTask<(bool Exact, bool Other)> MembershipAsync(IFederationReadSource source, int depth)
+        {
+            var path = DocumentTreeFormat.XidPath(parts.Take(depth));
+            var result = await read(source, path).ConfigureAwait(false);
+            var data = result.Metadata;
+            FederationJson.RequireObject(data);
+            if (!FederationSyntax.SameXid(result.SelectedXid, path, true) ||
+                data.TryGetProperty("xid", out _) && !FederationSyntax.SameXid(FederationJson.String(data, "xid"), path, true))
+            {
+                throw FederationJson.Invalid("The source returned membership for a different collection.");
+            }
+            if (!data.TryGetProperty("complete", out var complete) || complete.ValueKind != JsonValueKind.True)
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded, "The source returned incomplete sibling membership.");
+            }
+            var members = FederationJson.Required(data, "entities");
+            FederationJson.RequireObject(members);
+            var exact = false;
+            var other = false;
+            foreach (var member in members.EnumerateObject())
+            {
+                token.ThrowIfCancellationRequested();
+                budget.ChargeWork();
+                if (!FederationSyntax.Id(member.Name) ||
+                    !FederationSyntax.SameXid(FederationJson.String(member.Value, "xid"), path + "/" + Uri.EscapeDataString(member.Name)))
+                {
+                    throw FederationJson.Invalid("The source returned invalid sibling membership.");
+                }
+                if (member.Name == parts[depth]) { exact = true; }
+                else if (member.Name.Equals(parts[depth], StringComparison.OrdinalIgnoreCase)) { other = true; }
+            }
+            return (exact, other);
+        }
+
+        static FederationException Collision() => new(FederationErrorCode.Ambiguous,
+            "The composed view contains case-colliding siblings on the requested path.");
     }
 
     private async ValueTask<FederationReadResult?> ProbeAsync(
@@ -297,8 +374,10 @@ public sealed class ResourceFederationResolver
             }
             return result;
         }
-        catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound)
+        catch (FederationException exception) when (exception.IsTargetMiss)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            _ = Capture(source, captures);
             return null;
         }
     }

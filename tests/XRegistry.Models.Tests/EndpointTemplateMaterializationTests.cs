@@ -262,7 +262,25 @@ public class EndpointTemplateMaterializationTests
     }
 
     [Test]
-    [Arguments("MQTT")]
+    [Arguments("MQTT/3.1.1")]
+    [Arguments("MQTT/5.0")]
+    public async Task MqttTopicUsesTextAndUriUsesPercentEncodingForTheSameBinding(string protocol)
+    {
+        var input = RegistryJson.Parse($$$"""
+            {"usage":["producer"],"protocol":"{{{protocol}}}",
+             "protocoloptions":{"endpoints":[{"uri":"mqtt://broker.example/{id}"}],"topic":"orders/{id}"}}
+            """);
+        var result = EndpointDefinition.Materialize(input, RegistryJson.Parse("""{"id":"a/b c"}"""));
+        await Assert.That(result.GetProtocolOption("topic").GetString()).IsEqualTo("orders/a/b c");
+        await Assert.That(result.GetProtocolOption("endpoints")[0].GetProperty("uri").GetString()).IsEqualTo("mqtt://broker.example/a%2Fb%20c");
+        var invalidTopic = RegistryJson.Parse($$$"""{"usage":["producer"],"protocol":"{{{protocol}}}","protocoloptions":{"topic":"orders/{id}"}}""");
+        var error = await Assert.That(() => EndpointDefinition.Materialize(invalidTopic, RegistryJson.Parse("""{"id":"+"}""")))
+            .Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(error.Diagnostic.Path).IsEqualTo("/protocoloptions/topic");
+    }
+
+    [Test]
     [Arguments("MQTT/3.1.1")]
     [Arguments("MQTT/5.0")]
     public async Task MqttWillMessageTemplatesRejectDisallowedUnicodeLiterals(string protocol)

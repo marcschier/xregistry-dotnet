@@ -20,6 +20,30 @@ namespace XRegistry.AspNetCore.Tests;
 public class RegistryQueryHttpTests
 {
     [Test]
+    public async Task FilteredLinksReplayNullNamedGroupsAndResourcesWithoutMatchingMissingValues()
+    {
+        await using var host = await HttpTests.TestHost.StartAsync(useBoundPublicRoot: true);
+        using var write = await host.Client.PutAsync("/", Json("""
+            {"teams":{"null":{"notes":{"null":{"versions":{"Null":{"name":"selected"},"other":{"name":"ignored"}}},
+              "other":{"name":"ignored"}}},"other":{"notes":{"null":{"name":"ignored"}}}}}
+            """));
+        await Assert.That(write.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var parent = RegistryJson.Parse(await host.Client.GetByteArrayAsync("/?filter=teams.notes.versions.name%3Dselected")).RootElement;
+        foreach (var collection in new[] { "teams", "notes", "versions" })
+        {
+            await Assert.That(parent.GetProperty(collection + "count").GetInt32()).IsEqualTo(1);
+            var url = parent.GetProperty(collection + "url").GetString()!;
+            var page = RegistryJson.Parse(await host.Client.GetByteArrayAsync(url)).RootElement;
+            var member = page.EnumerateObject().Single();
+            await Assert.That(member.Name).IsEqualTo(collection == "versions" ? "Null" : "null");
+            parent = member.Value;
+        }
+        await Assert.That(parent.GetProperty("name").GetString()).IsEqualTo("selected");
+        var absent = RegistryJson.Parse(await host.Client.GetByteArrayAsync("/teams?filter=teamid%3Dnull")).RootElement;
+        await Assert.That(absent.EnumerateObject()).IsEmpty();
+    }
+
+    [Test]
     [Arguments("rank", "a,d", "b,c")]
     [Arguments("rank%3Dasc", "a,d", "b,c")]
     [Arguments("rank%3Ddesc", "c,b", "d,a")]
@@ -309,7 +333,7 @@ public class RegistryQueryHttpTests
         await using var host = await QueryHost.Start();
         await host.Seed();
         using var response = await host.Client.GetAsync(
-            "/registry/things?filter=rank%3E1%2Cactive%3Dfalse&filter=name%3DbEtA&filter=name%3DAlpha");
+            "/registry/things?filter=rank%3E1,active%3Dfalse&filter=name%3DbEtA&filter=name%3DAlpha");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(Ids(await response.Content.ReadAsByteArrayAsync())).IsEqualTo("a,b");
         await Assert.That(response.Headers.GetValues("xRegistry-count").Single()).IsEqualTo("2");
@@ -357,7 +381,7 @@ public class RegistryQueryHttpTests
     {
         await using var host = await QueryHost.Start();
         await host.Seed();
-        using var first = await host.Client.GetAsync("/registry/things?limit=1&doc&inline=*");
+        using var first = await host.Client.GetAsync("/registry/things$doc?limit=1&inline=*");
         var firstMetadata = RegistryJson.Parse(await first.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(firstMetadata.GetProperty("a").GetProperty("self").GetString()).IsEqualTo("#/a");
         var next = Links(first)["next"].Target;

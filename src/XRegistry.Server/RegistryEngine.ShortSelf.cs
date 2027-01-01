@@ -42,8 +42,8 @@ public sealed partial class RegistryEngine
             throw ServerErrors.Create("unauthorized", escapedPath, "Authentication is required.");
         }
 
-        var details = escapedPath.EndsWith("$details", StringComparison.Ordinal);
-        var path = details ? escapedPath[..^8] : escapedPath;
+        var dollar = escapedPath.IndexOf('$');
+        var path = dollar < 0 ? escapedPath : escapedPath[..dollar];
         var slash = path.IndexOf('/', ShortPrefix.Length);
         var token = slash < 0 ? path[ShortPrefix.Length..] : path[ShortPrefix.Length..slash];
         if (token != "0" && (token.Length != ShortIdLength || token.Any(static character => !char.IsAsciiLetterOrDigit(character) && character is not ('-' or '_'))))
@@ -56,7 +56,7 @@ public sealed partial class RegistryEngine
             throw ServerErrors.Create("not_found", escapedPath, "The short entity identifier does not exist.");
         var xid = record.Metadata.RootElement.GetProperty("xid").GetString()!;
         var suffix = slash < 0 ? "" : path[slash..];
-        var canonical = (xid == "/" && suffix.Length != 0 ? "" : xid) + suffix + (details ? "$details" : "");
+        var canonical = (xid == "/" && suffix.Length != 0 ? "" : xid) + suffix + escapedPath[path.Length..];
         var resolved = RegistryPath.Parse(canonical);
         _ = Allowed(resolved, LoadModel(snapshot, cancellationToken).Model);
         await AuthorizeRequestAsync(action, resolved, context, cancellationToken).ConfigureAwait(false);

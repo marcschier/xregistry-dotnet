@@ -9,6 +9,45 @@ namespace XRegistry.Models.Tests;
 
 public class WotVersionResolverTests
 {
+    private const string Digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    [Test]
+    public async Task MissingProfileAllowsExactReplayButNotLiveSelectionOrDigestRanking()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("{}"));
+        var profile = WotRegistryProfiles.Read(model);
+        await Assert.That(profile).IsEqualTo(WotVersionProfile.Unknown);
+        await Assert.That(WotRegistryProfiles.Read(model, trustedLegacySemVer: true)).IsEqualTo(WotVersionProfile.SemVer);
+        var resource = Resource(("abc", Digest)) with { Profile = profile };
+        var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel);
+        var live = await Assert.That(() => WotVersionResolver.Resolve(resource, request)).Throws<RegistryException>();
+        await Assert.That(live!.Diagnostic.Code).IsEqualTo("unknown-profile");
+        await Assert.That(WotVersionResolver.Resolve(resource, request with { VersionIdPin = "abc" }).VersionId).IsEqualTo("abc");
+        var replay = request with { DigestPin = Digest };
+        await Assert.That(WotVersionResolver.Resolve(resource, replay).VersionId).IsEqualTo("abc");
+        var duplicates = Resource(("abc", Digest), ("def", Digest)) with { Profile = profile };
+        var ranking = await Assert.That(() => WotVersionResolver.Resolve(duplicates, replay)).Throws<RegistryException>();
+        await Assert.That(ranking!.Diagnostic.Code).IsEqualTo("unknown-profile");
+    }
+
+    [Test]
+    [Arguments("null", null)]
+    [Arguments("request", null)]
+    [Arguments("invalid/id", null)]
+    [Arguments(null, "sha256:0123")]
+    [Arguments(null, "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeF")]
+    [Arguments("1.0.0", Digest)]
+    public async Task ReplayValidatesOneSelectorOnlyAfterResourceLookup(string? version, string? digest)
+    {
+        var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel,
+            versionIdPin: version, digestPin: digest);
+        var absent = await Assert.That(() => WotVersionResolver.Resolve(null, request)).Throws<RegistryException>();
+        await Assert.That(absent!.Diagnostic.Code).IsEqualTo("not-found");
+        var invalid = await Assert.That(() => WotVersionResolver.Resolve(Resource(("1.0.0", Digest)), request))
+            .Throws<RegistryException>();
+        await Assert.That(invalid!.Diagnostic.Code).IsEqualTo("invalid-pin");
+    }
+
     [Test]
     public async Task VersionSelectionDoesNotClaimUnacquiredByteProvenance()
     {
@@ -50,8 +89,8 @@ public class WotVersionResolverTests
     public async Task PinsBypassFloorsAndDigestPinsChooseTheHighestMatchingVersion()
     {
         var resource = Resource(
-            ("1.0.0", "sha256:same"),
-            ("2.0.0", "sha256:same"),
+            ("1.0.0", Digest),
+            ("2.0.0", Digest),
             ("3.0.0", "sha256:other"));
 
         var versionPin = WotVersionResolver.Resolve(resource,
@@ -61,29 +100,29 @@ public class WotVersionResolverTests
         var digestPin = WotVersionResolver.Resolve(resource,
             Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel,
                 minimumVersion: "3.0.0", minimumVersionKind: WotMinimumVersionKind.ThingModel,
-                digestPin: "sha256:same"));
+                digestPin: Digest));
 
         await Assert.That(versionPin.VersionId).IsEqualTo("1.0.0");
         await Assert.That(digestPin.VersionId).IsEqualTo("2.0.0");
     }
 
     [Test]
-    public async Task MultipleThingModelTypeLinksRequireEveryExplicitFloor()
+    public async Task MultipleThingModelTypeLinksAreInvalidBeforeEvaluatingFloors()
     {
         var failure = await Assert.That(() => WotVersionResolver.Resolve(Resource(("1.0.0", "sha256:a")),
             Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModelTypeLink,
                 referencingThingDescriptionModelVersion: "2.0.0", thingModelTypeLinkCount: 2,
                 allThingModelTypeLinksHaveMinimumVersion: false))).Throws<RegistryException>()
-            ?? throw new InvalidOperationException("Expected an ambiguous-floor diagnostic.");
+            ?? throw new InvalidOperationException("Expected an invalid-type-link diagnostic.");
 
-        await Assert.That(failure.Diagnostic.Code).IsEqualTo("ambiguous-floor");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-type-link");
     }
 
     [Test]
     public async Task UnknownStickyStateDoesNotSelectTheHighestSemVer()
     {
         var resource = ResourceWithDefault(WotReferenceTargetKind.ThingModel, "1.0.0", false,
-            ("1.0.0", "sha256:a"), ("2.0.0", "sha256:b")) with
+            ("1.0.0", "sha256:a"), ("2.0.0", Digest)) with
         { DefaultVersionSticky = null };
         var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel);
 
@@ -93,7 +132,7 @@ public class WotVersionResolverTests
         await Assert.That(failure.Diagnostic.Code).IsEqualTo("unavailable");
         await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { VersionIdPin = "1.0.0" }))
             .IsEqualTo("1.0.0");
-        await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { DigestPin = "sha256:b" }))
+        await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { DigestPin = Digest }))
             .IsEqualTo("2.0.0");
     }
 
@@ -163,7 +202,7 @@ public class WotVersionResolverTests
             Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel)))
             .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected a missing-resource diagnostic.");
         var pinMismatch = await Assert.That(() => WotVersionResolver.Resolve(Resource(("1.0.0", "sha256:a")),
-            Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel, digestPin: "sha256:missing")))
+            Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel, digestPin: Digest)))
             .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected a digest-pin diagnostic.");
 
         await Assert.That(missing.Diagnostic.Code).IsEqualTo("not-found");
@@ -236,16 +275,16 @@ public class WotVersionResolverTests
     }
 
     [Test]
-    public async Task MultipleTypeLinksRaiseEveryExplicitFloorToTheTdModelVersion()
+    public async Task ExplicitFloorsDoNotPermitMultipleTypeLinks()
     {
         var failure = await Assert.That(() => WotVersionResolver.Resolve(Resource(
                 ("1.0.0", "sha256:a"), ("1.1.0", "sha256:b")),
             Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModelTypeLink,
                 minimumVersion: "1.0.0", minimumVersionKind: WotMinimumVersionKind.ThingModel,
                 referencingThingDescriptionModelVersion: "1.2.0", thingModelTypeLinkCount: 2)))
-            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected the implicit floor to apply.");
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected duplicate type links to fail.");
 
-        await Assert.That(failure.Diagnostic.Code).IsEqualTo("unsatisfied");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-type-link");
     }
 
     [Test]
@@ -505,7 +544,7 @@ public class WotVersionResolverTests
                 WotVersionResolver.Resolve(Resource((versionId, "sha256:a")), request))
             .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an invalid Version id.");
 
-        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-version");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-pin");
     }
 
     [Test]
@@ -568,22 +607,20 @@ public class WotVersionResolverTests
     }
 
     [Test]
-    public async Task MultipleTypeLinksWithoutModelVersionDoNotRequireFloors()
+    public async Task MultipleTypeLinksWithoutModelVersionAreInvalid()
     {
-        var selected = WotVersionResolver.Resolve(Resource(("1.0.0", "sha256:a"), ("1.4.0", "sha256:b")),
+        var failure = await Assert.That(() => WotVersionResolver.Resolve(Resource(("1.0.0", "sha256:a"), ("1.4.0", "sha256:b")),
             Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModelTypeLink,
-                thingModelTypeLinkCount: 2, allThingModelTypeLinksHaveMinimumVersion: false));
-
-        await Assert.That(selected.VersionId).IsEqualTo("1.4.0");
+                thingModelTypeLinkCount: 2, allThingModelTypeLinksHaveMinimumVersion: false))).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid-type-link");
     }
 
     [Test]
-    public async Task MultipleTypeLinksWithoutModelVersionStillEnforceTheirExplicitFloor()
+    public async Task SingleTypeLinkWithoutModelVersionStillEnforcesItsExplicitFloor()
     {
         var resource = Resource(("1.0.0", "sha256:a"), ("1.4.0", "sha256:b"));
         var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModelTypeLink,
-            minimumVersion: "1.2.0", minimumVersionKind: WotMinimumVersionKind.ThingModel,
-            thingModelTypeLinkCount: 2, allThingModelTypeLinksHaveMinimumVersion: false);
+            minimumVersion: "1.2.0", minimumVersionKind: WotMinimumVersionKind.ThingModel);
         var selected = WotVersionResolver.Resolve(resource, request);
         var failure = await Assert.That(() =>
                 WotVersionResolver.Resolve(resource, request with { MinimumVersion = "1.5.0" }))
@@ -605,7 +642,7 @@ public class WotVersionResolverTests
                 allThingModelTypeLinksHaveMinimumVersion: false)))
             .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected ambiguity before floor validation.");
 
-        await Assert.That(failure.Diagnostic.Code).IsEqualTo("ambiguous-floor");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-type-link");
     }
 
     private static WotVersionResource Resource(params (string VersionId, string Digest)[] versions) =>
@@ -671,6 +708,14 @@ public class WotVersionResolverTests
     public async Task CanonicalSelectionVector(string vectorId)
     {
         var vector = XRegistry.WotResolution.Testing.WotResolutionVectors.Selection(vectorId);
+        if (vector.Request.ThingModelTypeLinkCount > 1 && vector.Request.VersionIdPin is null)
+        {
+            // Retained pre-rc4 vectors allowed multiple type links and checked their floors.
+            var invalid = await Assert.That(() => WotVersionResolver.Resolve(vector.Resource, vector.Request))
+                .Throws<RegistryException>();
+            await Assert.That(invalid!.Diagnostic.Code).IsEqualTo("invalid-type-link");
+            return;
+        }
         if (vector.ExpectedError is { } expectedError)
         {
             var failure = await Assert.That(() =>

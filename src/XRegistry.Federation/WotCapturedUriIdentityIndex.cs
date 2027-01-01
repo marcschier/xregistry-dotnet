@@ -103,7 +103,7 @@ public sealed record WotCapturedUriIdentity
             throw new ArgumentException("A captured URI identity must not contain a fragment.", nameof(uri));
         }
 
-        Uri = absolute;
+        Uri = uri;
         Kind = kind;
         Target = target;
     }
@@ -133,7 +133,7 @@ public sealed record WotCapturedUriAssociation
         }
         WotReferenceUriResolver.RequireUnambiguousIpv4Host(uri);
         var path = RegistryPath.Parse(targetXid);
-        if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || path.IsDetails)
+        if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || path.HasView)
         {
             throw new ArgumentException("A captured URI association must identify a Resource or exact Version.", nameof(targetXid));
         }
@@ -162,9 +162,40 @@ public sealed class WotCapturedUriIdentityIndex
         new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<(int Source, string Kind, string WotId), List<WotCapturedResourceIdentity>> _resourceIds = [];
 
-    /// <summary>Builds associations from an owned captured graph's applicable wotid values and retained document bases.</summary>
+    internal IEnumerable<WotCapturedUriIdentity> DocumentMappings(Uri uri, FederationReadBudget budget, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        budget.ChargeWork(1L + uri.OriginalString.Length);
+        if (!_uris.TryGetValue(uri.OriginalString, out var matches)) { yield break; }
+        var hasIdentity = false;
+        foreach (var match in matches)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            if (match.Kind == WotCapturedUriIdentityKind.DocumentBase) { continue; }
+            _sources[match.Target.Source].Check(token);
+            hasIdentity = true;
+            if (match.Kind == WotCapturedUriIdentityKind.DocumentView) { yield return match; }
+        }
+        if (!hasIdentity) { throw FederationJson.Invalid("A document base alone cannot establish a Publication URI identity."); }
+    }
+
+    private void ExcludeBaseLookups(FederationReadBudget budget, CancellationToken token)
+    {
+        // Exact entry selection still needs _documentVersions, independent of URI matching.
+        foreach (var (uri, matches) in _uris)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork(1L + matches.Count);
+            matches.RemoveAll(static match => match.Kind == WotCapturedUriIdentityKind.DocumentBase);
+            if (matches.Count == 0) { _uris.Remove(uri); }
+        }
+    }
+
+    /// <summary>Builds an index from a captured graph's wotid values and explicit document access mappings.</summary>
     /// <remarks>
-    /// WoT identifiers retain Resource scope; a document base identifies its exact associated Version.
+    /// WoT identifiers retain Resource scope. A document base supports relative resolution and exact
+    /// entry selection, but is not a URI identity for the associated Version.
     /// Missing bases remain absent. Storage locators and provenance are not used to invent associations.
     /// Extra associations must be supplied from independently captured URI metadata, not closure bindings.
     /// </remarks>
@@ -212,7 +243,9 @@ public sealed class WotCapturedUriIdentityIndex
             ArgumentNullException.ThrowIfNull(association);
             associations.Add(association);
         }
-        return await CaptureAsync(associations, budget, cancellationToken).ConfigureAwait(false);
+        var result = await CaptureAsync(associations, budget, cancellationToken).ConfigureAwait(false);
+        result.ExcludeBaseLookups(budget, cancellationToken);
+        return result;
     }
 
     /// <summary>Derives target kinds and applicable WoT identifiers from captured models and metadata.</summary>
@@ -285,7 +318,7 @@ public sealed class WotCapturedUriIdentityIndex
                 var recordedUri = FederationJson.AbsoluteUri(recordedBase);
                 WotReferenceUriResolver.RequireUnambiguousIpv4Host(recordedUri);
                 if (recordedUri.Fragment.Length != 0 ||
-                    !DocumentUriReference.DocumentIdentityComparer.Equals(recordedUri, association.Uri))
+                    recordedUri.OriginalString != association.Uri.OriginalString)
                 {
                     throw FederationJson.Invalid("A document-base association does not match the retained Version base.");
                 }
@@ -334,7 +367,7 @@ public sealed class WotCapturedUriIdentityIndex
             }
             if (association.Kind == WotCapturedUriIdentityKind.WotId &&
                 (wotUri is null || wotUri.Fragment.Length != 0 || versionId is not null ||
-                 !DocumentUriReference.DocumentIdentityComparer.Equals(wotUri, association.Uri)))
+                 wotUri.OriginalString != association.Uri.OriginalString))
             {
                 throw FederationJson.Invalid("A wotid association must identify its captured WoT Resource and applicable wotid.");
             }
@@ -408,7 +441,7 @@ public sealed class WotCapturedUriIdentityIndex
             }
             source.Check(cancellationToken);
             readBudget.ChargeWork(1L + identity.Uri.OriginalString.Length);
-            var uriKey = DocumentUriReference.SerializeDocument(identity.Uri);
+            var uriKey = identity.Uri.OriginalString;
             if (!_uris.TryGetValue(uriKey, out var bucket))
             {
                 bucket = [];
@@ -593,7 +626,7 @@ public sealed class WotCapturedUriIdentityIndex
             WotReferenceUriResolver.RequireUnambiguousIpv4Host(uri);
         }
         readBudget.ChargeWork(1L + uri.OriginalString.Length);
-        if (!_uris.TryGetValue(DocumentUriReference.SerializeDocument(uri), out var matches))
+        if (!_uris.TryGetValue(uri.OriginalString, out var matches))
         {
             throw new FederationException(FederationErrorCode.NotFound,
                 "No captured Registry identity matches the resolved document URI.");

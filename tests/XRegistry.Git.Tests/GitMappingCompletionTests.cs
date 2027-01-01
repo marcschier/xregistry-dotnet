@@ -17,6 +17,142 @@ public class GitMappingCompletionTests
     private const string Item = "/documents/main/assets/item";
     private static readonly Uri Repository = new("https://git.example/completion.git");
 
+    private sealed class Destination : IGitMappingDestination
+    {
+        public Uri Repository => GitMappingCompletionTests.Repository;
+        public GitObjectSet? Objects { get; private set; }
+        public int Calls { get; private set; }
+        public bool WrongCommit { get; init; }
+
+        public ValueTask<GitObjectId> PublishAsync(GitObjectSet objects, GitObjectId commit,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Calls++;
+            Objects = objects;
+            return ValueTask.FromResult(WrongCommit
+                ? GitSnapshot.Open(objects, commit, cancellationToken: cancellationToken).RootTreeId : commit);
+        }
+    }
+
+    [Test]
+    [Arguments(GitHashAlgorithm.Sha1, "", false)]
+    [Arguments(GitHashAlgorithm.Sha256, "export/registry", false)]
+    [Arguments(GitHashAlgorithm.Sha1, "export/registry", true)]
+    [Arguments(GitHashAlgorithm.Sha256, "", true)]
+    public async Task PublicationReopensOneCompleteCommitAtTheAdvertisedPath(
+        GitHashAlgorithm algorithm, string root, bool linked)
+    {
+        var files = linked ? ExternalMapping(false) : Original();
+        files["unrelated.bin"] = [42];
+        var source = new GitDocumentTreeReader(BinaryTestData.Snapshot(algorithm, files), Repository);
+        var destination = new Destination();
+        var commit = await GitMappingPublisher.PublishAsync(source, destination, root, algorithm,
+            "Publisher", "publisher@example.invalid", DateTimeOffset.UnixEpoch);
+        await Assert.That(destination.Calls).IsEqualTo(1);
+        var set = destination.Objects!;
+        await Assert.That(set.Objects.Single(o => o.Type == GitObjectType.Commit).Id).IsEqualTo(commit);
+        var snapshot = GitSnapshot.Open(set, commit);
+        var reader = new GitDocumentTreeReader(snapshot, Repository, root);
+        await Assert.That(await reader.OpenReadAsync("unrelated.bin")).IsNull();
+        var prepared = await DirectoryMapping.PreparePublicationAsync(source);
+        var selected = prepared.Paths.ToDictionary(path => path, path => files[path], StringComparer.Ordinal);
+        await Assert.That(snapshot.RootTreeId).IsEqualTo(BinaryTestData.Snapshot(algorithm, selected, root).RootTreeId);
+        await using var mapping = await DirectoryMapping.OpenAsync(reader);
+        await Assert.That(await mapping.ValidateAsync()).IsEqualTo(prepared.Validation);
+        var alias = await mapping.ReadAsync(new(FederationOperation.Document, "/mirrors/local/assets/copy/versions/v2"));
+        await Assert.That(alias.Context.Revision).IsEqualTo(commit.ToString());
+        if (linked)
+        {
+            await Assert.That(alias.ExternalDocument.GetProperty("base").GetString())
+                .IsEqualTo("https://must-not-fetch.invalid/original/");
+            await Assert.That(alias.ExternalDocument.GetProperty("uri").GetString()).IsEqualTo("../uncaptured.json");
+        }
+        else { await Assert.That(alias.Document!.Length).IsZero(); }
+    }
+
+    [Test]
+    [Arguments("absent")]
+    [Arguments("offline-external")]
+    [Arguments("limit")]
+    [Arguments("receipt")]
+    public async Task GitPublicationRejectsIncompleteClosureAndNeverRetriesAnUnexpectedReceipt(string failure)
+    {
+        var files = failure == "offline-external" ? ExternalMapping(true) : Original();
+        if (failure == "absent") { files.Remove("documents/n0.bin"); }
+        var algorithm = GitHashAlgorithm.Sha256;
+        var source = new GitDocumentTreeReader(BinaryTestData.Snapshot(algorithm, files), Repository);
+        var destination = new Destination { WrongCommit = failure == "receipt" };
+        Task Publish() => GitMappingPublisher.PublishAsync(source, destination, "xregistry", algorithm,
+            "Publisher", "publisher@example.invalid", DateTimeOffset.UnixEpoch,
+            failure == "limit" ? new GitReadLimits { MaxObjects = 1 } : null).AsTask();
+        if (failure == "limit")
+        {
+            var error = await Assert.That(Publish).Throws<GitDataException>();
+            await Assert.That(error!.Failure).IsEqualTo(GitFailure.LimitExceeded);
+        }
+        else
+        {
+            await Failure(Publish, failure == "receipt"
+                ? FederationErrorCode.InconsistentSnapshot : FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(destination.Calls).IsEqualTo(failure == "receipt" ? 1 : 0);
+    }
+
+    [Test]
+    [Arguments("absent", FederationErrorCode.NotFound)]
+    [Arguments("unknown-type", FederationErrorCode.InvalidPackage)]
+    [Arguments("missing", FederationErrorCode.InvalidPackage)]
+    [Arguments("kind", FederationErrorCode.InvalidPackage)]
+    [Arguments("default", FederationErrorCode.InvalidPackage)]
+    [Arguments("digest", FederationErrorCode.IntegrityError)]
+    [Arguments("length", FederationErrorCode.IntegrityError)]
+    public async Task DocumentTreeReadPreservesTheSpecificGitFailure(string scenario, FederationErrorCode code)
+    {
+        var files = MappingUriFixture.ReadFailure(scenario);
+        foreach (var algorithm in new[] { GitHashAlgorithm.Sha1, GitHashAlgorithm.Sha256 })
+        {
+            var snapshot = BinaryTestData.Snapshot(algorithm, files);
+            await using var mapping = await DirectoryMapping.OpenAsync(new GitDocumentTreeReader(snapshot, Repository));
+            await Failure(() => mapping.ReadAsync(MappingUriFixture.FailureRequest(scenario)).AsTask(), code);
+        }
+    }
+
+    [Test]
+    [Arguments(GitHashAlgorithm.Sha1, "valid")]
+    [Arguments(GitHashAlgorithm.Sha256, "valid")]
+    [Arguments(GitHashAlgorithm.Sha1, "ancestor")]
+    [Arguments(GitHashAlgorithm.Sha256, "ancestor")]
+    [Arguments(GitHashAlgorithm.Sha1, "default")]
+    [Arguments(GitHashAlgorithm.Sha256, "default")]
+    public async Task GitValidatesInlineSiblingsInAnExternalVersionIndex(GitHashAlgorithm algorithm, string scenario)
+    {
+        var files = MappingUriFixture.Inline(Original(), path => path == "records/nb.json", record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() != Item + "/versions/v2") { return; }
+            if (scenario == "ancestor") { record["entity"]!["ancestorid"] = "missing"; }
+            if (scenario == "default") { record["entity"]!["isdefault"] = true; }
+        });
+        await Assert.That(files.ContainsKey("indexes/n6.json")).IsTrue();
+        await Assert.That(files.ContainsKey("records/nb.json")).IsFalse();
+        var snapshot = BinaryTestData.Snapshot(algorithm, files);
+        await using var mapping = await DirectoryMapping.OpenAsync(new GitDocumentTreeReader(snapshot, Repository));
+        var request = new FederationReadRequest(FederationOperation.Document, Item + "/versions/v1");
+        if (scenario != "valid")
+        {
+            await Failure(() => mapping.ReadAsync(request).AsTask(), FederationErrorCode.InvalidPackage);
+            return;
+        }
+        var result = await mapping.ReadAsync(request);
+        await Assert.That(result.Context.Revision).IsEqualTo(snapshot.CommitId.ToString());
+        using var input = result.Document!.OpenRead();
+        using var buffer = new MemoryStream();
+        await input.CopyToAsync(buffer);
+        await Assert.That(buffer.ToArray().SequenceEqual(files["documents/n1.bin"])).IsTrue();
+        var empty = await mapping.ReadAsync(new(FederationOperation.Document, Item + "/versions/v2"));
+        await Assert.That(empty.Document!.Length).IsEqualTo(0L);
+    }
+
     [Test]
     [Arguments("ambiguous", FederationErrorCode.Ambiguous)]
     [Arguments("late-invalid", FederationErrorCode.InvalidPackage)]
@@ -51,12 +187,8 @@ public class GitMappingCompletionTests
         }
     }
 
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task GitBackedExternalDescriptorsAndOneHopAliasesRetainContextAndClosureRules(bool offline)
-    {
-        var files = MappingUriFixture.Rewrite(Original(), record =>
+    private static Dictionary<string, byte[]> ExternalMapping(bool offline) =>
+        MappingUriFixture.Rewrite(Original(), record =>
         {
             var xid = record["entity"]?["xid"]?.GetValue<string>();
             if (xid == "/") { record["snapshot"]!["completeness"] = offline ? "offline-complete" : "linked"; }
@@ -71,7 +203,13 @@ public class GitMappingCompletionTests
                 };
             }
         });
-        var snapshot = BinaryTestData.Snapshot(GitHashAlgorithm.Sha256, files);
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task GitBackedExternalDescriptorsAndOneHopAliasesRetainContextAndClosureRules(bool offline)
+    {
+        var snapshot = BinaryTestData.Snapshot(GitHashAlgorithm.Sha256, ExternalMapping(offline));
         await using var mapping = await DirectoryMapping.OpenAsync(new GitDocumentTreeReader(snapshot, Repository,
             requestedRevision: "refs/heads/pinned"));
         var request = new FederationReadRequest(FederationOperation.Document, "/mirrors/local/assets/copy/versions/v2");
@@ -188,9 +326,13 @@ public class GitMappingCompletionTests
         using var pack = new MemoryStream(Fixtures.Pack(algorithm, "snapshot"));
         var objects = GitObjectReader.ReadPack(pack, algorithm);
         await TestAssert.Fails(() => GitSnapshot.Open(objects, GitObjectId.Parse(algorithm, Fixtures.Id(algorithm, "binary"))),
-            GitFailure.UnsupportedFormat);
+            GitFailure.MalformedData);
         await TestAssert.Fails(() => GitSnapshot.Open(objects, GitObjectId.Parse(algorithm, Fixtures.Id(algorithm, "root"))),
-            GitFailure.UnsupportedFormat);
+            GitFailure.MalformedData);
+        var blobTag = Object(algorithm, GitObjectType.Tag,
+            Encoding.ASCII.GetBytes("object " + Fixtures.Id(algorithm, "binary") + "\ntype blob\ntag blob-tag\n\nfixture\n"));
+        var tagged = GitObjectSet.Create(algorithm, objects.Objects.Append(blobTag));
+        await TestAssert.Fails(() => GitSnapshot.Open(tagged, blobTag.Id), GitFailure.MalformedData);
         var tag = Object(algorithm, GitObjectType.Tag,
             Encoding.ASCII.GetBytes("object " + Fixtures.Id(algorithm, "binary") + "\ntype commit\ntag wrong-type\n\nfixture\n"));
         var extended = GitObjectSet.Create(algorithm, objects.Objects.Append(tag));

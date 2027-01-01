@@ -9,7 +9,7 @@ using XRegistry.Server;
 
 namespace XRegistry.Federation;
 
-internal sealed record DeploymentTargetObservation(DeploymentGrant Grant, string State, bool HasDocument,
+internal sealed record DeploymentTargetObservation(DeploymentGrant Grant, string State,
     DeploymentMode? Mode, DeploymentPrecondition? Precondition);
 
 internal sealed class DeploymentTargetPreconditions(RegistryEngine engine, DeploymentPreconditions tokens, TimeSpan tokenLifetime)
@@ -41,7 +41,12 @@ internal sealed class DeploymentTargetPreconditions(RegistryEngine engine, Deplo
             foreach (var name in readable)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var present = attributes.TryGetProperty(name, out var value);
+                var present = attributes.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null;
+                if (!present)
+                {
+                    value = target.Definition.Attributes[name].DefaultValue;
+                    present = value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+                }
                 values.Add(name, RegistryJson.Create(writer =>
                 {
                     writer.WriteStartObject();
@@ -78,7 +83,7 @@ internal sealed class DeploymentTargetPreconditions(RegistryEngine engine, Deplo
             target.CanReplace && grant.Scope.Modes.Contains(DeploymentMode.Replace) ? DeploymentMode.Replace : null;
         var precondition = mode is { } selected ? tokens.Issue(Scope(grant.Owner, path, selected), target.Fingerprint, tokenLifetime) : null;
         var state = target.HasVersion ? "version_present" : target.HasResource ? "version_absent" : "resource_absent";
-        return (new(grant, state, target.HasDocument, mode, precondition), target);
+        return (new(grant, state, mode, precondition), target);
     }
 
     internal async ValueTask<DateTimeOffset> CheckAsync(IRegistrySnapshot snapshot, DeploymentStage stage, string token,
@@ -92,7 +97,7 @@ internal sealed class DeploymentTargetPreconditions(RegistryEngine engine, Deplo
         {
             target = await ReadStateAsync(snapshot, grant, stage.Target, context, cancellationToken).ConfigureAwait(false);
         }
-        catch (RegistryException exception) when (exception.Diagnostic.Code is "validation_error" or "not_available" or
+        catch (RegistryException exception) when (exception.Diagnostic.Code is "validation_error" or "not_found" or "not_available" or
             "unknown_group_type" or "unknown_resource_type")
         {
             throw new RegistryException(new("stale_precondition", "/token", "The guarded target is no longer available for deployment."), exception);

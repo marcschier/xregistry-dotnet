@@ -20,6 +20,7 @@ namespace XRegistry.Bindings.OpcUa.Server;
 /// <param name="MetaEpoch">The final Resource Meta epoch, when defined for this event.</param>
 /// <param name="Changed">The source changed-name set, when present.</param>
 /// <param name="DeprecationTransition">The commit-time deprecation change, when applicable.</param>
+/// <param name="TxId">The interaction's transaction ID, when supplied.</param>
 public sealed record OpcUaRegistryEventRouteRequest(
     string Type,
     string Id,
@@ -29,7 +30,13 @@ public sealed record OpcUaRegistryEventRouteRequest(
     uint? Epoch,
     uint? MetaEpoch,
     IReadOnlyList<string>? Changed,
-    RegistryDeprecationTransition? DeprecationTransition);
+    RegistryDeprecationTransition? DeprecationTransition,
+    string? TxId)
+{
+    /// <summary>For a deletion, the nearest surviving ancestor's canonical XID, or null for the Server Object.</summary>
+    /// <remarks>Only applies to deleted events. The source identity still names the removed Object.</remarks>
+    public string? DeletionNotifierXid { get; internal init; }
+}
 
 /// <summary>Native event type, source identity and surviving notifier for one xRegistry event.</summary>
 /// <param name="EventType">The concrete companion-model EventType NodeId.</param>
@@ -49,7 +56,8 @@ public interface IOpcUaRegistryEventRouteResolver
 {
     /// <summary>
     /// Resolves a concrete EventType, pre-delete source identity where needed, a surviving notifier and safe
-    /// Changed names. For a `.deprecated` event, select the native deprecated or undeprecated EventType from
+    /// Changed names. For a `.deleted` event use the batch's <see cref="OpcUaRegistryEventRouteRequest.DeletionNotifierXid"/>
+    /// to select the notifier, not the pre-delete parent. For a `.deprecated` event, select the native deprecated or undeprecated EventType from
     /// the captured transition, not from the entity's state at delivery.
     /// </summary>
     ValueTask<OpcUaRegistryEventRoute> ResolveAsync(
@@ -60,15 +68,95 @@ public interface IOpcUaRegistryEventRouteResolver
 /// <summary>Reports committed Core event batches as native OPC UA event notifications.</summary>
 /// <remarks>
 /// The route resolver owns AddressSpace identity and notifier topology. The sink validates each complete batch
-/// before reporting, keeps Core event IDs stable across redelivery, and omits CorrelationId because the base
-/// operation response does not return it.
+/// before reporting, keeps Core event IDs stable across redelivery and maps the Core transaction ID to TxId.
 /// </remarks>
 public sealed class OpcUaRegistryEventSink : IRegistryEventSink
 {
+    private const string CompanionNamespaceUri = "http://opcfoundation.org/UA/xRegistry/";
     private readonly ISystemContext _context;
     private readonly string _eventSourceUrl;
     private readonly IOpcUaRegistryEventRouteResolver _routeResolver;
     private readonly Action<ISystemContext, NodeState, BaseEventState> _report;
+    private BaseObjectState? AttachedRegistry { get; init; }
+
+    /// <summary>Installs the read-only EventSourceUrl Property and creates the sink for the same Registry.</summary>
+    /// <remarks>Call during AddressSpace construction, before registering the Registry subtree and
+    /// root notifier with the NodeManager. Supply the client-facing Registry root, not a UA endpoint.
+    /// The caller allocates a unique Property NodeId in a server-owned namespace.</remarks>
+    public static OpcUaRegistryEventSink Attach(ISystemContext context, BaseObjectState registry,
+        NodeId propertyId, Uri eventSourceUrl, IOpcUaRegistryEventRouteResolver routeResolver)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        var sink = new OpcUaRegistryEventSink(context, eventSourceUrl, routeResolver) { AttachedRegistry = registry };
+        var namespaces = context.NamespaceUris ??
+            throw new ArgumentException("The server NamespaceArray is required.", nameof(context));
+        if (registry.NodeId.IsNull || propertyId.IsNull || propertyId == registry.NodeId ||
+            propertyId.NamespaceIndex == 0 || string.IsNullOrEmpty(namespaces.GetString(propertyId.NamespaceIndex)))
+        {
+            throw new ArgumentException("A distinct server-owned EventSourceUrl NodeId is required.", nameof(propertyId));
+        }
+        var index = namespaces.GetIndex(CompanionNamespaceUri);
+        if (index is <= 0 or > ushort.MaxValue)
+        {
+            throw new ArgumentException("Register the xRegistry companion namespace first.", nameof(context));
+        }
+        var name = new QualifiedName("EventSourceUrl", (ushort)index);
+        var children = new List<BaseInstanceState>();
+        registry.GetChildren(context, children);
+        if (children.Any(child => child.NodeId == propertyId || child.BrowseName == name))
+        {
+            throw new ArgumentException("The Registry already has this Property identity.", nameof(registry));
+        }
+        var property = PropertyState<string>.With<VariantBuilder>(registry, sink._eventSourceUrl);
+        property.NodeId = propertyId;
+        property.BrowseName = name;
+        property.DisplayName = new LocalizedText(name.Name);
+        property.ReferenceTypeId = ReferenceTypeIds.HasProperty;
+        property.TypeDefinitionId = VariableTypeIds.PropertyType;
+        property.DataType = DataTypeIds.String;
+        property.ValueRank = ValueRanks.Scalar;
+        property.AccessLevel = AccessLevels.CurrentRead;
+        property.UserAccessLevel = AccessLevels.CurrentRead;
+        registry.AddChild(property);
+        registry.EventNotifier |= EventNotifiers.SubscribeToEvents;
+        registry.AddReferenceIfMissing(ReferenceTypeIds.HasNotifier, true, ObjectIds.Server);
+        return sink;
+    }
+
+    /// <summary>Adds a direct HasNotifier edge and enables event monitoring on both Objects.</summary>
+    /// <remarks>Call under the NodeManager lock for Registry to Group, Group to logical Resource and
+    /// logical Resource to exact Version. Collection folders do not replace these edges.</remarks>
+    public static void LinkNotifier(ISystemContext context, BaseObjectState parent, BaseObjectState child)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(parent);
+        ArgumentNullException.ThrowIfNull(child);
+        if (parent.NodeId.IsNull || child.NodeId.IsNull)
+        {
+            throw new ArgumentException("Both event notifiers require assigned NodeIds.");
+        }
+        var ancestors = new Stack<NodeState>();
+        var visited = new HashSet<NodeId>();
+        ancestors.Push(parent);
+        while (ancestors.TryPop(out var current))
+        {
+            if (current.NodeId == child.NodeId)
+            {
+                throw new ArgumentException("A HasNotifier edge cannot introduce a cycle.", nameof(child));
+            }
+            if (!visited.Add(current.NodeId)) { continue; }
+            var links = new List<NodeState.Notifier>();
+            current.GetNotifiers(context, links, ReferenceTypeIds.HasNotifier, true);
+            foreach (var link in links)
+            {
+                if (link.Node is { } ancestor) { ancestors.Push(ancestor); }
+            }
+        }
+        parent.EventNotifier |= EventNotifiers.SubscribeToEvents;
+        child.EventNotifier |= EventNotifiers.SubscribeToEvents;
+        parent.AddNotifier(context, ReferenceTypeIds.HasNotifier, false, child);
+        child.AddNotifier(context, ReferenceTypeIds.HasNotifier, true, parent);
+    }
 
     /// <summary>Creates a sink for the exact RegistryType EventSourceUrl and its AddressSpace route resolver.</summary>
     public OpcUaRegistryEventSink(
@@ -93,7 +181,48 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
     }
 
     /// <inheritdoc />
-    public async ValueTask PublishAsync(RegistryEventBatch batch, CancellationToken cancellationToken = default)
+    public ValueTask PublishAsync(RegistryEventBatch batch, CancellationToken cancellationToken = default) =>
+        PublishCoreAsync(batch, null, _report, cancellationToken);
+
+    /// <summary>Queues events for one monitored item without broadcasting them. The host checks
+    /// notifier reachability and event access, then authorizes each Changed name, including removed
+    /// names. Denying one name omits the entire field, not the notification.</summary>
+    /// <remarks>Use instead of broadcast for subscriber-specific disclosure. The host must coordinate
+    /// item lifetime and transfers during delivery. The SDK still evaluates the item's filter.</remarks>
+    public ValueTask PublishToAsync(RegistryEventBatch batch, IEventMonitoredItem item,
+        Func<IUserIdentity, OpcUaRegistryEventRouteRequest, NodeState, bool> canDeliver,
+        Func<IUserIdentity, OpcUaRegistryEventRouteRequest, string, bool> canDisclose,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        ArgumentNullException.ThrowIfNull(canDeliver);
+        ArgumentNullException.ThrowIfNull(canDisclose);
+        cancellationToken.ThrowIfCancellationRequested();
+        var session = item.Session ?? throw new InvalidOperationException("The monitored item has no active Session.");
+        var identity = item.EffectiveIdentity ?? throw new InvalidOperationException("The monitored item has no effective identity.");
+        return PublishCoreAsync(batch, Select, Queue, cancellationToken);
+
+        OpcUaRegistryEventRoute? Select(OpcUaRegistryEventRouteRequest request, OpcUaRegistryEventRoute route)
+        {
+            if (!canDeliver(identity, request, route.Notifier)) { return null; }
+            return route.DisclosedChanged is { } names && !names.All(name => canDisclose(identity, request, name))
+                ? route with { DisclosedChanged = null } : route;
+        }
+
+        void Queue(ISystemContext context, NodeState notifier, BaseEventState notification)
+        {
+            if (!ReferenceEquals(item.Session, session) || !ReferenceEquals(item.EffectiveIdentity, identity))
+            {
+                throw new InvalidOperationException("The monitored item's Session or effective identity changed during delivery.");
+            }
+            item.QueueEvent(notification);
+        }
+    }
+
+    private async ValueTask PublishCoreAsync(RegistryEventBatch batch,
+        Func<OpcUaRegistryEventRouteRequest, OpcUaRegistryEventRoute, OpcUaRegistryEventRoute?>? select,
+        Action<ISystemContext, NodeState, BaseEventState> report,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(batch);
         cancellationToken.ThrowIfCancellationRequested();
@@ -103,7 +232,8 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         }
 
         var parsedEvents = ParseBatch(batch);
-        var resolved = new List<(OpcUaRegistryEventRoute Route, BaseEventState Event)>(parsedEvents.Count);
+        var resolved = new List<OpcUaRegistryEventRoute>(parsedEvents.Count);
+        var createdResources = new Dictionary<string, OpcUaRegistryEventRoute>(StringComparer.Ordinal);
         foreach (var parsed in parsedEvents)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -113,13 +243,43 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
                 route = route with { DisclosedChanged = disclosedChanged.ToArray() };
             }
             ValidateRoute(parsed, route);
-            resolved.Add((route, CreateEvent(parsed.Request, route, parsed.NativeEventId)));
+            if (parsed is { Entity: RegistryEventEntity.Resource, Action: RegistryEventAction.Created })
+            {
+                createdResources.Add(parsed.CanonicalSubject, route);
+            }
+            resolved.Add(route);
         }
 
-        foreach (var item in resolved)
+        if (createdResources.Count != 0)
+        {
+            for (var index = 0; index < parsedEvents.Count; index++)
+            {
+                var item = parsedEvents[index];
+                if (item is not { Entity: RegistryEventEntity.Version, Action: RegistryEventAction.Created }) { continue; }
+                var path = RegistryPath.Parse(item.CanonicalSubject);
+                var owner = RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!).ToXid();
+                var version = resolved[index];
+                if (createdResources.TryGetValue(owner, out var resource) &&
+                    (resource.SourceNode == version.SourceNode || resource.SourceName == version.SourceName))
+                {
+                    throw InvalidBatch("A created Resource and its first Version require distinct SourceNode and SourceName values.");
+                }
+            }
+        }
+
+        var pending = new List<(NodeState Notifier, BaseEventState Event)>(resolved.Count);
+        for (var index = 0; index < resolved.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            _report(_context, item.Route.Notifier, item.Event);
+            var parsed = parsedEvents[index];
+            var route = select is null ? resolved[index] : select(parsed.Request, resolved[index]);
+            if (route is null) { continue; }
+            pending.Add((route.Notifier, CreateEvent(parsed.Request, route, parsed.NativeEventId)));
+        }
+        foreach (var item in pending)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            report(_context, item.Notifier, item.Event);
         }
     }
 
@@ -133,27 +293,33 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
 
         var events = new List<ParsedEvent>(root.GetArrayLength());
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var typeSubjects = new HashSet<(string Type, string Subject)>();
-        var lifecycleSubjects = new HashSet<string>(StringComparer.Ordinal);
-        DateTimeOffset? legacyInteractionTime = null;
+        var actions = new Dictionary<(string Subject, bool Deprecation), RegistryEventAction>();
+        var transient = new HashSet<string>(StringComparer.Ordinal);
         string? payloadTime = null;
-        var index = 0;
+        var omittedUpdates = 0;
         foreach (var element in root.EnumerateArray())
         {
-            var parsed = ParseEvent(element, batch.CorrelationId, batch.DeprecationTransitions);
-            if (!ids.Add(parsed.Request.Id))
+            var entry = RegistryChangeEvent.ReadStructuredEvent(element, batch.CorrelationId);
+            if (!string.Equals(entry.Source, _eventSourceUrl, StringComparison.Ordinal))
             {
-                throw InvalidBatch($"The event batch contains duplicate id '{parsed.Request.Id}'.");
+                throw InvalidBatch("The event source must exactly match the configured absolute EventSourceUrl.");
             }
-            if (parsed.UsesLegacyContextTime)
+            if (!ids.Add(entry.Id))
             {
-                if (legacyInteractionTime is { } time && parsed.Request.Time != time)
+                throw InvalidBatch($"The event batch contains duplicate id '{entry.Id}'.");
+            }
+            var deprecation = entry.Action == RegistryEventAction.Deprecated;
+            var key = (entry.CanonicalSubject, deprecation);
+            if (!actions.TryAdd(key, entry.Action))
+            {
+                // Core reports the created/pruned pair. UA reports only final outcomes for surviving subjects.
+                if (entry.Entity != RegistryEventEntity.Version || entry.Action != RegistryEventAction.Deleted ||
+                    actions[key] != RegistryEventAction.Created || !transient.Add(entry.CanonicalSubject))
                 {
-                    throw InvalidBatch("Legacy events from one interaction must have the same UTC time.");
+                    throw InvalidBatch("An interaction contains conflicting event types for one subject.");
                 }
-                legacyInteractionTime ??= parsed.Request.Time;
             }
-            if (parsed.PayloadTime is { } eventPayloadTime)
+            if (entry.InteractionTime is { } eventPayloadTime)
             {
                 if (payloadTime is not null && ScalarValues.CompareTimestamps(eventPayloadTime, payloadTime) != 0)
                 {
@@ -161,157 +327,71 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
                 }
                 payloadTime ??= eventPayloadTime;
             }
-
-            var subject = CanonicalSubject(parsed.Path);
-            if (!typeSubjects.Add((parsed.Request.Type, subject)))
+            if (!DateTimeOffset.TryParse(entry.InteractionTime ?? entry.Time, CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal, out var time))
             {
-                throw InvalidBatch("An interaction cannot contain duplicate event types for one subject.");
+                throw InvalidBatch("A context or payload timestamp representable as an OPC UA UTC time is required.");
             }
-            if (parsed.Type.Action is "created" or "updated" or "deleted" &&
-                !lifecycleSubjects.Add(subject))
+            if (batch.DeprecationTransitions.TryGetValue(entry.Id, out var transition) != deprecation)
             {
-                throw InvalidBatch("An interaction cannot contain multiple lifecycle events for one subject.");
+                throw InvalidBatch("Deprecation events require a matching commit-time transition.");
             }
-            events.Add(parsed with { OriginalIndex = index++ });
+            var unavailable = batch.UnavailableDefaultEpochs.Contains(entry.Id);
+            if (unavailable)
+            {
+                if (entry.Entity != RegistryEventEntity.Resource || entry.Action != RegistryEventAction.Updated)
+                {
+                    throw InvalidBatch("Only a Resource update can lack a default Version epoch.");
+                }
+                omittedUpdates++;
+            }
+            var request = new OpcUaRegistryEventRouteRequest(entry.Type, entry.Id, _eventSourceUrl, entry.Subject,
+                time, OptionalUInt32(entry.Payload, "epoch"), OptionalUInt32(entry.Payload, "meta.epoch"),
+                entry.Changed, deprecation ? transition : null, entry.Transaction);
+            events.Add(new(request, entry.Entity, entry.Action, entry.CanonicalSubject, DecodeEventId(entry.Id), unavailable));
         }
 
-        if (events.Count(static item => item.Request.DeprecationTransition.HasValue) !=
-            batch.DeprecationTransitions.Count)
+        if (omittedUpdates != batch.UnavailableDefaultEpochs.Count ||
+            events.Count(static item => item.Request.DeprecationTransition.HasValue) != batch.DeprecationTransitions.Count)
         {
-            throw InvalidBatch("The event batch has deprecation transitions without matching events.");
+            throw InvalidBatch("The event batch has native event context without matching events.");
         }
-        if (events.Any(static item => item.Type.Action == "deleted"))
+        if (events.Any(item => item.Request.Time != events[0].Request.Time))
         {
-            events = events.OrderByDescending(static item => item.DependencyDepth)
-                .ThenBy(static item => item.OriginalIndex).ToList();
+            throw InvalidBatch("Native events from one interaction must have the same UTC time.");
+        }
+        events.RemoveAll(item => item.Unavailable || transient.Contains(item.CanonicalSubject));
+        if (events.Any(static item => item.Action == RegistryEventAction.Deleted))
+        {
+            var deleted = events.Where(static item => item.Action == RegistryEventAction.Deleted)
+                .Select(static item => item.CanonicalSubject).ToHashSet(StringComparer.Ordinal);
+            for (var index = 0; index < events.Count; index++)
+            {
+                var item = events[index];
+                if (item.Action != RegistryEventAction.Deleted) { continue; }
+                var survivor = SurvivingNotifier(RegistryPath.Parse(item.CanonicalSubject), deleted);
+                events[index] = item with { Request = item.Request with { DeletionNotifierXid = survivor } };
+            }
+            events = events.OrderByDescending(static item => item.Entity switch
+            {
+                RegistryEventEntity.Version => 3,
+                RegistryEventEntity.Resource => 2,
+                RegistryEventEntity.Group => 1,
+                _ => 0
+            }).ToList();
         }
         return events;
     }
 
-    private static string CanonicalSubject(RegistryPath path) => path.Kind switch
+    private static string? SurvivingNotifier(RegistryPath path, HashSet<string> deleted)
     {
-        RegistryPathKind.Group => RegistryPath.ForGroup(path.GroupType!, path.GroupId!).ToXid(),
-        RegistryPathKind.Resource => RegistryPath.ForResource(
-            path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!).ToXid(),
-        RegistryPathKind.Version => RegistryPath.ForVersion(
-            path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!, path.VersionId!).ToXid(),
-        RegistryPathKind.Registry => "/",
-        RegistryPathKind.Model => "/model",
-        RegistryPathKind.ModelSource => "/modelsource",
-        RegistryPathKind.Capabilities => "/capabilities",
-        _ => throw InvalidBatch("The event subject does not have a canonical identity.")
-    };
-
-    private ParsedEvent ParseEvent(JsonElement element, string correlationId,
-        IReadOnlyDictionary<string, RegistryDeprecationTransition> deprecationTransitions)
-    {
-        if (element.ValueKind != JsonValueKind.Object)
-        {
-            throw InvalidBatch("Each event must be a JSON object.");
-        }
-        if (RequiredString(element, "specversion") != "1.0")
-        {
-            throw InvalidBatch("The OPC UA event sink requires CloudEvents 1.0.");
-        }
-        _ = RegistryChangeEvent.ReadStructuredDataContentType(element);
-
-        var typeName = RequiredString(element, "type");
-        var type = ParseType(typeName);
-        var id = RequiredString(element, "id");
-        if (id.Length == 0)
-        {
-            throw InvalidBatch("An event id must not be empty.");
-        }
-        var nativeEventId = DecodeEventId(id);
-
-        var sourceUrl = RequiredString(element, "source");
-        if (!IsValidSourceUrl(sourceUrl) ||
-            !string.Equals(sourceUrl, _eventSourceUrl, StringComparison.Ordinal))
-        {
-            throw InvalidBatch("The event source must exactly match the configured absolute EventSourceUrl.");
-        }
-
-        var subject = RequiredString(element, "subject");
-        var path = ParseSubject(type, subject);
-        string? normalizedContextTime = null;
-        if (RegistryChangeEvent.HasCloudEventAttribute(element, "time") &&
-            !ScalarValues.TryTimestamp(RequiredString(element, "time"), out normalizedContextTime))
-        {
-            throw InvalidBatch("The CloudEvent context time is not a valid timestamp.");
-        }
-
-        var hasTransaction = RegistryChangeEvent.HasCloudEventAttribute(element, "xregtxid");
-        var hasLegacyCorrelation = RegistryChangeEvent.HasCloudEventAttribute(element, "xregcorrelationid");
-        if (hasTransaction && RequiredString(element, "xregtxid") != correlationId ||
-            hasLegacyCorrelation && RequiredString(element, "xregcorrelationid") != correlationId)
-        {
-            throw InvalidBatch("Every event correlation identifier must match its committed batch.");
-        }
-
-        uint? epoch = null;
-        uint? metaEpoch = null;
-        string[]? changed = null;
-        string? payloadTime = null;
-        var hasStructuredIdentity = false;
-        if (element.TryGetProperty("data", out var data))
-        {
-            if (data.ValueKind != JsonValueKind.Object)
-            {
-                throw InvalidBatch("Event data must be a JSON object.");
-            }
-            hasStructuredIdentity = hasTransaction || !hasLegacyCorrelation ||
-                data.TryGetProperty("action", out _) || data.TryGetProperty("registry", out _) ||
-                data.TryGetProperty("xid", out _);
-            if (hasStructuredIdentity)
-            {
-                CheckIdentity("action", typeName);
-                CheckIdentity("registry", sourceUrl);
-                CheckIdentity("xid", subject);
-            }
-
-            if (data.TryGetProperty("txid", out _) != hasTransaction ||
-                hasTransaction && RequiredString(data, "txid") != correlationId)
-            {
-                throw InvalidBatch("Event data field 'txid' disagrees with the committed event context.");
-            }
-
-            if (data.TryGetProperty("time", out _) &&
-                !ScalarValues.TryTimestamp(RequiredString(data, "time"), out payloadTime))
-            {
-                throw InvalidBatch("Event data field 'time' is not a valid xRegistry timestamp.");
-            }
-
-            epoch = OptionalUInt32(data, "epoch");
-            metaEpoch = OptionalUInt32(data, "meta.epoch");
-            changed = ReadChangedNames(data, type.Entity == "resource");
-        }
-        else if (hasTransaction || !hasLegacyCorrelation)
-        {
-            throw InvalidBatch("A structured xRegistry event requires its payload.");
-        }
-
-        if (!DateTimeOffset.TryParse(normalizedContextTime ?? payloadTime, CultureInfo.InvariantCulture,
-                DateTimeStyles.RoundtripKind, out var time))
-        {
-            throw InvalidBatch("A context or payload timestamp representable as an OPC UA UTC time is required.");
-        }
-        ValidateOptionalFields(type, epoch, metaEpoch, changed);
-        var hasTransition = deprecationTransitions.TryGetValue(id, out var transition);
-        if ((type.Action == "deprecated") != hasTransition)
-        {
-            throw InvalidBatch("Deprecation events require a matching commit-time transition.");
-        }
-        return new(new(typeName, id, _eventSourceUrl, subject, time, epoch, metaEpoch,
-            changed is null ? null : Array.AsReadOnly(changed), hasTransition ? transition : null),
-            type, path, DependencyDepth(path), 0, nativeEventId, payloadTime, !hasStructuredIdentity);
-
-        void CheckIdentity(string name, string expected)
-        {
-            if (RequiredString(data, name) != expected)
-            {
-                throw InvalidBatch($"Event data field '{name}' disagrees with the committed event context.");
-            }
-        }
+        if (deleted.Contains("/")) { return null; }
+        if (path.GroupId is null) { return "/"; }
+        var group = RegistryPath.ForGroup(path.GroupType!, path.GroupId).ToXid();
+        if (deleted.Contains(group)) { return "/"; }
+        if (path.ResourceId is null) { return group; }
+        var resource = RegistryPath.ForResource(path.GroupType!, path.GroupId, path.ResourceType!, path.ResourceId).ToXid();
+        return deleted.Contains(resource) ? group : resource;
     }
 
     private static byte[] DecodeEventId(string id)
@@ -332,89 +412,6 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         return bytes;
     }
 
-    private static void ValidateOptionalFields(EventType type, uint? epoch, uint? metaEpoch, string[]? changed)
-    {
-        var hasEpoch = (type.Entity is "registry" or "group" or "resource" or "version") &&
-            (type.Action is "created" or "updated");
-        var hasMetaEpoch = type.Entity == "resource" && (type.Action is "created" or "updated");
-        if (epoch.HasValue != hasEpoch || metaEpoch.HasValue != hasMetaEpoch)
-        {
-            throw InvalidBatch("The event has missing or forbidden Epoch fields.");
-        }
-        if (changed is not null &&
-            (type.Action != "updated" || type.Entity is "model" or "modelsource"))
-        {
-            throw InvalidBatch("Changed is only defined on eligible updated events.");
-        }
-    }
-
-    private static RegistryPath ParseSubject(EventType type, string subject)
-    {
-        RegistryPath path;
-        try
-        {
-            path = RegistryPath.Parse(subject);
-        }
-        catch (RegistryException exception)
-        {
-            throw InvalidBatch("The event subject is not a valid xRegistry xid.", exception);
-        }
-
-        var expected = type.Entity switch
-        {
-            "registry" => RegistryPathKind.Registry,
-            "model" => RegistryPathKind.Model,
-            "modelsource" => RegistryPathKind.ModelSource,
-            "capabilities" => RegistryPathKind.Capabilities,
-            "group" => RegistryPathKind.Group,
-            "resource" => RegistryPathKind.Resource,
-            "version" => RegistryPathKind.Version,
-            _ => throw InvalidBatch("The event type has no xRegistry subject kind.")
-        };
-        if (path.Kind != expected || path.IsDetails)
-        {
-            throw InvalidBatch("The event subject does not match its canonical type.");
-        }
-        return path;
-    }
-
-    private static EventType ParseType(string type)
-    {
-        const string prefix = "io.xregistry.";
-        if (!type.StartsWith(prefix, StringComparison.Ordinal))
-        {
-            throw InvalidBatch("The event type is not a canonical xRegistry event type.");
-        }
-        var parts = type[prefix.Length..].Split('.');
-        if (parts.Length != 2)
-        {
-            throw InvalidBatch("The event type is not a canonical xRegistry event type.");
-        }
-        var valid = (parts[0], parts[1]) switch
-        {
-            ("registry", "created" or "updated" or "deleted") => true,
-            ("model", "updated") => true,
-            ("modelsource", "updated") => true,
-            ("capabilities", "updated") => true,
-            ("group", "created" or "updated" or "deprecated" or "deleted") => true,
-            ("resource", "created" or "updated" or "deprecated" or "deleted") => true,
-            ("version", "created" or "updated" or "deleted") => true,
-            _ => false
-        };
-        return valid ? new(parts[0], parts[1]) :
-            throw InvalidBatch("The event type is not a canonical xRegistry event type.");
-    }
-
-    private static string RequiredString(JsonElement element, string name)
-    {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String ||
-            value.GetString() is not { } text)
-        {
-            throw InvalidBatch($"The event field '{name}' must be a string.");
-        }
-        return text;
-    }
-
     private static uint? OptionalUInt32(JsonElement data, string name)
     {
         if (!data.TryGetProperty(name, out var value))
@@ -428,45 +425,23 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         return result;
     }
 
-    private static string[]? ReadChangedNames(JsonElement data, bool resource)
-    {
-        const string name = "changed";
-        if (!data.TryGetProperty(name, out var value))
-        {
-            return null;
-        }
-        if (value.ValueKind != JsonValueKind.Array)
-        {
-            throw InvalidBatch($"Event data field '{name}' must be a string array.");
-        }
-        var result = new List<string>();
-        var distinct = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in value.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } text ||
-                !RegistryInteractionEvents.IsChangedAttributeName(text, resource) || !distinct.Add(text))
-            {
-                throw InvalidBatch($"Event data field '{name}' contains an invalid or duplicate name.");
-            }
-            result.Add(text);
-        }
-        return result.ToArray();
-    }
-
-    private static int DependencyDepth(RegistryPath path) => path.Kind switch
-    {
-        RegistryPathKind.Version => 3,
-        RegistryPathKind.Resource => 2,
-        RegistryPathKind.Group => 1,
-        _ => 0
-    };
-
-    private static void ValidateRoute(ParsedEvent parsed, OpcUaRegistryEventRoute route)
+    private void ValidateRoute(ParsedEvent parsed, OpcUaRegistryEventRoute route)
     {
         if (route is null || route.EventType.IsNull || route.SourceNode.IsNull ||
             string.IsNullOrEmpty(route.SourceName) || route.Notifier is null)
         {
             throw InvalidBatch("The event route is missing its EventType, source identity or surviving notifier.");
+        }
+        if (parsed.Action == RegistryEventAction.Deleted && AttachedRegistry is { } registry)
+        {
+            var valid = parsed.Request.DeletionNotifierXid switch
+            {
+                null => route.Notifier.NodeId == ObjectIds.Server,
+                "/" => ReferenceEquals(route.Notifier, registry),
+                _ => route.Notifier.NodeId != ObjectIds.Server && route.Notifier.NodeId != registry.NodeId &&
+                    route.Notifier.NodeId != route.SourceNode
+            };
+            if (!valid) { throw InvalidBatch("The deletion route does not identify the surviving notifier."); }
         }
 
         var allowedChanged = parsed.Request.Changed;
@@ -505,6 +480,10 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         time.Value = new DateTimeUtc(request.Time.UtcDateTime);
         AddProperty(eventState, "SourceUrl", new Variant(request.SourceUrl), DataTypeIds.String);
         AddProperty(eventState, "Subject", new Variant(request.Subject), DataTypeIds.String);
+        if (request.TxId is { } txId)
+        {
+            AddProperty(eventState, "TxId", new Variant(txId), DataTypeIds.String);
+        }
         if (request.Epoch is { } epoch)
         {
             AddProperty(eventState, "Epoch", new Variant(epoch), DataTypeIds.UInt32);
@@ -544,7 +523,7 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
 
     private static string GetEventSourceUrl(Uri sourceUrl)
     {
-        if (!sourceUrl.IsAbsoluteUri || sourceUrl.UserInfo.Length != 0 || sourceUrl.Query.Length != 0 ||
+        if (!sourceUrl.IsAbsoluteUri || sourceUrl.Host.Length == 0 || sourceUrl.UserInfo.Length != 0 || sourceUrl.Query.Length != 0 ||
             sourceUrl.Fragment.Length != 0 || !sourceUrl.IsWellFormedOriginalString())
         {
             throw new ArgumentException("EventSourceUrl must be an absolute credential-free Registry-root URL.",
@@ -553,26 +532,17 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         return sourceUrl.OriginalString;
     }
 
-    private static bool IsValidSourceUrl(string sourceUrl) =>
-        Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri) &&
-        uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0 &&
-        uri.IsWellFormedOriginalString();
-
     private static void ReportEvent(ISystemContext context, NodeState notifier, BaseEventState eventState) =>
         notifier.ReportEvent(context, eventState);
 
     private static InvalidDataException InvalidBatch(string message, Exception? inner = null) =>
         new(message, inner);
 
-    private sealed record EventType(string Entity, string Action);
-
     private sealed record ParsedEvent(
         OpcUaRegistryEventRouteRequest Request,
-        EventType Type,
-        RegistryPath Path,
-        int DependencyDepth,
-        int OriginalIndex,
+        RegistryEventEntity Entity,
+        RegistryEventAction Action,
+        string CanonicalSubject,
         byte[] NativeEventId,
-        string? PayloadTime,
-        bool UsesLegacyContextTime);
+        bool Unavailable);
 }

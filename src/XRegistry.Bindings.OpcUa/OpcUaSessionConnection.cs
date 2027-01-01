@@ -46,6 +46,32 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
     internal OpcUaFederationTarget Target { get; }
     internal NodeId VerifiedSessionId { get; }
 
+    /// <summary>Checks enabled capabilities and caller-specific indicators without dispatching a mutation.</summary>
+    /// <remarks>Supply the mapped Variable, File or Method owner. For label operations supply the entity,
+    /// not its label container. A positive observation is not a grant; the Server rechecks each write.</remarks>
+    public async ValueTask<bool> CanWriteAsync(NodeId target, OpcUaWriteOperation operation,
+        CancellationToken cancellationToken = default)
+    {
+        if (target.IsNull) { throw new ArgumentException("A mapped target is required.", nameof(target)); }
+        if (!Enum.IsDefined(operation)) { throw new ArgumentOutOfRangeException(nameof(operation)); }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Session.SessionId != VerifiedSessionId)
+        {
+            throw new FederationException(FederationErrorCode.Unavailable, "The verified Registry Session has changed.");
+        }
+        if (Session.Endpoint?.SecurityMode != MessageSecurityMode.SignAndEncrypt) { return false; }
+        try
+        {
+            using var capabilities = await Reader.ReadCapabilitiesAsync(RegistryRoot, cancellationToken).ConfigureAwait(false);
+            return await Adapter.CanWriteAsync(target, operation, capabilities.RootElement, VerifiedSessionId, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (FederationException error) when (error.Code is FederationErrorCode.PolicyDenied or FederationErrorCode.NotFound)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Discovers endpoints, applies caller policy, connects, maps the root, and checks Core version.</summary>
     public static ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
         ApplicationConfiguration configuration, ITelemetryContext telemetry, IUserIdentity userIdentity,
@@ -104,7 +130,7 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
         OpenAsync(target, configuration, telemetry, userIdentity, registryType, isPermitted,
             isSupportedTransportProfile, isSupportedSpecVersion, maxRememberedEventSubscriptionIds,
             resourceUrlMapping, wildcardPropertyMapping, bindingNameDomainMapping,
-            modelSourceProperty: null, cancellationToken);
+            modelSourceProperty: null, cancellationToken: cancellationToken);
 
     /// <summary>Opens a Session with explicit domain mappings, including the optional authored ModelSource Property.</summary>
     public static async ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
@@ -116,6 +142,8 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
         Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping,
         Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping,
         string? modelSourceProperty,
+        Func<NodeId, string, NodeId?>? collectionReference = null,
+        Func<NodeId, RegistryJson?>? resolvedModelSource = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -168,12 +196,13 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
             if (serverArray.Count == 0 ||
                 !string.Equals(serverArray[0], serverApplicationUri, StringComparison.Ordinal))
             {
-                throw new FederationException(FederationErrorCode.PolicyDenied,
+                throw new FederationException(FederationErrorCode.IntegrityError,
                     "The connected Session ServerArray does not match the selected endpoint's Server Application URI.");
             }
             var reader = new OpcUaRegistryReader(adapter, resourceUrlMapping: resourceUrlMapping,
                 wildcardPropertyMapping: wildcardPropertyMapping, bindingNameDomainMapping: bindingNameDomainMapping,
-                modelSourceProperty: modelSourceProperty);
+                modelSourceProperty: modelSourceProperty, collectionReference: collectionReference,
+                resolvedModelSource: resolvedModelSource);
             var root = await reader.VerifyRootAsync(target, cancellationToken).ConfigureAwait(false);
             var specVersion = await reader.ReadSpecVersionAsync(root, isSupportedSpecVersion, cancellationToken)
                 .ConfigureAwait(false);

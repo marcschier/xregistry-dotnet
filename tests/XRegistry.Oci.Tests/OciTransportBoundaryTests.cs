@@ -15,6 +15,58 @@ namespace XRegistry.Oci.Tests;
 public class OciTransportBoundaryTests
 {
     [Test]
+    public async Task OwnedDistributionHttpsSeparatesRepositoryAndExternalAuthority()
+    {
+        var loopback = OciRepository.Parse("oci://127.0.0.1/team/catalog");
+        using var denied = new OciDistributionClient(loopback, new RegistryHttpConnectionPolicy(loopback.Origin, allowPrivateOrigin: true));
+        await Check.Error(() => denied.OpenManifestAsync("release").AsTask(), FederationErrorCode.Unavailable);
+
+        if (Environment.GetEnvironmentVariable("XREGISTRY_TEST_REPOSITORY_PORT") is not { } port) { return; }
+        var repository = OciRepository.Parse($"oci://10.47.83.1:{port}/team/catalog");
+        var other = OciRepository.Parse($"oci://10.47.83.1:{Environment.GetEnvironmentVariable("XREGISTRY_TEST_UNTRUSTED_PORT")}/team/catalog");
+        using var untrusted = new OciDistributionClient(other, new RegistryHttpConnectionPolicy(other.Origin, allowPrivateOrigin: true));
+        var failure = await Assert.That(async () => await untrusted.OpenManifestAsync("release")).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(failure.InnerException is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }).IsTrue();
+        var policy = new RegistryHttpConnectionPolicy(repository.Origin, allowPrivateOrigin: true);
+        using var anonymous = new OciDistributionClient(repository, policy);
+        await Check.Error(() => anonymous.OpenManifestAsync("release").AsTask(), FederationErrorCode.PolicyDenied);
+        var destinations = new List<string>();
+        using var transport = new OciDistributionClient(repository, policy, new()
+        {
+            AuthorizationProvider = (uri, _) =>
+            {
+                if (!policy.IsOriginAllowed(uri) || !uri.AbsolutePath.StartsWith("/v2/team/catalog/", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("OCI credentials requested outside the selected repository.");
+                }
+                destinations.Add(uri.AbsolutePath);
+                return ValueTask.FromResult<AuthenticationHeaderValue?>(new("Bearer", "oci-fixture"));
+            }
+        });
+        const string digest = "sha256:e562cc019db9f5cb554d77b7cdd6b0e0640c1fd7a045e36b1b164879a24ac87d";
+        await using var manifest = await transport.OpenManifestAsync("release");
+        await Assert.That(manifest!.MediaType).IsEqualTo(GraphFixture.Index);
+        await using var blob = await transport.OpenBlobAsync(digest);
+        using var reader = new StreamReader(blob!.Content);
+        await Assert.That(await reader.ReadToEndAsync()).IsEqualTo("{\"type\":\"number\"}\n");
+        await Check.Error(() => transport.OpenManifestAsync("redirect").AsTask(), FederationErrorCode.PolicyDenied);
+        const string version = OciDocumentTests.Sample + "/versions/v2";
+        var layout = MemoryLayout.Load();
+        var approved = new Uri(repository.Origin, "/external");
+        GraphFixture.LinkedExternalDocumentUrl(layout, version, approved.AbsoluteUri);
+        await using var linked = await OciSnapshot.OpenLayoutAsync(layout, "linked");
+        await Check.Error(() => linked.ReadAsync(new(FederationOperation.Document, version)).AsTask(), FederationErrorCode.Unavailable);
+        var descriptor = await linked.ReadExternalDocumentDescriptorAsync(version);
+        var destination = new Uri(descriptor.ExternalDocument.GetProperty("url").GetString()!);
+        await Assert.That(destination.AbsoluteUri).IsEqualTo(approved.AbsoluteUri);
+        using var external = new RegistryHttpConnectionPolicy(approved, allowPrivateOrigin: true).CreateClient();
+        await Assert.That(await external.GetStringAsync(destination)).IsEqualTo("external");
+        await Assert.That(destinations.SequenceEqual(["/v2/team/catalog/manifests/release",
+            "/v2/team/catalog/blobs/" + digest, "/v2/team/catalog/manifests/redirect"], StringComparer.Ordinal)).IsTrue();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task CancelledOciReadDoesNotAcceptDataOrEof(bool eof)

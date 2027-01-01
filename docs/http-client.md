@@ -22,6 +22,18 @@ Document copying streams through a pooled bounded buffer. A failed copy can
 leave partial destination bytes, so download files through staging when atomic
 local publication is needed.
 
+Append `$details`, `$doc` or `$bare` to the path to select a metadata view.
+For example, use `/$doc` for the Registry's Document view. A `filter` value in
+`query` represents one expression, so the client encodes commas as data.
+To combine expressions, supply `filterGroups` instead. The client joins the
+expressions in each group with literal commas (AND) and sends a separate
+`filter` parameter for each group (OR).
+
+```csharp
+using var teams = await client.SendAsync(HttpMethod.Get, "teams",
+    filterGroups: [["name=a,b", "description=x&y"], ["name=other"]]);
+```
+
 The transport defaults to identity encoding and rejects unexpected compressed
 bodies. Set `EnableContentDecoding` to negotiate strictly framed gzip,
 zlib-wrapped deflate and Brotli with encoded, decoded and coding-work bounds.
@@ -248,26 +260,27 @@ The public Core `Encode` and `Decode` methods require an explicit
   entity/model validation; the server still validates and authorizes the write.
 - `Response` preserves read-only metadata, including `xid`, `self`, `isdefault`,
   `epoch`, and collection counts. Ordinary HTTP fields and unmodeled response
-  control fields `xRegistry-count`, `xRegistry-xregcorrelationid`, and
+  control fields `xRegistry-count`, `xRegistry-txid`, `xRegistry-detailsurl` and
   `xRegistry-commit-outcome` remain available through `Headers` rather than
   becoming entity attributes.
 
-Decode `xRegistry-xregcorrelationid` with `RegistryHeaderEncoding.Decode`
+Decode `xRegistry-txid` with `RegistryHeaderEncoding.Decode`
 before comparing it with the interaction ID in an event. A custom backend's
 interaction ID can contain characters that require HTTP header encoding.
 
 The event correlation header has the same name as a projected
-`xregcorrelationid` attribute. When a Document mutation returns an interaction
+`txid` attribute. When a Document mutation returns an interaction
 ID, the server puts that ID in the header even if the attribute has another
 value. A model-aware decoder can interpret the ID as the attribute. A wildcard
 model can also cause that attribute or a `count` attribute to be omitted during
 header decoding. Read these attributes from `$details` instead. The binding
 does not yet define how to distinguish the correlation and attribute values.
 
-When the bundled ASP.NET Core server reports an unknown commit outcome, or a
-generation conflict or confirmed commit followed by a cleanup failure,
-`xRegistry-commit-outcome` reports `unknown`, `not-committed` or `committed`,
-respectively. Those responses instruct the caller not to retry automatically.
+The bundled ASP.NET Core server returns the prepared success response when
+cleanup fails after a confirmed mutation. If the backend did not prepare a
+response, `xRegistry-commit-outcome: committed` identifies that outcome.
+An unknown outcome or a generation conflict with cleanup failure uses
+`unknown` or `not-committed`, respectively. Do not retry these errors automatically.
 Other errors with attached cleanup failures retain their original HTTP or
 disconnect behavior and may not include this header. Other servers can define
 different response contracts.
@@ -434,7 +447,7 @@ server's exact JSON numeric spelling rather than adding a second normalization
 scheme.
 
 Inline `<resource>` and `<resource>base64` metadata are always rejected for
-streamed requests, even when null. Metadata views (`$details`), collections,
+streamed requests, even when null. Metadata views (`$details`, `$doc`, `$bare`), collections,
 Meta paths, documentless Resource models, mismatched Resource collection names,
 and unsupported methods are rejected before credentials, stream reads or
 dispatch. A non-null `<resource>url` requires an empty **seekable** stream so

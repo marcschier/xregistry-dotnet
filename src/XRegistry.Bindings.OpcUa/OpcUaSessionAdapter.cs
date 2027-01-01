@@ -108,44 +108,139 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
             }
         }
 
-        object identifier;
-        switch (nodeId.IdType)
+        return OpcUaExternalNodeId.FromExpandedNodeId(nodeId, serverApplicationUri, namespaceUri);
+    }
+
+    /// <summary>Reads the qualified Resource and Version identifiers from an exact local document
+    /// Version by following inverse Organizes and HasComponent in the same Session.</summary>
+    public async ValueTask<(RegistryId ResourceId, RegistryId VersionId)> ReadVersionIdentityAsync(
+        NodeId version, OpcUaResourceTypeBinding binding, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (version.IsNull || binding.IsMetadataOnly)
         {
-            case IdType.Numeric when nodeId.TryGetValue(out uint numeric):
-                identifier = numeric;
-                break;
-            case IdType.String when nodeId.TryGetValue(out string? text) && text is not null:
-                identifier = text;
-                break;
-            case IdType.Guid when nodeId.TryGetValue(out Guid guid):
-                identifier = guid;
-                break;
-            case IdType.Opaque when nodeId.TryGetValue(out ByteString opaque):
-                identifier = opaque.ToArray();
-                break;
-            default:
-                throw new FederationException(FederationErrorCode.InvalidPackage,
-                    "The ExpandedNodeId identifier does not match its OPC UA identifier type.");
+            throw new ArgumentException("An exact document Version and document Resource mapping are required.");
         }
-        return new(serverApplicationUri, namespaceUri, nodeId.IdType, identifier);
+        cancellationToken.ThrowIfCancellationRequested();
+        var source = session.SessionId;
+        var namespaces = namespaceUris is not null && namespaceSession == source ? namespaceUris :
+            await ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+        RequireFileSession(source);
+        var companion = namespaces.GetIndex("http://opcfoundation.org/UA/xRegistry/");
+        if (companion is <= 0 or > ushort.MaxValue)
+        {
+            throw Invalid("The Server does not declare the xRegistry namespace.");
+        }
+        var name = await ReadAttributeAsync(version, Attributes.BrowseName, source, cancellationToken).ConfigureAwait(false);
+        if (!name.TryGetValue(out QualifiedName versionName) || versionName.NamespaceIndex != companion ||
+            versionName.Name is not { } versionId || !RegistryId.IsValid(versionId))
+        {
+            throw Invalid("The Version has no valid xRegistry-qualified identifier.");
+        }
+        var versions = await ParentAsync(version, ReferenceTypeIds.Organizes).ConfigureAwait(false);
+        if (versions.BrowseName != new QualifiedName("Versions", (ushort)companion))
+        {
+            throw Invalid("The Version must be organized by the qualified Versions component.");
+        }
+        var container = Local(versions.NodeId);
+        var resource = await ParentAsync(container, ReferenceTypeIds.HasComponent).ConfigureAwait(false);
+        if (Local(resource.NodeId) == version || resource.BrowseName.NamespaceIndex != companion ||
+            resource.BrowseName.Name is not { } resourceId || !RegistryId.IsValid(resourceId))
+        {
+            throw Invalid("The logical Resource must be distinct and have an xRegistry-qualified identifier.");
+        }
+        var definitions = await BrowseOnce(version, BrowseDirection.Forward, ReferenceTypeIds.HasTypeDefinition,
+            cancellationToken, source).ConfigureAwait(false);
+        if (definitions.Count != 1 || !definitions[0].IsForward ||
+            definitions[0].ReferenceTypeId != ReferenceTypeIds.HasTypeDefinition ||
+            definitions[0].NodeClass != NodeClass.ObjectType ||
+            definitions[0].NodeId.ServerIndex != 0 || Local(definitions[0].NodeId) != Local(resource.TypeDefinition))
+        {
+            throw Invalid("The Version and logical Resource must share one local ResourceType.");
+        }
+        await CheckTypeAsync(Local(versions.TypeDefinition), binding.ResourceVersionsType).ConfigureAwait(false);
+        await CheckTypeAsync(Local(resource.TypeDefinition), binding.ResourceType).ConfigureAwait(false);
+        return (RegistryId.Parse(resourceId), RegistryId.Parse(versionId));
+
+        async ValueTask<ReferenceDescription> ParentAsync(NodeId node, NodeId reference)
+        {
+            var parents = await BrowseOnce(node, BrowseDirection.Inverse, reference, cancellationToken, source)
+                .ConfigureAwait(false);
+            if (parents.Count != 1 || parents[0].IsForward || parents[0].ReferenceTypeId != reference ||
+                parents[0].NodeClass != NodeClass.Object || parents[0].NodeId.ServerIndex != 0 ||
+                parents[0].TypeDefinition.IsNull || parents[0].TypeDefinition.ServerIndex != 0 ||
+                Local(parents[0].NodeId) == node)
+            {
+                throw Invalid("Expected one distinct local Object on the inverse Version ownership path.");
+            }
+            return parents[0];
+        }
+
+        async ValueTask CheckTypeAsync(NodeId actual, NodeId expected)
+        {
+            if (!await IsTypeOrSubtypeAsync(actual, expected, NodeClass.ObjectType, cancellationToken,
+                    expectedSession: source).ConfigureAwait(false) ||
+                !await IsConcreteObjectTypeAsync(actual, cancellationToken).ConfigureAwait(false))
+            {
+                throw Invalid("The Version ownership path has an unexpected or abstract ObjectType.");
+            }
+            RequireFileSession(source);
+        }
     }
 
     /// <inheritdoc />
     public async ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken)
     {
+        var initialSession = session.SessionId;
+        var nodeClass = await ReadAttributeAsync(node, Attributes.NodeClass, initialSession, cancellationToken)
+            .ConfigureAwait(false);
+        if (!nodeClass.TryGetValue(out int actualClass) || actualClass != (int)NodeClass.Object)
+        {
+            throw Invalid("The OPC UA Registry root must be an Object.");
+        }
         var definitions = await BrowseOnce(node, BrowseDirection.Forward, ReferenceTypeIds.HasTypeDefinition,
-            cancellationToken).ConfigureAwait(false);
-        if (definitions.Count == 0)
+            cancellationToken, initialSession).ConfigureAwait(false);
+        if (definitions.Count != 1 || definitions[0].NodeClass != NodeClass.ObjectType ||
+            definitions[0].NodeId.ServerIndex != 0)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The OPC UA Registry root must have one local ObjectType TypeDefinition.");
+        }
+        var type = Local(definitions[0].NodeId);
+        var abstractAttribute = await ReadAttributeAsync(type, Attributes.IsAbstract, initialSession, cancellationToken)
+            .ConfigureAwait(false);
+        if (!abstractAttribute.TryGetValue(out bool isAbstract) || isAbstract ||
+            !await IsTypeOrSubtypeAsync(type, registryType, NodeClass.ObjectType, cancellationToken,
+                expectedSession: initialSession).ConfigureAwait(false))
+        {
+            throw Invalid("The OPC UA Registry root must have a concrete RegistryType or subtype.");
+        }
+        return true;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<bool> IsConcreteObjectTypeAsync(NodeId type, CancellationToken cancellationToken)
+    {
+        var initialSession = session.SessionId;
+        var nodeClass = await ReadAttributeAsync(type, Attributes.NodeClass, initialSession, cancellationToken)
+            .ConfigureAwait(false);
+        if (!nodeClass.TryGetValue(out int actualClass) || actualClass != (int)NodeClass.ObjectType)
         {
             return false;
         }
-        if (definitions.Count != 1 || definitions[0].NodeClass != NodeClass.ObjectType)
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The OPC UA Registry root must have one ObjectType TypeDefinition.");
-        }
-        return await IsTypeOrSubtypeAsync(Local(definitions[0].NodeId), registryType, cancellationToken)
+        var attribute = await ReadAttributeAsync(type, Attributes.IsAbstract, initialSession, cancellationToken)
             .ConfigureAwait(false);
+        return attribute.TryGetValue(out bool isAbstract) && !isAbstract;
+    }
+
+    private async ValueTask<Variant> ReadAttributeAsync(NodeId target, uint attribute, NodeId initialSession,
+        CancellationToken cancellationToken)
+    {
+        var response = await InvokeAsync(() => session.ReadAsync(new RequestHeader(), 0, TimestampsToReturn.Neither,
+            [new ReadValueId { NodeId = target, AttributeId = attribute }], cancellationToken)).ConfigureAwait(false);
+        RequireFileSession(initialSession);
+        return Single(response.Results, static value => value.StatusCode, response.DiagnosticInfos, response.ResponseHeader)
+            .WrappedValue;
     }
 
     /// <inheritdoc />
@@ -159,15 +254,29 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         IsTypeOrSubtypeAsync(actualType, declaredType, NodeClass.ReferenceType, cancellationToken);
 
     private async ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
-        NodeClass nodeClass, CancellationToken cancellationToken)
+        NodeClass nodeClass, CancellationToken cancellationToken, QualifiedName? requiredType = null,
+        NodeId? expectedSession = null)
     {
         var current = actualType;
         var visited = new HashSet<NodeId>();
+        if (requiredType is not null)
+        {
+            if (current == declaredType) { return false; }
+            var response = await InvokeAsync(() => session.ReadAsync(new RequestHeader(), 0, TimestampsToReturn.Neither,
+                [new ReadValueId { NodeId = current, AttributeId = Attributes.BrowseName }], cancellationToken)).ConfigureAwait(false);
+            if (expectedSession is { } id) { RequireFileSession(id); }
+            var result = Single(response.Results, static value => value.StatusCode, response.DiagnosticInfos, response.ResponseHeader);
+            if (!result.WrappedValue.TryGetValue(out QualifiedName name))
+            {
+                throw Invalid("The OPC UA type has no qualified BrowseName.");
+            }
+            if (name == requiredType) { requiredType = null; }
+        }
         for (var depth = 0; depth < MaxSubtypeDepth && !current.IsNull; depth++)
         {
             if (current == declaredType)
             {
-                return true;
+                return requiredType is null;
             }
             if (!visited.Add(current))
             {
@@ -175,7 +284,7 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
                     $"The OPC UA {nodeClass} hierarchy contains a cycle.");
             }
             var parents = await BrowseOnce(current, BrowseDirection.Inverse, ReferenceTypeIds.HasSubtype,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, expectedSession).ConfigureAwait(false);
             if (parents.Count == 0)
             {
                 if (nodeClass == NodeClass.ReferenceType && current != ReferenceTypeIds.References)
@@ -195,7 +304,15 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
                 throw new FederationException(FederationErrorCode.InvalidPackage,
                     $"The OPC UA {nodeClass} hierarchy contains a supertype of a different NodeClass.");
             }
+            if (expectedSession is not null && parents[0].NodeId.ServerIndex != 0)
+            {
+                throw Invalid("The OPC UA type hierarchy must be local to the verified Session.");
+            }
             current = Local(parents[0].NodeId);
+            if (requiredType is not null && parents[0].BrowseName == requiredType && current != declaredType)
+            {
+                requiredType = null;
+            }
         }
         if (!current.IsNull)
         {
@@ -208,9 +325,11 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
     /// <inheritdoc />
     public async ValueTask<OpcUaBrowsePage> BrowseAsync(NodeId node, CancellationToken cancellationToken)
     {
+        var identity = session.SessionId;
         var response = await InvokeAsync(() => session.BrowseAsync(new RequestHeader(), new ViewDescription(), maxReferencesPerNode,
             [Describe(node, BrowseDirection.Forward, ReferenceTypeIds.HierarchicalReferences)],
             cancellationToken)).ConfigureAwait(false);
+        RequireBrowseSession(identity, response.Results, response.DiagnosticInfos, response.ResponseHeader);
         return await ToPageAsync(response.Results, response.DiagnosticInfos, response.ResponseHeader)
             .ConfigureAwait(false);
     }
@@ -219,8 +338,10 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
     public async ValueTask<OpcUaBrowsePage> BrowseNextAsync(byte[] continuationPoint, bool release,
         CancellationToken cancellationToken)
     {
+        var identity = session.SessionId;
         var response = await InvokeAsync(() => session.BrowseNextAsync(new RequestHeader(), release,
             [new ByteString(continuationPoint)], cancellationToken)).ConfigureAwait(false);
+        RequireBrowseSession(identity, response.Results, response.DiagnosticInfos, response.ResponseHeader);
         if (release)
         {
             _ = Single(response.Results, static result => result.StatusCode,
@@ -229,6 +350,24 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         }
         return await ToPageAsync(response.Results, response.DiagnosticInfos, response.ResponseHeader,
             continuationPoint).ConfigureAwait(false);
+    }
+
+    private void RequireBrowseSession(NodeId identity, ArrayOf<BrowseResult> results,
+        ArrayOf<DiagnosticInfo> diagnostics, ResponseHeader? header)
+    {
+        if (session.SessionId == identity) { return; }
+        namespaceUris = null;
+        try
+        {
+            _ = Single(results, static result => result.StatusCode, diagnostics, header);
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The OPC UA Session changed during Browse.");
+        }
+        catch (FederationException failure) when (results.ToArray()?.Any(static result => result.ContinuationPoint.Length != 0) == true)
+        {
+            RetainUnavailableContinuation(failure);
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -265,8 +404,10 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         {
             var failure = new FederationException(FederationErrorCode.InvalidPackage,
                 "FileType Open returned an unexpected output count.");
+            if (writable) { throw failure; }
             try
             {
+                RequireFileSession(sourceSession);
                 await CloseAsync(file, handle, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception closeFailure)
@@ -356,6 +497,34 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         return output;
     }
 
+    /// <inheritdoc />
+    public async ValueTask<bool> TryExportNamespaceAsync(NodeId file, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = session.SessionId;
+        var references = await BrowseOnce(file, BrowseDirection.Forward, ReferenceTypeIds.HasComponent,
+            cancellationToken, identity).ConfigureAwait(false);
+        var methods = references.Where(static reference => reference.NodeClass == NodeClass.Method &&
+            reference.BrowseName.NamespaceIndex == 0 && reference.BrowseName.Name == BrowseNames.ExportNamespace).ToArray();
+        if (methods.Length == 0) { return false; }
+        if (methods.Length != 1 || methods[0].NodeId.ServerIndex != 0)
+        {
+            throw new FederationException(methods.Length != 1 ? FederationErrorCode.Ambiguous : FederationErrorCode.InvalidPackage,
+                "ExportNamespace must identify one local Method.");
+        }
+        RequireMutationSecurity(cancellationToken);
+        if (namespaceUris is null || namespaceSession != identity)
+        {
+            _ = await ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+        }
+        RequireFileSession(identity);
+        RequireMutationSecurity(cancellationToken);
+        var output = await CallAsync(file, Local(methods[0].NodeId), [], cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
+        RequireNoFileOutputs(output, BrowseNames.ExportNamespace);
+        return true;
+    }
+
     private async ValueTask<IReadOnlyList<Variant>> CallFileMethodAsync(NodeId file, string methodBrowseName,
         Variant[] input, bool mutation, CancellationToken cancellationToken)
     {
@@ -429,7 +598,7 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         }
     }
 
-    private static void RetainUnavailableContinuation(Exception failure) =>
+    internal static void RetainUnavailableContinuation(Exception failure) =>
         failure.Data["OpcUa.ContinuationReleaseFailure"] = new FederationException(
             FederationErrorCode.Unavailable,
             "The OPC UA continuation cannot be released in a replacement Session.");
@@ -581,6 +750,47 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         }
 
         return values.ToArray();
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<ExtensionObject?> ReadCapabilitiesSnapshotAsync(NodeId variable, NodeId dataType,
+        CancellationToken cancellationToken)
+    {
+        var identity = session.SessionId;
+        var declared = await ReadAttributeAsync(variable, Attributes.DataType, identity, cancellationToken)
+            .ConfigureAwait(false);
+        if (declared.AsBoxedObject() is not NodeId actual || actual != dataType)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "CapabilitiesSnapshot does not declare the selected DataType.");
+        }
+        Variant result;
+        try
+        {
+            result = await ReadAttributeAsync(variable, Attributes.Value, identity, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FederationException error) when (error.InnerException is ServiceResultException status &&
+            (status.StatusCode == StatusCodes.BadEncodingLimitsExceeded || status.StatusCode == StatusCodes.BadNotSupported ||
+             status.StatusCode == StatusCodes.BadNoData || status.StatusCode == StatusCodes.BadWaitingForInitialData ||
+             status.StatusCode == StatusCodes.BadNotReadable))
+        {
+            return null;
+        }
+        if (result.AsBoxedObject() is not ExtensionObject value)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "CapabilitiesSnapshot requires a scalar ExtensionObject.");
+        }
+        var types = await BrowseOnce(Local(value.TypeId), BrowseDirection.Inverse, ReferenceTypeIds.HasEncoding,
+            cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
+        if (types.Count != 1 || types[0].NodeClass != NodeClass.DataType || Local(types[0].NodeId) != dataType ||
+            types[0].BrowseName != new QualifiedName("CapabilitiesSnapshotDataType", dataType.NamespaceIndex))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The snapshot encoding does not identify the selected CapabilitiesSnapshotDataType.");
+        }
+        return value;
     }
 
     /// <inheritdoc />
@@ -967,11 +1177,13 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
             var value when value == StatusCodes.BadNodeIdUnknown.CodeBits ||
                 value == StatusCodes.BadNotFound.CodeBits => FederationErrorCode.NotFound,
             var value when value == StatusCodes.BadUserAccessDenied.CodeBits ||
+                value == StatusCodes.BadSecurityModeInsufficient.CodeBits ||
                 value == StatusCodes.BadSecurityChecksFailed.CodeBits => FederationErrorCode.PolicyDenied,
             var value when value == StatusCodes.BadInvalidArgument.CodeBits => FederationErrorCode.InvalidPackage,
             var value when value == StatusCodes.BadContinuationPointInvalid.CodeBits =>
                 FederationErrorCode.InconsistentSnapshot,
-            var value when value == StatusCodes.BadTooManyOperations.CodeBits ||
+            var value when value == StatusCodes.BadNoContinuationPoints.CodeBits ||
+                value == StatusCodes.BadTooManyOperations.CodeBits ||
                 value == StatusCodes.BadEncodingLimitsExceeded.CodeBits => FederationErrorCode.LimitExceeded,
             _ => FederationErrorCode.Unavailable
         };

@@ -20,6 +20,10 @@ public sealed record ProducerViewOptions
     internal ProducerViewOptions Capture(RegistryModel model, RegistryPath path)
     {
         ArgumentNullException.ThrowIfNull(Inline);
+        if (DocumentView && path.View is RegistryView.Bare or RegistryView.Details)
+        {
+            throw Invalid("bad_request", "Only one view indicator can be selected.");
+        }
         if (Inline.Count > 64 || Inline.Sum(value => value?.Length ?? 0) > 8192)
         {
             throw new FederationException(FederationErrorCode.LimitExceeded, "The inline expression budget was exceeded.");
@@ -68,7 +72,11 @@ public sealed record ProducerViewOptions
                 throw Invalid("bad_inline", "The inline path is unknown, non-inlineable, or traverses an entity ID.");
             }
         }
-        return this with { Inline = Array.AsReadOnly(inline.Distinct(StringComparer.Ordinal).ToArray()) };
+        return this with
+        {
+            DocumentView = DocumentView || path.View == RegistryView.Document,
+            Inline = Array.AsReadOnly(inline.Distinct(StringComparer.Ordinal).ToArray())
+        };
     }
 
     internal static bool Includes(IReadOnlyList<string> inline, string name, bool configuration = false) =>

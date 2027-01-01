@@ -44,7 +44,7 @@ public class ProducerModelValidationEvidenceTests
         await Assert.That(api.Metadata.GetProperty("compatibilityvalidatedreason").GetString())
             .IsEqualTo("The read-only producer received no captured compatibility validation outcome.");
         await Assert.That(api.Metadata.GetProperty("domain").GetProperty("formatvalidated").GetString()).IsEqualTo("opaque");
-        var doc = await view.ReadAsync(path, new ProducerViewOptions { DocumentView = true });
+        var doc = await view.ReadAsync(RegistryPath.Parse(path.PathWithoutView + "$doc"));
         foreach (var name in new[] { "formatvalidated", "formatvalidatedreason", "compatibilityvalidated", "compatibilityvalidatedreason" })
         {
             await Assert.That(doc.Metadata.TryGetProperty(name, out _)).IsFalse();
@@ -76,7 +76,7 @@ public class ProducerModelValidationEvidenceTests
             .IsEqualTo("Captured compatibility was not checked.");
         await Assert.That(source.Reads.Count).IsEqualTo(2);
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Entity && read.Target == "/gs/g")).IsEqualTo(1);
-        var doc = await view.ReadAsync(path, new ProducerViewOptions { DocumentView = true });
+        var doc = await view.ReadAsync(RegistryPath.Parse(path.PathWithoutView + "$doc"));
         await Assert.That(doc.Metadata.TryGetProperty("formatvalidated", out _)).IsFalse();
         await Assert.That(doc.Metadata.TryGetProperty("compatibilityvalidated", out _)).IsFalse();
         await Assert.That(source.Reads.Any(r => r.Operation == FederationOperation.Document)).IsFalse();

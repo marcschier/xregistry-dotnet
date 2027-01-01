@@ -15,10 +15,11 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
     private readonly IDocumentTreeReader _reader;
     private readonly NativeRegistryContext _selectedContext;
     private readonly FederationReadBudget _budget;
-    private readonly Dictionary<string, TreeFileReference> _allocations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TreeFileReference> _allocations = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TreeObject> _objects = new(StringComparer.Ordinal);
     private readonly Dictionary<TreeInlineReference, TreeObject> _inlineObjects = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, byte[]> _documents = new(StringComparer.Ordinal);
+    private Dictionary<string, byte[]>? _publicationFiles;
     private readonly TreeObject _root;
     private readonly RegistryModel _model;
     private readonly DocumentTreeModelValidation _modelValidation;
@@ -37,11 +38,14 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         _modelValidation = modelValidation;
         Context = new(selected.Binding, selected.Source, selected.Revision, selected.IsImmutable, rootHash)
         {
+            RegistryUri = FederationSyntax.RegistryIdentity(root.Entity),
+            RootIdentityChecked = true,
             RootPath = selected.RootPath,
             RequestedRevision = selected.RequestedRevision,
             CatalogOrigin = selected.CatalogOrigin,
             FileOrigin = fileOrigin
         };
+        Context.CheckIdentity(selected.RegistryUri);
         _objects.Add("registry.json", root);
         _allocations.Add("registry.json", new("registry", "/", "registry.json", 0, rootHash));
     }
@@ -54,11 +58,14 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
     public RegistryModel Model => _model;
 
     /// <summary>Captures registry.json once and compiles only its captured, include-resolved model material.</summary>
-    public static async ValueTask<DirectoryMapping> OpenAsync(IDocumentTreeReader reader,
-        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    public static ValueTask<DirectoryMapping> OpenAsync(IDocumentTreeReader reader,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default) =>
+        OpenCoreAsync(reader, budget ?? new(), null, cancellationToken);
+
+    private static async ValueTask<DirectoryMapping> OpenCoreAsync(IDocumentTreeReader reader,
+        FederationReadBudget budget, Dictionary<string, byte[]>? publicationFiles, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        budget ??= new();
         var selected = reader.Context;
         var fileOrigin = selected.FileOriginFor("document-tree");
         budget.ChargeSource();
@@ -124,8 +131,14 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
         root = DocumentTreeFormat.Parse(data, model, budget, cancellationToken);
         var validation = new DocumentTreeModelValidation(model, budget);
-        validation.Validate(root, default, cancellationToken);
-        return new DirectoryMapping(reader, selected, budget, root, model, digest, validation, fileOrigin);
+        validation.Validate(root, cancellationToken);
+        publicationFiles?.Add("registry.json", bytes);
+        var mapping = new DirectoryMapping(reader, selected, budget, root, model, digest, validation, fileOrigin)
+        {
+            _publicationFiles = publicationFiles
+        };
+        await mapping.ValidateContentsAsync(root, cancellationToken).ConfigureAwait(false);
+        return mapping;
     }
 
     /// <summary>Reads an exact entity, complete collection, document, model, or capabilities without implicit external acquisition.</summary>
@@ -139,6 +152,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         {
             cancellationToken.ThrowIfCancellationRequested();
             CheckContext();
+            Context.CheckIdentity(request.ExpectedRegistryUri);
             if (request.Representation != FederationRepresentation.DocumentView)
             {
                 throw new FederationException(FederationErrorCode.UnsupportedOperation, "Directory mappings do not invent an HTTP API view.");
@@ -481,6 +495,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         cancellationToken.ThrowIfCancellationRequested();
         var entity = Copy(item.Entity).AsObject();
         entity["self"] = "#" + pointer;
+        if (item.Kind == "version") { entity.Remove("documenturl"); }
         if (item.Kind == "resource")
         {
             var meta = await GetMetaAsync(item, cancellationToken).ConfigureAwait(false);
@@ -550,6 +565,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         }
         else if (reference is TreeFileReference file)
         {
+            _budget.CheckObjectBytes(file.Size);
             Register(file);
             if (_objects.TryGetValue(file.Href, out var cached))
             {
@@ -559,6 +575,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
             var bytes = await ReadBytesAsync(_reader, _selectedContext, file.Href, _budget, false, cancellationToken,
                 file.Size).ConfigureAwait(false);
             Verify(file, bytes);
+            _publicationFiles?.Add(file.Href, bytes);
             data = FederationJson.Parse(bytes, _budget, cancellationToken);
             ChargeInlineObjects(data, _budget, cancellationToken);
         }
@@ -579,14 +596,8 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
             throw FederationJson.Invalid("An offline-complete snapshot contains an external-only Document.");
         }
 
-        JsonElement groupMetadata = default;
-        if (result.Kind == "version")
-        {
-            var group = await LocateAsync(DocumentTreeFormat.XidPath(FederationSyntax.Xid(result.Xid).Take(2)),
-                cancellationToken).ConfigureAwait(false);
-            groupMetadata = _modelValidation.Metadata(group);
-        }
-        _modelValidation.Validate(result, groupMetadata, cancellationToken);
+        _modelValidation.Validate(result, cancellationToken);
+        await ValidateContentsAsync(result, cancellationToken).ConfigureAwait(false);
         if (reference is TreeInlineReference inlineReference)
         {
             _inlineObjects.Add(inlineReference, result);
@@ -598,8 +609,38 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         return result;
     }
 
+    private async ValueTask ValidateContentsAsync(TreeObject item, CancellationToken token)
+    {
+        if (item.Kind == "version")
+        {
+            var descriptor = item.Data.GetProperty("document");
+            if (FederationJson.String(descriptor, "kind") == "local")
+            {
+                Register(DocumentTreeFormat.LocalDocument(descriptor, item.Xid));
+            }
+            return;
+        }
+        if (item.Meta is TreeFileReference fileMeta) { Register(fileMeta); }
+        else if (item.Meta is TreeInlineReference) { await GetMetaAsync(item, token).ConfigureAwait(false); }
+        foreach (var reference in item.Children)
+        {
+            token.ThrowIfCancellationRequested();
+            if (reference is TreeFileReference file)
+            {
+                Register(file);
+                continue;
+            }
+            var child = await LoadAsync(reference, token).ConfigureAwait(false);
+            if (item.Kind == "resource" && item.Meta is TreeInlineReference)
+            {
+                await VersionStateAsync(item, child, token).ConfigureAwait(false);
+            }
+        }
+    }
+
     private async ValueTask<byte[]> LoadDocumentAsync(TreeFileReference reference, CancellationToken cancellationToken)
     {
+        _budget.CheckObjectBytes(reference.Size);
         Register(reference);
         if (_documents.TryGetValue(reference.Href, out var cached))
         {
@@ -610,14 +651,15 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         var bytes = await ReadBytesAsync(_reader, _selectedContext, reference.Href, _budget, false, cancellationToken,
             reference.Size).ConfigureAwait(false);
         Verify(reference, bytes);
+        _publicationFiles?.Add(reference.Href, bytes);
         _documents.Add(reference.Href, bytes);
         return bytes;
     }
 
     private void Register(TreeFileReference reference)
     {
-        _budget.CheckObjectBytes(reference.Size);
-        if (_allocations.TryGetValue(reference.Href, out var prior))
+        var key = RegistryCaseFolding.Fold(reference.Href);
+        if (_allocations.TryGetValue(key, out var prior))
         {
             if (prior.Href != reference.Href || prior.Size != reference.Size || prior.Sha256 != reference.Sha256 ||
                 prior.Kind != reference.Kind || reference.Kind != "document" &&
@@ -628,7 +670,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         }
         else
         {
-            _allocations.Add(reference.Href, reference);
+            _allocations.Add(key, reference);
         }
     }
 
@@ -671,12 +713,12 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
                 budget.CheckObjectBytes((long)bytes.WrittenCount + count);
                 budget.ChargeBytes(count);
-                if (expectedSize is { } size && (long)bytes.WrittenCount + count > size)
-                {
-                    throw new FederationException(FederationErrorCode.IntegrityError,
-                        "A mapping object exceeds its declared size.");
-                }
                 bytes.Advance(count);
+                if (expectedSize is { } size && bytes.WrittenCount > size)
+                {
+                    // Verify the mismatch only after disposal has checked the open file for changes.
+                    break;
+                }
             }
         }
         catch (Exception failure)

@@ -3,6 +3,20 @@
 
 namespace XRegistry.Federation;
 
+/// <summary>Outcome of one admitted read. The observation range excludes session bootstrap.
+/// A requested Publication digest is verified only when the read completes successfully.</summary>
+public sealed record HttpFederationCapture(
+    string RegistryRoot, string SpecVersion, FederationReadRequest Request, bool IsExport,
+    string? RequestedSnapshotDigest, int ObservationStart, int ObservationCount,
+    string? SelectedXid, FederationErrorCode? Failure)
+{
+    /// <summary>True only after the complete result has passed validation, not merely after a successful HTTP status.</summary>
+    public bool IsComplete => SelectedXid is not null;
+
+    /// <summary>Version XIDs represented in the completed result, not inferred from navigation links or domain data.</summary>
+    public IReadOnlyList<string> VersionXids { get; internal init; } = [];
+}
+
 /// <summary>Representation-scoped HTTP evidence, never a Registry-wide revision or credential.</summary>
 public sealed record HttpFederationObservation
 {

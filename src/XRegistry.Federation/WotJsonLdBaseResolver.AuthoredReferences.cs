@@ -24,7 +24,8 @@ public static partial class WotJsonLdBaseResolver
         Dictionary<(string Pointer, string Name), string?>? meanings = null,
         (WotReferenceTargetKind SourceKind, List<WotAuthoredReferenceOccurrence> Occurrences)? links = null,
         bool includeOrdinary = true, Dictionary<string, List<WotNestedLinkRequirement>>? nestedLinkRequirements = null,
-        AuthoredInventoryByteCount? inventoryBytes = null)
+        AuthoredInventoryByteCount? inventoryBytes = null, WotReferenceTargetKind? sourceKind = null,
+        Dictionary<string, string>? requirementOwners = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(documentUri);
@@ -32,8 +33,8 @@ public static partial class WotJsonLdBaseResolver
         cancellationToken.ThrowIfCancellationRequested();
         budget.CheckObjectBytes(document.Length);
         budget.ChargeWork(document.Length);
-        var documentBase = JsonLdDocumentBase(document, documentUri, budget, cancellationToken);
         var root = FederationJson.ParseSpan(document.ExactBytes, budget, cancellationToken);
+        var documentBase = ReferenceBase(document, root, links?.SourceKind ?? sourceKind, ref documentUri, budget, cancellationToken);
         var warned = false;
         var source = new CapturedContextSource(capturedContexts, budget, cancellationToken, _ => warned = true);
         var members = new List<ExpandedAuthoredMember>();
@@ -83,6 +84,17 @@ public static partial class WotJsonLdBaseResolver
                 var iri = member.ExpandedIri;
                 meanings.TryAdd((member.ObjectPointer, member.Name),
                     iri is not null && (iri.IndexOf(':') > 0 || IsContextKeyword(iri)) ? iri : null);
+            }
+            if (floorMembers is not null && member.NodePointer.Length == 0 && IsMinimumVersionIri(member.ExpandedIri))
+            {
+                throw new RegistryException(new("invalid-floor", member.ObjectPointer,
+                    "A minimum version must belong to a reference, not the document root."));
+            }
+            if (requirementOwners is not null && member.ObjectPointer != member.NodePointer &&
+                (IsMinimumVersionIri(member.ExpandedIri) || member.ExpandedIri == CompatibilityLineIri))
+            {
+                budget.ChargeWork(1L + member.ObjectPointer.Length);
+                requirementOwners.TryAdd(member.ObjectPointer, member.NodePointer);
             }
             if (includeOrdinary && member.ExpandedIri is (TmReferenceIri or TdReferenceIri) ||
                 floorMembers is not null && IsMinimumVersionIri(member.ExpandedIri) ||
@@ -184,11 +196,25 @@ public static partial class WotJsonLdBaseResolver
             CheckOrdinaryReferenceType(member, unresolvedTypes, budget);
 
             var href = member.Value.GetString()!;
-            var target = ResolveExpandedReference(member, href, documentUri, source, budget, cancellationToken);
+            var target = ResolveExpandedReference(member, href, documentBase, source, budget, cancellationToken);
             budget.ChargeWork(2L + member.ObjectPointer.Length);
             ReserveOccurrenceBytes(ref occurrenceBytes, member.ObjectPointer, member.Name, operation, href, target, budget);
             occurrences.Add(new(member.ObjectPointer, member.Name, operation, href, target));
         }
+    }
+
+    private static Uri ReferenceBase(FederationDocument document, JsonElement root, WotReferenceTargetKind? kind,
+        ref Uri documentUri, FederationReadBudget budget, CancellationToken token)
+    {
+        if (kind != WotReferenceTargetKind.ThingDescription || !root.TryGetProperty("base", out _))
+        {
+            return JsonLdDocumentBase(document, documentUri, budget, token);
+        }
+        ValidateDocumentUri(documentUri, budget, token);
+        var text = FederationJson.String(root, "base");
+        budget.ChargeWork(1L + text.Length);
+        documentUri = RequireSupportedJsonLdUri(FederationJson.AbsoluteUri(text));
+        return documentUri;
     }
 
     private static void ReserveOccurrenceBytes(ref long total, string pointer, string name, string operation,
@@ -214,9 +240,21 @@ public static partial class WotJsonLdBaseResolver
     internal static WotReferenceUri ResolveCapturedExpandedReference(FederationDocument document, string pointer, string name,
         string href, Uri documentUri, IReadOnlyDictionary<Uri, FederationDocument> contexts,
         FederationReadBudget budget, CancellationToken token)
+        => ResolveCapturedExpandedReference(document, pointer, name, href, documentUri, contexts, null, budget, token);
+
+    internal static WotReferenceUri ResolveCapturedExpandedReference(FederationDocument document, string pointer, string name,
+        string href, Uri documentUri, IReadOnlyDictionary<Uri, FederationDocument> contexts,
+        WotReferenceTargetKind? sourceKind, FederationReadBudget budget, CancellationToken token)
     {
-        var documentBase = JsonLdDocumentBase(document, documentUri, budget, token);
+        ArgumentNullException.ThrowIfNull(pointer);
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(href);
+        ArgumentNullException.ThrowIfNull(documentUri);
+        ArgumentNullException.ThrowIfNull(contexts);
+        token.ThrowIfCancellationRequested();
+        budget.CheckRemainingWork(1L + documentUri.OriginalString.Length, 0);
         var root = ReadProjectionDocument(document, budget, token);
+        var documentBase = ReferenceBase(document, root, sourceKind, ref documentUri, budget, token);
         var authored = AuthoredObjectAtPointer(root, pointer, budget, token);
         budget.ChargeWork(1L + name.Length + href.Length);
         var value = default(JsonElement);
@@ -258,7 +296,8 @@ public static partial class WotJsonLdBaseResolver
                 {
                     CheckOrdinaryReferenceType(member, unresolvedTypes, budget);
                 }
-                return ResolveExpandedReference(member, href, documentUri, source, budget, token);
+                return ResolveExpandedReference(member, href,
+                    member.ExpandedIri is TmReferenceIri or TdReferenceIri ? documentBase : documentUri, source, budget, token);
             }
         }
         // A caller can supply a plain JSON member below a branch that does not expand.

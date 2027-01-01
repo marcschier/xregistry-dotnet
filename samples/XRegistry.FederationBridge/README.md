@@ -42,7 +42,7 @@ The document endpoint returns the literal fixture bytes `{"hello":"world"}` plus
 a newline. The catalog entry is metadata-only and does not require `$details`.
 The fixture also contains aliases: one source-local hop is resolved in API view.
 Document view leaves aliases unresolved; querying their nonlocal Version hierarchy
-with `?doc` returns the specific Core `cannot_doc_xref` error.
+with `$doc` returns the specific Core `cannot_doc_xref` error.
 All aggregate mutations return 405. Unknown write-through mount names return 404.
 Mounts reject unknown query names; follow upstream continuation URLs at their
 authoritative origin rather than submitting them to the mount.
@@ -50,20 +50,22 @@ authoritative origin rather than submitting them to the mount.
 Core view examples (quote query URLs in PowerShell):
 
 ```powershell
-curl.exe --fail 'http://127.0.0.1:5091/registry?doc&inline=documents.assets.meta,documents.assets.versions.asset'
-curl.exe --fail 'http://127.0.0.1:5091/registry/documents/main?collections&doc'
-curl.exe --fail 'http://127.0.0.1:5091/registry/documents/main/assets/item/versions/v1?doc&inline=asset&binary'
+curl.exe --fail 'http://127.0.0.1:5091/registry/$doc?inline=documents.assets.meta,documents.assets.versions.asset'
+curl.exe --fail 'http://127.0.0.1:5091/registry/documents/main$doc?collections'
+curl.exe --fail 'http://127.0.0.1:5091/registry/documents/main/assets/item/versions/v1$doc?inline=asset&binary'
+curl.exe --fail 'http://127.0.0.1:5091/registry/documents/main/assets/item$bare'
 ```
 
-`doc` emits response-local pointers and removes duplicated default-Version
-attributes. `inline` uses Core model-relative dot paths, not entity IDs.
+`$doc` emits response-local pointers and removes duplicated default-Version
+attributes. `$bare` omits server-managed Core attributes from the JSON body.
+`inline` uses Core model-relative dot paths, not entity IDs.
 `binary` changes only an explicitly inlined Document's encoding.
 
 Queries run through the shared Core evaluator **after** whole-Resource shadowing:
 
 ```powershell
 curl.exe --fail 'http://127.0.0.1:5091/registry/documents/main/assets?filter=assetid%3Ditem&sort=versionid'
-curl.exe --fail 'http://127.0.0.1:5091/registry/documents/main/assets?filter=assetid%3Ditem&limit=1&doc&inline=versions'
+curl.exe --fail 'http://127.0.0.1:5091/registry/documents/main/assets$doc?filter=assetid%3Ditem&limit=1&inline=versions'
 ```
 
 One `filter` value comma-ANDs expressions; repeated values OR branches. Follow

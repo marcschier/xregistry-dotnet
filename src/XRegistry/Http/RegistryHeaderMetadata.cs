@@ -160,6 +160,10 @@ public static class RegistryHeaderMetadata
             else if (attribute.Value.ValueKind == JsonValueKind.Null ||
                 IsScalar(attribute.Value) && (direction == RegistryHeaderMetadataDirection.Response || Scalar(definition!.Type)))
             {
+                if (direction == RegistryHeaderMetadataDirection.Response && IsResponseControl(name))
+                {
+                    throw Error("header_error", path, "This attribute conflicts with an HTTP response control. Use the metadata view.", name);
+                }
                 if (direction == RegistryHeaderMetadataDirection.ClientInput && attribute.Value.ValueKind != JsonValueKind.Null)
                 {
                     ValidateClientScalar(attribute.Value, definition!.Type, options.Json, path, name);
@@ -298,6 +302,10 @@ public static class RegistryHeaderMetadata
         var metadata = new JsonObject();
         var budget = new HeaderBudget(options, direction, path);
         var fields = ReadFields(headers, budget);
+        if (direction == RegistryHeaderMetadataDirection.Response)
+        {
+            fields.RemoveAll(static field => IsResponseControl(field.Name));
+        }
         var byName = fields.ToLookup(static field => field.Name, StringComparer.OrdinalIgnoreCase);
         var definitions = HeaderDefinitions(resource, (definition, _) =>
         {
@@ -388,13 +396,19 @@ public static class RegistryHeaderMetadata
             }
 
             if (direction == RegistryHeaderMetadataDirection.Response && dot < 0 &&
-                attribute is "txid" or "xregcorrelationid" or "count" or "commit-outcome" &&
+                attribute is "count" or "commit-outcome" &&
                 !definitions.IsDeclared(attribute))
             {
                 continue;
             }
 
             var definition = definitions.Find(attribute, field.Name);
+            if (direction == RegistryHeaderMetadataDirection.ClientInput && dot < 0 &&
+                attribute == "detailsurl" && !definitions.IsDeclared(attribute))
+            {
+                // The document write outlines include this navigation header, not a wildcard value.
+                continue;
+            }
             if (definition is null)
             {
                 throw Error("header_error", path, "The header attribute is not defined by the model.", field.Name);
@@ -699,6 +713,10 @@ public static class RegistryHeaderMetadata
 
         return JsonValue.Create(value);
     }
+
+    private static bool IsResponseControl(string name) =>
+        name.Equals("xRegistry-txid", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("xRegistry-detailsurl", StringComparison.OrdinalIgnoreCase);
 
     private static void ValidateClientScalar(JsonElement value, RegistryValueType type, RegistryJsonLimits limits, string path, string name)
     {

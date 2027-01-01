@@ -1,6 +1,6 @@
 # xRegistry .NET
 
-Current source and CI package version: **0.2.0-alpha.1**.
+Current source and CI package version: **0.2.0-alpha.2**.
 
 A model-driven xRegistry client and ASP.NET Core server for .NET 8, .NET 10, and .NET 11.
 The source inventory lists 15 library projects covering Core, clients, server,

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
+using XRegistry.Models;
 using static XRegistry.Server.Tests.EngineTests;
 using static XRegistry.Server.Tests.LifecycleTests;
 
@@ -12,6 +13,103 @@ namespace XRegistry.Server.Tests;
 
 public class MediaMessageAssociationTests
 {
+    [Test]
+    [Arguments("HTTP", "https://media.example/public")]
+    [Arguments("SRT", "srt://media.example:9000")]
+    public async Task PublisherMustApproveOpaqueMediaAddressesBeforeTheyCanReachTheOutbox(string protocol, string address)
+    {
+        const string path = "/endpoints/camera";
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            PublicRoot = new("https://registry.example/catalog"),
+            RegistryId = "media",
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.Media),
+            IsMediaEndpoint = group => group.ToXid() == path && protocol == "HTTP",
+            ApprovePublicMetadata = (group, metadata, _) => group.ToXid() == path &&
+                metadata.GetProperty("protocol").GetString() == protocol &&
+                metadata.GetProperty("protocoloptions").GetProperty("endpoints").EnumerateArray()
+                    .All(item => item.GetProperty("uri").GetString() == address)
+        }, store, new PermitPolicy());
+        var method = protocol == "HTTP" ? "\"method\":\"GET\"," : "";
+        string Options(string uri) => $$$"""
+            {"protocoloptions":{ {{{method}}}"endpoints":[{"uri":"{{{uri}}}"}]}}
+            """;
+        var input = JsonNode.Parse(Options(address))!;
+        input["protocol"] = protocol;
+        input["usage"] = new JsonArray("consumer");
+        await Send(engine, RegistryAction.Replace, path, input.ToJsonString());
+        var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText();
+        var failure = await Assert.That(async () => await Send(engine, RegistryAction.Patch, path,
+            Options(address + "?ticket=private-marker"))).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("forbidden");
+        await Assert.That(failure.ToString()).DoesNotContain("private-marker");
+        await Assert.That((await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
+        var batch = (await engine.ReadEventBatchesAsync(Writer())).Single();
+        await Assert.That(batch.Events.RootElement.GetRawText()).DoesNotContain("private-marker");
+    }
+
+    [Test]
+    [Arguments("HTTP")]
+    [Arguments("hTtP")]
+    public async Task ExplicitHttpMediaContractChecksMergedStateAndMessageOwnership(string protocol)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            PublicRoot = new("https://registry.example/catalog"),
+            RegistryId = "media",
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.Media),
+            ObligationValidator = new RejectAcquisition(),
+            IsMediaEndpoint = static path => path.ToXid() == "/endpoints/video"
+        };
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        const string path = "/endpoints/video";
+        const string target = "/messagegroups/external/messages/item";
+        await Send(engine, RegistryAction.Replace, target, "{}");
+        await Send(engine, RegistryAction.Replace, "/endpoints/messages",
+            """{"usage":["producer"],"protocol":"HTTP","protocoloptions":{"method":"POST"}}""");
+        await Send(engine, RegistryAction.Replace, "/endpoints/messages/messages/direct", "{}");
+        await Send(engine, RegistryAction.Replace, "/endpoints/messages/messages/alias", AliasBody(target));
+        await Send(engine, RegistryAction.Replace, path, $$$"""
+            {"usage":["consumer"],"protocol":"{{{protocol}}}","protocoloptions":{
+              "method":"GET","endpoints":[{"uri":"https://media.example/live"}]}}
+            """);
+        await Send(engine, RegistryAction.Patch, path, """{"name":"camera"}""");
+        var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var snapshot = await store.ReadSnapshotAsync();
+        foreach (var body in new[]
+        {
+            """{"usage":["producer"]}""", """{"usage":["subscriber"]}""",
+            """{"envelope":"CloudEvents/1.0"}""", """{"messagegroups":["/messagegroups/external"]}""",
+            """{"protocoloptions":{"endpoints":[{"uri":"ftp://media.example/live"}]}}""",
+            """{"messages":{"inline":{}}}""", """{"messages":{"copy":{"meta":{"xref":"/messagegroups/external/messages/item"}}}}"""
+        })
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Patch, path, body), "invalid_attribute");
+        }
+        foreach (var body in new[] { "{}", AliasBody(target) })
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Replace, path + "/messages/rejected", body), "invalid_attribute");
+        }
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(snapshot.Generation);
+        var restarted = new RegistryEngine(options, store, new PermitPolicy());
+        await Assert.That((await restarted.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        var retained = (await Send(restarted, RegistryAction.Read, path)).Metadata!;
+        await Assert.That(retained.RootElement.GetRawText()).IsEqualTo(before);
+        await Assert.That(EndpointDefinition.MaterializeMedia(retained).GetProtocolOption("method").GetString()).IsEqualTo("GET");
+        await Assert.That(retained.RootElement.GetProperty("messagescount").GetInt32()).IsZero();
+        await Assert.That((await Send(restarted, RegistryAction.Read, "/endpoints/messages")).Metadata!.RootElement
+            .GetProperty("messagescount").GetInt32()).IsEqualTo(2);
+    }
+
+    private sealed class RejectAcquisition : IRegistryMetadataObligationValidator
+    {
+        public ValueTask ValidateAsync(RegistryMetadataObligationContext context, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("An invalid media association must be rejected before external validation.");
+    }
 
     private const string Model = """
         {"groups":{"ports":{"singular":"port",

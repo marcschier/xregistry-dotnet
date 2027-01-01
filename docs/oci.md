@@ -8,18 +8,19 @@ isolated writable test directories. This receipt predates the current escaped-XI
 source and is not source-matched Linux qualification for those changes. ARM64
 and live remote-registry qualification are not covered.
 
-`XRegistry.Bindings.Oci` implements the **unreleased version-1 native OCI
-snapshot profile** in the active SPEC-005 successor,
-`tests\Conformance\Corrections\SPEC-005\workingdrafts\bindings\oci.md`
-(SHA-256 `6743373b66bff3402fb5f8cd735d35a77da17d7acc18eb3f0b954ed7b80ec0ad`).
+`XRegistry.Bindings.Oci` targets the [version-1 native OCI snapshot draft](https://github.com/xregistry/spec/blob/351e3fb1d5860c2c8c10ec0ec178958f9130d7bb/workingdrafts/bindings/oci.md)
+in `tests\Conformance\Successors\pr571-351e3fb1\workingdrafts\bindings\oci.md`
+(SHA-256 `248203f0e3d0a5e6b40bac708b0a43645ac5bb46c2e6133bd19cafe572077c05`).
 The original source remains immutable under `tests\Conformance\Sources`.
-It targets `net8.0`
-and `net10.0`, with trimming/AOT analysis enabled. It does not run Docker,
+It targets `net8.0`, `net10.0` and `net11.0`, with trimming/AOT analysis
+enabled. It does not run Docker,
 ORAS, Git, Python, containers, archive extraction, or domain-document code.
 Python is an independent **test oracle only**.
 
-The package provides a native read-only resolver and a separate snapshot
-producer/publication path. It is not an xRegistry HTTP server. It does not
+The package implements the **native resolver**, **producer** and
+**compatible artifact copier** roles for native xRegistry snapshots.
+All three support nested indexes. ORAS is an independent peer, not a package component or a
+prerequisite for reading or publishing. The package is not an xRegistry HTTP server. It does not
 reinterpret directory-mapping records as OCI metadata or manufacture URLs for
 an HTTP facade.
 
@@ -33,11 +34,13 @@ an HTTP facade.
 | `OciSnapshot.ReadAsync(FederationReadRequest)` | Registry/Group/Resource/Meta/Version metadata, complete collections, unique literal label selection, model, capabilities, and embedded documents. Only `DocumentView` is supported. |
 | `OciReadResult` | `Target` retains requested identity; `SelectedXid` retains selected/resolved identity; `Context` retains the snapshot pin. Metadata is in `Value`, selected by `JsonPointer`. Document bytes are in `Document`. |
 | `OciSnapshot.ReadExternalDocumentDescriptorAsync(target)` | Explicitly return an **unfetched** external descriptor with resolved Version and snapshot context. This is not successful byte retrieval. |
+| `OciReadResult.ReadExternalContentAsync(content, budget, cancellationToken)` | Verify a caller-authorized stream against the captured `size` and `digest` pair, if supplied. The caller owns the stream. |
 | `OciSnapshot.ValidateAsync()` | Exhaustive required-closure and semantic validation, separate from selective reads. Returns distinct object/index/manifest/config/document counts. |
 | `IFederationReadSource` implemented by `OciSnapshot` | Adapt materialized Core views into shared complete collection/entity envelopes, and external Document modes into explicit unfetched `{"kind":"external","uri":"..."}` descriptors. Navigation is rebased into the returned envelope; raw configs are never exposed as API metadata. |
 | `OciRepository.Parse` / `ParseProfile` | Validate the repository locator, explicit reference and advertisement parameters; build exact Distribution manifest/blob URIs. |
 | `OciDistributionClient` | Origin-policy-controlled HTTPS reader and separately invoked `IOciPublisher`. Credentials come only from an explicit provider. |
 | `OciSnapshotInput` / `OciSnapshotWriter.CreateAsync` | Capture immutable portable records and exact documents, construct a deterministic native graph, and validate it through the same reader before making it publishable. |
+| `OciSnapshot.CreateCopyAsync` | Validate the selected closure and retain its original bytes without reserializing, regrouping shards or following external locators. Use the returned package after closing the source. |
 | `OciSnapshotPackage` / `IOciPublisher` | Owned immutable objects and bottom-up publication; commit the selected reference last. `CreateLayoutEntryPoint` supplies a bounded single-root layout entrypoint for a safe File host. |
 
 OCI checks for cancellation after opening a response and after each
@@ -205,7 +208,12 @@ full closure validation, and is never returned as domain content.
 `external` agrees with an absolute credential-free Core document URL and is
 allowed only in a linked snapshot. Native `OciSnapshot.ReadAsync` document reads
 return `unavailable` for external content; the explicit native descriptor method
-retains its `mode`/`url`/`contenttype` shape.
+retains `mode`, `url`, `contenttype` and any captured `base`, `size` and
+`digest`. If the caller separately retrieves the bytes,
+`ReadExternalContentAsync` reports `integrity_error` on a length or digest
+mismatch. Without the pair it accepts bounded content of any length, including
+zero, without asserting integrity. It never substitutes the retrieval URL for
+the base used to resolve references inside the document.
 
 Document-form names belong to the Document plane only when the Resource model
 has `hasdocument: true`. On a metadata-only Resource, model-admitted attributes
@@ -224,8 +232,10 @@ The `IFederationReadSource` adapter deliberately returns
 `{"kind":"external","uri":"..."}` shape instead. It resolves and validates the
 selected Version under the existing operation guard, preserves the resolved
 XID and snapshot context, and does not fetch external bytes or the unused
-placeholder. OCI external mode already requires an absolute locator and forbids
-`document.base`, so no storage-derived base is invented. This is mode dispatch,
+placeholder. The adapter retains the optional `base` and paired `size` and
+`digest` fields. API and OpenUSD readers check the `sha256:` digest against
+authorized bytes. They reject a descriptor containing both `digest` and
+Mapping's `sha256`. No storage-derived base is invented. This is mode dispatch,
 not a catch/retry fallback for `Unavailable`; actual acquisition failures still
 propagate unchanged.
 
@@ -295,12 +305,24 @@ document map has exactly the embedded Version XIDs. Missing parents, Meta,
 defaults, documents, extra document mappings, contradictory types/constraints,
 aliases with Versions, and false offline-complete claims are rejected.
 
-The caller must capture coherent source state before constructing the input.
+Use the constructor directly for a source snapshot held under a read lease.
+For a mutable source with a never-reused generation covering every record,
+configuration change and document, use `OciSnapshotInput.CaptureAsync`.
+It reads the generation before and after the capture callback copies the
+input. A missing or changed generation fails with `inconsistent_snapshot`
+before the writer receives an input. Neither callback should publish data.
+If the source offers neither guarantee, do not publish a complete snapshot.
 The writer does not turn a Registry epoch or a sequence of mutable API reads
 into snapshot isolation. Input collections are copied and their values are
 immutable. Contradictory document context produces `inconsistent_snapshot`.
 Producer capabilities must already describe the read-only view; mutation flags
 are rejected rather than silently retained or rewritten.
+
+For an uncaptured document, set the Version's URL field to the result of
+`OciSnapshotInput.ResolveExternalLocator(reference, retrievalBase)`. Supply
+the original retrieval base for relative references, not `document.base`
+or the OCI repository URL. The writer still rejects relative config values.
+Resolving the locator does not fetch it or grant permission to do so.
 
 Producer validation resolves Group metadata before Version constraints, so
 input enumeration order cannot hide a Group default or change `equals`
@@ -375,6 +397,15 @@ match.
 
 ## Evidence and current boundaries
 
+To copy an existing snapshot, use `var copy = await snapshot.CreateCopyAsync(token)`
+and `await copy.PublishAsync(destination, reference, cancellationToken: token)`.
+Authorize the destination independently. Copying follows the selected root's
+containment edges, not referrers, unrelated roots or the source layout index.
+The destination can use a new tag without changing the root digest. The
+managed Distribution fixture checks every uploaded byte and reopens the
+copied layout: 99 objects for `offline` and 98 for `linked`, including
+44 indexes, 25 typed configs and a zero-byte document in each.
+
 On Windows x64, ORAS 1.4.0 copied the frozen `offline` layout using
 `oras cp --from-oci-layout --to-oci-layout`. A separate ORAS 1.3.0 run
 published the same layout to a disposable Distribution 3 registry over
@@ -388,6 +419,15 @@ on .NET 8 and .NET 10. They rejected tag and unqualified selection because
 the copied root descriptor did not advertise the xRegistry artifact type.
 This tests the copier against one registry, not authenticated HTTPS or
 arbitrary Distribution deployments.
+
+The [isolated repository HTTPS fixture](git.md#repository-https-fixture)
+also runs with `--project tests/XRegistry.Oci.Tests/XRegistry.Oci.Tests.csproj`.
+The full OCI suite needs `python` on `PATH` for the independent oracles.
+The owned client reads a manifest and blob with a repository-scoped grant.
+The fixture rejects anonymous access, verifies that the client refuses an
+untrusted certificate and checks that a redirect to another repository is
+not followed. A separate authorized client reads a linked URL on the same
+origin without sending the repository grant.
 
 In a separate loopback test, the .NET writer built a snapshot from the frozen
 records and documents and published it using `OciDistributionClient` over

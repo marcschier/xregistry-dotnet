@@ -16,7 +16,7 @@ public class ResourceFederationResolverTests
     {
         var local = new Source("local", request => request.Target == Resource
             ? Entity(Resource) : throw Missing());
-        var remote = new Source("remote", _ => Entity(Resource + "/versions/v2"));
+        var remote = new Source("remote", _ => Entity(Resource + "/versions/v2")) { Group = null };
         var resolver = new ResourceFederationResolver(local, [remote], static (_, _) => true);
         await Assert.That(async () => await resolver.ReadAsync(new(FederationOperation.Entity, Resource + "/versions/v2")))
             .Throws<FederationException>();
@@ -27,15 +27,127 @@ public class ResourceFederationResolverTests
     [Test]
     public async Task FirstFoundRemoteRetainsItsOriginForTheRequestedVersion()
     {
-        var local = new Source("local", _ => throw Missing());
+        var local = new Source("local", _ => throw Missing()) { Group = null };
         var first = new Source("first", request => Entity(request.Target));
-        var last = new Source("last", _ => throw new InvalidOperationException("Later sources must not be read."));
+        var last = new Source("last", _ => throw new InvalidOperationException("Later entities must not be read.")) { Group = null };
         var resolver = new ResourceFederationResolver(local, [first, last], static (_, _) => true);
         var result = await resolver.ReadAsync(new(FederationOperation.Entity, Resource + "/versions/v3"));
         await Assert.That(result.Selected!.Context.Source).IsEqualTo("urn:test:first");
         await Assert.That(result.Selected.SelectedXid).IsEqualTo(Resource + "/versions/v3");
         await Assert.That(first.Reads).IsEqualTo(2);
         await Assert.That(last.Reads).IsEqualTo(0);
+        await Assert.That(last.GroupChecks).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("main", "ITEM", Resource, FederationErrorCode.Ambiguous)]
+    [Arguments("main", "ITEM", Resource + "/versions/missing", FederationErrorCode.Ambiguous)]
+    [Arguments("MAIN", "other", Resource, FederationErrorCode.Ambiguous)]
+    [Arguments("MAIN", "other", "/groups/main/resources/absent", FederationErrorCode.Ambiguous)]
+    [Arguments("main", "ITEM", "/groups/main/resources/Item", FederationErrorCode.NotFound)]
+    [Arguments("main", "ITEM", Resource + "/meta", FederationErrorCode.Ambiguous)]
+    public async Task ExactReadsCheckOnlyExposedSpellingsAndTheirAncestors(string group, string id, string target, FederationErrorCode code)
+    {
+        var local = new Source("local", r => r.Target == Resource ? Entity(Resource) : throw Missing());
+        var remote = new Source("remote", r => r.Operation == FederationOperation.Collection
+            ? Collection($$$"""{"{{{id}}}":{"xid":"/groups/main/resources/{{{id}}}"}}""")
+            : throw Missing())
+        { Group = group };
+        var resolver = new ResourceFederationResolver(local, [remote], static (_, _) => true);
+        await Check.Error(() => resolver.ReadAsync(new(FederationOperation.Entity, target)).AsTask(), code);
+        await Assert.That(local.Reads).IsEqualTo(1);
+        await Assert.That(remote.GroupChecks).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task SiblingCheckFailuresAreNotAbsenceAndProjectionFailuresAreNotInvalidPackages()
+    {
+        var local = new Source("local", _ => Entity(Resource));
+        var denied = new Source("denied", _ => throw new FederationException(FederationErrorCode.PolicyDenied, "Denied"));
+        var resolver = new ResourceFederationResolver(local, [denied], static (_, _) => true);
+        await Check.Error(() => resolver.ReadAsync(new(FederationOperation.Document, Resource)).AsTask(), FederationErrorCode.PolicyDenied);
+        await Assert.That(local.Reads).IsEqualTo(1);
+        var missing = new Source("missing", _ => throw Missing());
+        var incompatible = new ResourceFederationResolver(missing, [local, denied], static (_, _) => false);
+        await Check.Error(() => incompatible.ReadAsync(new(FederationOperation.Entity, Resource)).AsTask(), FederationErrorCode.UnsupportedOperation);
+        await Assert.That(denied.Reads).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task GroupSelectionUsesTheMetadataWinnerAndPreservesMemberOrigins()
+    {
+        var local = new Source("first", r => Entity(r.Target));
+        var other = new Source("other", r => Entity(r.Target)) { Group = "next" };
+        var resolver = new ResourceFederationResolver(local, [other], static (_, _) => true);
+        var groups = await resolver.ReadAsync(new(FederationOperation.Collection, "/groups"));
+        await Assert.That(groups.Members.Select(m => m.Context.Source)).IsEquivalentTo(["urn:test:first", "urn:test:other"], StringComparer.Ordinal);
+        var group = await resolver.ReadAsync(new(FederationOperation.Entity, "/groups/main"));
+        await Assert.That(group.Selected!.Context).IsEqualTo(local.Context);
+    }
+
+    [Test]
+    public async Task ProducerCannotReturnPartialMembershipOrFallBackToAnotherSource()
+    {
+        var producer = new Source("producer", _ => RegistryJson.Parse("""
+            {"kind":"collection","xid":"/groups/main/resources","complete":false,"entities":{}}
+            """).RootElement)
+        {
+            Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement
+        };
+        var other = new Source("other", _ => Collection("{}"));
+        var resolver = new ResourceFederationResolver(producer, [other], static (_, _) => true);
+        await Check.Error(() => resolver.ReadAsync(new(FederationOperation.Collection, "/groups/main/resources"))
+            .AsTask(), FederationErrorCode.LimitExceeded);
+        await Assert.That(producer.Reads).IsEqualTo(1);
+        await Assert.That(other.GroupChecks).IsZero();
+        await Assert.That(other.Reads).IsZero();
+    }
+
+    [Test]
+    public async Task ProducerCollectionsAndLabelMissNeverConsultTheCatalog()
+    {
+        const string collection = "/groups/main/resources";
+        var producer = new Source("producer", request => request.Selector is null
+            ? Collection("""{"item":{"xid":"/groups/main/resources/item"}}""") : throw Missing())
+        {
+            Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement
+        };
+        var remote = new Source("remote", _ => throw new InvalidOperationException("Unexpected catalog traversal."));
+        var resolver = new ResourceFederationResolver(producer, [remote], static (_, _) => false);
+        var listed = await resolver.ReadAsync(new(FederationOperation.Collection, collection));
+        await Assert.That(listed.Selected).IsNull();
+        await Assert.That(listed.Members.Single().SelectedXid).IsEqualTo(Resource);
+        await Assert.That(listed.Members.Single().Context).IsEqualTo(producer.Context);
+        await Check.Error(() => resolver.ReadAsync(new(FederationOperation.Collection, collection,
+            new FederationLabelSelector("stage", "production"))).AsTask(), FederationErrorCode.NotFound);
+        await Assert.That(producer.Reads).IsEqualTo(2);
+        await Assert.That(producer.GroupChecks).IsZero();
+        await Assert.That(remote.Reads).IsZero();
+        await Assert.That(remote.GroupChecks).IsZero();
+    }
+
+    [Test]
+    [Arguments("/groups/main", false)]
+    [Arguments(Resource, false)]
+    [Arguments("/groups/main", true)]
+    [Arguments(Resource, true)]
+    public async Task MissingSourceOrChangedContextCannotBeTreatedAsTargetAbsence(string path, bool change)
+    {
+        var first = new Source("first", _ => throw Missing()) { Group = null };
+        Source? selected = null;
+        selected = new Source("selected", _ =>
+        {
+            if (change) { selected!.Context = new("test", "urn:test:replacement"); }
+            throw new FederationException(FederationErrorCode.NotFound, "Missing") { IsSourceLookupFailure = !change };
+        });
+        var later = new Source("later", request => Entity(request.Target));
+        var resolver = new ResourceFederationResolver(first, [selected, later], static (_, _) => true);
+        var error = await Assert.That(async () => await resolver.ReadAsync(new(FederationOperation.Entity, path)))
+            .Throws<FederationException>();
+        await Assert.That(error!.Code).IsEqualTo(change ? FederationErrorCode.InconsistentSnapshot : FederationErrorCode.NotFound);
+        await Assert.That(error.IsSourceLookupFailure).IsEqualTo(!change);
+        await Assert.That(later.Reads).IsZero();
+        await Assert.That(later.GroupChecks).IsZero();
     }
 
     [Test]
@@ -54,7 +166,7 @@ public class ResourceFederationResolverTests
     }
 
     [Test]
-    public async Task PolicyDenialIsNotAResourceMissAndUnorderedCompetitionIsAmbiguous()
+    public async Task PolicyDenialIsNotAResourceMiss()
     {
         var local = new Source("local", _ => throw Missing());
         var denied = new Source("denied", _ => throw new FederationException(FederationErrorCode.PolicyDenied, "Denied"));
@@ -64,12 +176,6 @@ public class ResourceFederationResolverTests
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected denial.");
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
         await Assert.That(other.Reads).IsEqualTo(0);
-
-        var first = new Source("first", _ => Entity(Resource));
-        var unordered = new ResourceFederationResolver(local, [first, other], static (_, _) => true, sourcesAreOrdered: false);
-        var ambiguity = await Assert.That(async () => await unordered.ReadAsync(new(FederationOperation.Entity, Resource)))
-            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected ambiguity.");
-        await Assert.That(ambiguity.Code).IsEqualTo(FederationErrorCode.Ambiguous);
     }
 
     [Test]
@@ -266,10 +372,19 @@ public class ResourceFederationResolverTests
         public NativeRegistryContext Context { get; set; } = new("test", "urn:test:" + name);
         public JsonElement Capabilities { get; set; } = RegistryJson.Parse("{}").RootElement;
         internal int Reads { get; private set; }
+        internal string? Group { get; init; } = "main";
+        internal int GroupChecks { get; private set; }
 
         public ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (request.Target == "/groups")
+            {
+                GroupChecks++;
+                var members = Group is null ? "{}" : $$$"""{"{{{Group}}}":{"xid":"/groups/{{{Group}}}"}}""";
+                var groups = RegistryJson.Parse("""{"kind":"collection","xid":"/groups","complete":true,"entities":""" + members + "}");
+                return ValueTask.FromResult(FederationReadResult.FromMetadata(request.Target, Context, groups.RootElement));
+            }
             Reads++;
             return ValueTask.FromResult(FederationReadResult.FromMetadata(request.Target, Context, read(request)));
         }

@@ -41,6 +41,38 @@ public sealed class DeploymentRequestTests
     }
 
     [Test]
+    public async Task OpcUaControlLimitCountsBinaryArgumentsNotAJsonEnvelope()
+    {
+        const string metadata = """{"x":"é"}""";
+        foreach (var (method, arguments, bytes) in new (string, object?[], int)[]
+        {
+            ("GetLimits", [], 0),
+            ("InspectTarget", [Target, Array.Empty<string>()], 4 + Target.Length + 4),
+            ("InspectTarget", [Target, new[] { "name", "é" }], 4 + Target.Length + 4 + 4 + 4 + 4 + 2),
+            ("Begin", [Target, "create", "null"], 4 + Target.Length + 4 + 6 + 4 + 4),
+            ("InspectStage", [Target, ""], 4 + Target.Length + 4),
+            ("Append", ["stage", ulong.MaxValue, new byte[] { 0, 1 }], 4 + 5 + 8),
+            ("Commit", ["stage", "token", metadata], 4 + 5 + 4 + 5 + 4 + 10),
+            ("Abort", [Target, "stage"], 4 + Target.Length + 4 + 5)
+        })
+        {
+            var exact = new RegistryJsonLimits { MaxBytes = bytes };
+            var request = OpcUaDeploymentRequest.Decode(method, arguments, exact, 2);
+            var encoded = OpcUaDeploymentRequest.Encode(request, exact, 2);
+            await Assert.That(encoded.Method).IsEqualTo(method);
+            if (bytes == 0) { continue; }
+
+            var shortByOne = exact with { MaxBytes = bytes - 1 };
+            var decode = await Assert.That(() => OpcUaDeploymentRequest.Decode(method, arguments, shortByOne, 2))
+                .Throws<RegistryException>();
+            await Assert.That(decode!.Diagnostic.Code).IsEqualTo("limit_exceeded");
+            var encode = await Assert.That(() => OpcUaDeploymentRequest.Encode(request, shortByOne, 2))
+                .Throws<RegistryException>();
+            await Assert.That(encode!.Diagnostic.Code).IsEqualTo("limit_exceeded");
+        }
+    }
+
+    [Test]
     public async Task OpcUaDeploymentMethodsRejectMalformedControlsAndOversizedChunks()
     {
         foreach (var (method, arguments, code) in new (string, object?[], string)[]
@@ -199,7 +231,7 @@ public sealed class DeploymentRequestTests
     [Arguments("""{"profile":"xreg-deploy/1","operation":"limits","arguments":{},"principal":"other"}""", "invalid_request")]
     [Arguments("""{"profile":"xreg-deploy/1","operation":"limits","arguments":[] }""", "invalid_request")]
     [Arguments("""{"profile":"xreg-deploy/1","operation":"limits","arguments":{},"arguments":{}}""", "invalid_request")]
-    [Arguments("""{"profile":"mrpc/1.0","operation":"limits","arguments":{}}""", "unsupported_operation")]
+    [Arguments("""{"profile":"mrpc/1.0","operation":"limits","arguments":{}}""", "invalid_request")]
     [Arguments("""{"profile":"xreg-deploy/1","operation":"unknown","arguments":{}}""", "unsupported_operation")]
     public async Task MqttControlsRejectUnrecognizedProfilesAndNonExactRecords(string body, string code)
     {
@@ -222,6 +254,7 @@ public sealed class DeploymentRequestTests
             message with { ResponseTopic = "deploy/other/reply" },
             message with { QualityOfService = 0 },
             message with { Retain = true },
+            message with { UserProperties = [new("__protVer", "1.0")] },
             message with { CorrelationData = new byte[15] },
             message with { MessageExpiryInterval = 0 },
             message with { ContentType = "text/plain" },
@@ -287,6 +320,14 @@ public sealed class DeploymentRequestTests
     {
         var result = (DeploymentRequest.InspectTarget)Decode("inspectTarget", $$"""{"target":"{{Target}}"}""");
         await Assert.That(result.Fields.Count).IsEqualTo(0);
+        var empty = (DeploymentRequest.InspectTarget)Decode("inspectTarget", $$"""{"target":"{{Target}}","fields":[]}""");
+        await Assert.That(empty.Fields).IsEmpty();
+        foreach (var invalid in new[] { "\"\"", "42", "null" })
+        {
+            var failure = await Assert.That(() => Decode("inspectTarget", $$"""{"target":"{{Target}}","fields":[{{invalid}}]}"""))
+                .Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/fields/0");
+        }
         var error = await Assert.That(() => Decode("inspectTarget",
                 $$"""{"target":"{{Target}}","fields":["name","name"]}"""))
             .Throws<RegistryException>();
@@ -332,6 +373,29 @@ public sealed class DeploymentRequestTests
     }
 
     [Test]
+    [Arguments(128, 512, null)]
+    [Arguments(129, 512, "/stage")]
+    [Arguments(128, 513, "/token")]
+    [Arguments(0, 1, "/stage")]
+    [Arguments(1, 0, "/token")]
+    public async Task CommitPreservesOpaqueCaseAtIndependentStageAndTokenBounds(int stageLength, int tokenLength, string? error)
+    {
+        var stage = new string('A', stageLength);
+        var token = new string('b', tokenLength);
+        DeploymentRequest.Commit Read() => (DeploymentRequest.Commit)Decode("commit",
+            $$$"""{"token":"{{{token}}}","metadata":{}}""", stage);
+        if (error is not null)
+        {
+            var failure = await Assert.That(Read).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Path).IsEqualTo(error);
+            return;
+        }
+        var result = Read();
+        await Assert.That(result.Stage).IsEqualTo(stage);
+        await Assert.That(result.Token).IsEqualTo(token);
+    }
+
+    [Test]
     public async Task CommitPreservesMetadataRatherThanTreatingItAsTransportFields()
     {
         var request = (DeploymentRequest.Commit)Decode("commit",
@@ -364,6 +428,12 @@ public sealed class DeploymentRequestTests
     [Arguments("application/octet-stream", "gzip", "?offset=0", 0)]
     [Arguments("application/json", null, "?offset=0", 0)]
     [Arguments("application/octet-stream", null, "?offset=0&offset=1", 0)]
+    [Arguments("application/octet-stream", null, "?offset=0%26offset%3D1", 0)]
+    [Arguments("application/octet-stream", null, "?offset=%2530", 0)]
+    [Arguments("application/octet-stream", null, "?offset=%30%30", 0)]
+    [Arguments("application/octet-stream", null, "?Offset=1", 0)]
+    [Arguments("application/octet-stream", null, "?offset=%3", 0)]
+    [Arguments("application/octet-stream", null, "?offset=+0", 0)]
     public async Task HttpsAppendRejectsNonRawTransport(string media, string? encoding, string query, int read)
     {
         using var body = new MemoryStream([0xff, 0x00]);
@@ -375,11 +445,13 @@ public sealed class DeploymentRequestTests
     }
 
     [Test]
-    public async Task HttpsAppendAcceptsAnUntransformedChunkWithoutDeclaredLength()
+    [Arguments("?offset=12")]
+    [Arguments("?%6Fffset=1%32")]
+    public async Task HttpsAppendAcceptsAnUntransformedChunkWithoutDeclaredLength(string query)
     {
         using var body = new MemoryStream([0xff, 0x00]);
         var result = (DeploymentRequest.Append)await HttpsDeploymentRequestReader.ReadAsync("POST",
-            "/stages/upload-2/chunks", "?offset=12", "application/octet-stream", "Identity", null, body, new(), 2);
+            "/stages/upload-2/chunks", query, "application/octet-stream", "Identity", null, body, new(), 2);
         await Assert.That(result.Stage).IsEqualTo("upload-2");
         await Assert.That(result.Offset).IsEqualTo(12UL);
         await Assert.That(result.Data.Span.SequenceEqual(new byte[] { 0xff, 0x00 })).IsTrue();

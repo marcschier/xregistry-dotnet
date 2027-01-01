@@ -3,6 +3,20 @@
   "upstreamCommit": "10d3ce1f2280874930326aa02d11eb79152ae8cc",
   "entries": [
     {
+      "id": "XR-CAPABILITIES-EVENTS",
+      "classification": "pinned-peer-checker-limitation",
+      "condition": "The unmodified xr conform parser rejects events or mutable when checking the same map twice, in unspecified key order.",
+      "observedMessage": "Unknown capability specified: events.",
+      "request": "GET /registry/capabilities",
+      "nativeResponseFragment": {"events": {}, "mutable": []},
+      "specification": "tests/Conformance/Successors/pr873-cbce9e42/core/spec.md:2217-2219,2324-2330 requires supported capabilities and defines events as an object with no members.",
+      "upstreamSource": "common/capabilities.go:Capabilities,ParseCapabilities; common/utils.go:1456-1468; cmds/xr/td_registry.go:82-83,114-115",
+      "initialObservedTotals": {"pass": 31, "fail": 13, "warn": 0, "skip": 0},
+      "expectedExitCode": 1,
+      "gatePolicy": "Require all 17 functional checks, identical standalone and inline capability maps including both fields, both exact parser diagnostics (events or mutable), every recorded passing and failing assertion and the exact 31/13/0/0 totals. The checker remains unqualified.",
+      "removalCondition": "A reviewed peer accepts the selected capability map and passes the complete reverse checker."
+    },
+    {
       "id": "XR-CAPABILITIES-MUTABLE",
       "classification": "pinned-peer-checker-limitation",
       "condition": "The unmodified xr conform parser rejects the top-level mutable capability.",

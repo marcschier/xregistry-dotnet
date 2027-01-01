@@ -21,7 +21,7 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
     internal int Opens { get; private set; }
     internal int Closes { get; private set; }
     public RegistryModel Model { get; } = model;
-    public NativeRegistryContext Context { get; } = new("http", "https://" + name + ".test/registry");
+    public NativeRegistryContext Context { get; internal set; } = new("http", "https://" + name + ".test/registry");
     public JsonElement Capabilities => RegistryJson.Parse(ProducerOwned
         ? """{"federation":{"resolution":"producer"}}""" : "{}").RootElement;
 
@@ -182,7 +182,7 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
         return value;
     }
 
-    private JsonObject Common(string path, string idName, string id) => new()
+    internal JsonObject Common(string path, string idName, string id) => new()
     {
         ["xid"] = path,
         [idName] = id,

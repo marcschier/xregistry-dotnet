@@ -5,9 +5,15 @@ The current upgrade candidate pins upstream commit
 `interop\upstream-lock.json` and `interop\reverse-toolchain.json`. Its peer image is
 `ghcr.io/xregistry/xrserver-all@sha256:329686aa0d53df9162616261e0b84a6a984d24c80d3c28372597f68364979e77`.
 Its first hosted run executed all 17 mutation/read/restart checks successfully.
-The forward peer fixture produced 117 clean passes. The reverse checker still
-rejects `mutable`, now reporting 31 passes, 13 failures, zero warnings and zero
-skips and exit code 1. The pinned peer's `runConform` now returns 1 for
+The forward peer fixture produced 117 clean passes. The reverse checker
+does not recognize `events` or the top-level `mutable` array.
+It [parses the same response twice](https://github.com/xregistry/server/blob/10d3ce1f2280874930326aa02d11eb79152ae8cc/cmds/xr/td_registry.go#L82-L116)
+and reports the first unknown key it encounters in
+[Go map iteration order](https://github.com/xregistry/server/blob/10d3ce1f2280874930326aa02d11eb79152ae8cc/common/utils.go#L1456-L1469).
+Identical response bytes produced both diagnostics, including one of each in
+the same run. Each run reported
+31 passes, 13 failures, zero warnings and zero skips and exit code 1.
+The pinned peer's `runConform` now returns 1 for
 any failed server, rather than the previous checker's exit code 2.
 The user authorized peer-version-specific accounting expectations;
 document bytes, model, identities, restart checks and production behavior are
@@ -26,9 +32,9 @@ remains fatal, and the report retains `qualified: false`.
 | --- | --- | --- |
 | Actual loopback `/registry` URL | 1 | Aggregate checker failure |
 | `TestRegistry` | 1 | Aggregate suite failure |
-| `TestCapabilities` | 1 | `mutable` parser rejection |
-| `Parsing capabilities MUST work` | 1 | `Unknown capability specified: mutable.` |
-| `Parsing Capabilities MUST work` | 1 | Same rejection in the inline capabilities response |
+| `TestCapabilities` | 1 | Capability parser rejection |
+| `Parsing capabilities MUST work` | 1 | `Unknown capability specified: events.` or `Unknown capability specified: mutable.` |
+| `Parsing Capabilities MUST work` | 1 | Second parse of the same response; either of the two field names |
 | `TestRegistryRoot` | 1 | Failed capability dependency |
 | `TestGroups` | 1 | Failed capability dependency |
 | `TestFilter` | 1 | Failed capability dependency; filter assertions are not qualified |
@@ -265,8 +271,10 @@ filesystem for the writer. Only that owned mount/backing file is cleaned up.
 Docker is not required. Evidence is retained even on failure.
 
 The lane passes only if the 17 functional cases succeed and the pinned
-`xr conform` output exactly matches the allow-listed mutable-capability parser
-limitation. Any different checker error, changed suite tree, nonzero warning or
+`xr conform` output exactly matches a recorded capability-parser limitation.
+Each parser assertion must identify `events` or `mutable`. The standalone and
+inlined maps must agree with the pre-restart response and include `events: {}`
+and `mutable: []`. Any different checker error, changed suite tree, nonzero warning or
 skip count, changed totals, or incomplete functional case still fails CI. A
 known-limitation result has `qualified: false` and does not claim conformance.
 

@@ -16,7 +16,6 @@ public class MessageMaterializationHeaderDeclarationsTests
     [Arguments("HTTP")]
     [Arguments("NATS")]
     [Arguments("KAFKA")]
-    [Arguments("MQTT/5.0")]
     public async Task HeaderDomainDefaultsDoNotDependOnNestedModelDefaults(string protocol)
     {
         var result = await MessageDefinitionMaterializer.MaterializeAsync(new(
@@ -32,7 +31,6 @@ public class MessageMaterializationHeaderDeclarationsTests
     [Arguments("HTTP")]
     [Arguments("NATS")]
     [Arguments("KAFKA")]
-    [Arguments("MQTT/5.0")]
     public async Task CallerModelDefaultsDoNotReplaceTheHeaderDomainDefaults(string protocol)
     {
         var result = await MessageDefinitionMaterializer.MaterializeAsync(new(
@@ -49,9 +47,8 @@ public class MessageMaterializationHeaderDeclarationsTests
     [Arguments("HTTP", "any")]
     [Arguments("NATS", "string")]
     [Arguments("NATS", "any")]
-    [Arguments("MQTT/5.0", "string")]
-    [Arguments("MQTT/5.0", "any")]
     [Arguments("KAFKA", "string")]
+    [Arguments("KAFKA", "any")]
     public async Task ModeledHeadersCannotDropAnInvalidLiteralNull(string protocol, string type)
     {
         var declaration = new JsonObject { ["name"] = "X-Test", ["type"] = type, ["value"] = null };
@@ -63,31 +60,30 @@ public class MessageMaterializationHeaderDeclarationsTests
     }
 
     [Test]
-    public async Task KafkaAnyHeaderKeepsALiteralNullAndAnAbsentValue()
+    public async Task KafkaHeadersPreserveDuplicateNamesAndMissingValues()
     {
         var definition = new MessageDefinition(RegistryJson.Parse("""
-            {"protocol":"KAFKA","protocoloptions":{"headers":{
-              "example":{"name":"X-Test","type":"any","value":null},
-              "other":{"name":"X-Other","type":"any"}}}}
+            {"protocol":"KAFKA","protocoloptions":{"headers":[
+              {"name":"X-Test","value":"one"},{"name":"X-Test","value":"two"},{"name":"X-Test"}]}}
             """), Location, model: Model("KAFKA", typeDefault: "string", requiredDefault: false));
 
         var result = await MessageDefinitionMaterializer.MaterializeAsync(definition);
 
         var headers = result.Metadata.RootElement.GetProperty("protocoloptions").GetProperty("headers");
-        await Assert.That(headers.GetProperty("example").TryGetProperty("value", out var value)).IsTrue();
-        await Assert.That(value.ValueKind).IsEqualTo(JsonValueKind.Null);
-        await Assert.That(headers.GetProperty("example").GetProperty("type").GetString()).IsEqualTo("any");
-        await Assert.That(headers.GetProperty("other").TryGetProperty("value", out _)).IsFalse();
-        await Assert.That(result.PropertySources["/protocoloptions/headers/example/value"]).IsEqualTo(definition);
+        await Assert.That(headers.GetArrayLength()).IsEqualTo(3);
+        await Assert.That(headers[0].GetProperty("value").GetString()).IsEqualTo("one");
+        await Assert.That(headers[1].GetProperty("value").GetString()).IsEqualTo("two");
+        await Assert.That(headers[2].TryGetProperty("value", out _)).IsFalse();
+        await Assert.That(result.PropertySources["/protocoloptions/headers/0/value"]).IsEqualTo(definition);
     }
 
     [Test]
-    public async Task InheritedKafkaLiteralNullSurvivesAChildOverlayWithoutAValue()
+    public async Task KafkaHeaderArrayReplacesRatherThanMergingRecords()
     {
         var model = Model("KAFKA", typeDefault: "string", requiredDefault: false);
-        var baseline = new MessageDefinition(Metadata(Document("KAFKA", """{"name":"X-Test","type":"any","value":null}""")),
+        var baseline = new MessageDefinition(Metadata(Document("KAFKA", """{"name":"X-Test","value":"base"}""")),
             new Uri("https://base.example/message"), model: model);
-        var authored = Document("KAFKA", """{"description":"child"}""");
+        var authored = Document("KAFKA", """{"name":"X-Test","description":"child"}""");
         authored["basemessage"] = baseline.Location.AbsoluteUri;
 
         var result = await MessageDefinitionMaterializer.MaterializeAsync(
@@ -95,12 +91,10 @@ public class MessageMaterializationHeaderDeclarationsTests
             (_, _) => ValueTask.FromResult(MessageDefinitionSourceResult.Found(baseline)));
 
         var header = Header(result.Metadata.RootElement, "KAFKA");
-        await Assert.That(header.TryGetProperty("value", out var value)).IsTrue();
-        await Assert.That(value.ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(header.TryGetProperty("value", out _)).IsFalse();
         await Assert.That(header.GetProperty("description").GetString()).IsEqualTo("child");
-        await Assert.That(result.PropertySources["/protocoloptions/headers/example/value"].Location.AbsoluteUri)
-            .IsEqualTo("https://base.example/message");
-        await Assert.That(result.PropertySources["/protocoloptions/headers/example/description"].Location.AbsoluteUri)
+        await Assert.That(result.PropertySources.ContainsKey("/protocoloptions/headers/0/value")).IsFalse();
+        await Assert.That(result.PropertySources["/protocoloptions/headers/0/description"].Location.AbsoluteUri)
             .IsEqualTo("https://derived.example/message");
     }
 
@@ -155,12 +149,12 @@ public class MessageMaterializationHeaderDeclarationsTests
     private static string Field(string protocol) => protocol == "MQTT/5.0" ? "user_properties" : "headers";
 
     private static string HeaderPath(string protocol) =>
-        "/protocoloptions/" + Field(protocol) + (protocol == "KAFKA" ? "/example" : "/0");
+        "/protocoloptions/" + Field(protocol) + "/0";
 
     private static JsonObject Document(string protocol, string declaration)
     {
         var item = JsonNode.Parse(declaration);
-        var headers = protocol == "KAFKA" ? (JsonNode)new JsonObject { ["example"] = item } : new JsonArray(item);
+        var headers = new JsonArray(item);
         return new JsonObject
         {
             ["protocol"] = protocol,
@@ -173,7 +167,7 @@ public class MessageMaterializationHeaderDeclarationsTests
     private static JsonElement Header(JsonElement metadata, string protocol)
     {
         var headers = metadata.GetProperty("protocoloptions").GetProperty(Field(protocol));
-        return protocol == "KAFKA" ? headers.GetProperty("example") : headers[0];
+        return headers[0];
     }
 
     // Models the header members, with optional caller defaults, so the tests can tell domain completion from model completion.

@@ -37,22 +37,15 @@ public class MessageMaterializationConstraintsTests
     [Arguments("HTTP/1.1")]
     [Arguments("hTtP/2")]
     [Arguments("HTTP/3")]
-    public async Task CustomVersionedSelectorsDoNotAcquireHttpRulesOrContentTypeInference(string protocol)
+    public async Task VersionedHttpSelectorsCannotBypassTheHttpContract(string protocol)
     {
         var metadata = RegistryJson.Parse($$$"""
             {"protocol":"{{{protocol}}}","protocoloptions":{"method":"two words","status":"999",
              "headers":[{"name":"Content-Type","value":"application/json"}]}}
             """);
-        var result = await MessageDefinitionMaterializer.MaterializeAsync(
-            new(metadata, new Uri("https://registry.example/message"), model: HttpSelectorRuntimeModel()));
-        await Assert.That(result.IsComplete).IsTrue();
-        await Assert.That(result.Constraints.Protocol).IsEqualTo(protocol);
-        await Assert.That(result.Constraints.RepresentationContentType).IsNull();
-        await Assert.That(result.Constraints.PayloadContentType).IsNull();
-        var options = result.Constraints.ProtocolOptions;
-        await Assert.That(options.GetProperty("method").GetString()).IsEqualTo("two words");
-        await Assert.That(options.GetProperty("status").GetString()).IsEqualTo("999");
-        await Assert.That(options.GetProperty("headers")[0].TryGetProperty("required", out _)).IsFalse();
+        var error = await Assert.That(async () => await MessageDefinitionMaterializer.MaterializeAsync(
+            new(metadata, new Uri("https://registry.example/message"), model: HttpSelectorRuntimeModel()))).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/protocol");
     }
 
     [Test]
@@ -61,7 +54,7 @@ public class MessageMaterializationConstraintsTests
     [Arguments("""{"protocol":"HTTP","protocoloptions":{"method":"POST"}}""",
         """{"protocoloptions":{"status":"200"}}""", "/protocoloptions/status")]
     [Arguments("""{"protocol":"KAFKA","protocoloptions":{"key":"key"}}""",
-        """{"protocoloptions":{"key_base64":"a2V5"}}""", "/protocoloptions/key_base64")]
+        """{"protocoloptions":{"key_binary":"a2V5"}}""", "/protocoloptions/key_binary")]
     [Arguments("""{"protocol":"HTTP","protocoloptions":{"headers":[{"name":"Content-Type","value":"text/plain"}]}}""",
         """{"datacontenttype":"application/json"}""", "/protocoloptions/headers/0/value")]
     [Arguments("""{"envelope":"CloudEvents/1.0","envelopemetadata":{"datacontenttype":{"value":"text/plain"}},"envelopeoptions":{"mode":"binary"}}""",
@@ -73,6 +66,101 @@ public class MessageMaterializationConstraintsTests
         var exception = await Assert.That(async () => await Compose(baseline, overlay)).Throws<RegistryException>();
         await Assert.That(exception!.Diagnostic.Code).IsEqualTo("invalid_attribute");
         await Assert.That(exception.Diagnostic.Path).IsEqualTo(path);
+    }
+
+    [Test]
+    [Arguments("/messagegroups/g/messages/m")]
+    [Arguments("/endpoints/e/messages/m")]
+    public async Task EffectiveSelectorMustRespectTheOwningGroupOrEndpoint(string path)
+    {
+        var definition = new MessageDefinition(RegistryJson.Parse("""{"basemessage":"https://base.example/m"}"""),
+            new Uri("https://registry.example" + path), model: BuiltInRegistryModels.Compile(RegistryModelKind.CloudEvents),
+            path: RegistryPath.Parse(path), groupMetadata: RegistryJson.Parse("""{"protocol":"HTTP"}"""));
+        var error = await Assert.That(async () => await MessageDefinitionMaterializer.MaterializeAsync(definition,
+            (request, _) => ValueTask.FromResult(MessageDefinitionSourceResult.Found(
+                new(RegistryJson.Parse("""{"protocol":"NATS","protocoloptions":{}}"""), request.TargetUri))))).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/protocol");
+    }
+
+    [Test]
+    public async Task SelectorChangesDiscardOnlyTheirOwnInheritedDeclarations()
+    {
+        var result = await Compose("""
+            {"protocol":"HTTP","protocoloptions":{"method":"GET","headers":[{"name":"X-Test"}]},
+             "envelope":"CloudEvents/1.0","envelopemetadata":{"subject":{"required":true,"value":"base"}},
+             "envelopeoptions":{"mode":"structured"}}
+            """, """
+            {"protocol":"NATS","protocoloptions":{"subject":"orders"},"envelope":"cloudevents/1.0",
+             "envelopemetadata":{"subject":{"required":false}}}
+            """);
+        await Assert.That(result.Constraints.ProtocolOptions.GetRawText()).IsEqualTo("""{"subject":"orders"}""");
+        var subject = result.Constraints.EnvelopeMetadata.GetProperty("subject");
+        await Assert.That(subject.GetProperty("required").GetBoolean()).IsFalse();
+        await Assert.That(subject.GetProperty("value").GetString()).IsEqualTo("base");
+        await Assert.That(result.Metadata.RootElement.GetProperty("envelopeoptions").GetProperty("mode").GetString()).IsEqualTo("structured");
+        await Assert.That(result.PropertySources.ContainsKey("/protocoloptions/method")).IsFalse();
+
+        var switched = await Compose("""
+            {"protocol":"HTTP","protocoloptions":{"method":"GET","headers":[{"name":"X-Test"}]},
+             "envelope":"Other/1","envelopemetadata":{"old":true},"envelopeoptions":{"old":true}}
+            """, """
+            {"protocol":"http","protocoloptions":{"headers":[]},"envelope":"CloudEvents/1.0","envelopemetadata":{}}
+            """);
+        await Assert.That(switched.Constraints.ProtocolOptions.GetProperty("method").GetString()).IsEqualTo("GET");
+        await Assert.That(switched.Constraints.ProtocolOptions.GetProperty("headers").GetArrayLength()).IsEqualTo(0);
+        await Assert.That(switched.Constraints.EnvelopeMetadata.TryGetProperty("old", out _)).IsFalse();
+        await Assert.That(switched.Metadata.RootElement.TryGetProperty("envelopeoptions", out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("/schemagroups/g/schemas/event#Message")]
+    public async Task UnknownRegistryBaseAndEmptyReferencesDoNotSupplySchemaUris(string locator)
+    {
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(new(RegistryJson.Parse($$$"""
+            {"envelope":"CloudEvents/1.0","envelopemetadata":{},
+             "dataschemaformat":"Custom/1","dataschemauri":"{{{locator}}}"}
+            """), new Uri("https://registry.example/event")));
+        await Assert.That(result.Constraints.EnvelopeMetadata.TryGetProperty("dataschema", out _)).IsFalse();
+        await Assert.That(result.Obligations.Any(static o => o.Kind == "message_schema_uri")).IsTrue();
+    }
+
+    [Test]
+    [Arguments("Message", true)]
+    [Arguments("Different", false)]
+    public async Task SchemaAgreementIncludesTheObjectFragmentAfterResolution(string fragment, bool matches)
+    {
+        var definition = new MessageDefinition(RegistryJson.Parse($$$"""
+            {"envelope":"CloudEvents/1.0",
+             "envelopemetadata":{"dataschema":{"value":"https://REGISTRY.example/root/schemas/s#{{{fragment}}}"}},
+             "dataschemaformat":"Protobuf/3","dataschemauri":"/schemas/s#Message"}
+            """), new Uri("https://registry.example/root/messages/m"), new Uri("https://registry.example/root"));
+        if (matches)
+        {
+            var result = await MessageDefinitionMaterializer.MaterializeAsync(definition);
+            await Assert.That(result.Constraints.EnvelopeMetadata.GetProperty("dataschema").GetProperty("value").GetString())
+                .IsEqualTo("https://REGISTRY.example/root/schemas/s#Message");
+            return;
+        }
+        var failure = await Assert.That(async () => await MessageDefinitionMaterializer.MaterializeAsync(definition))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/envelopemetadata/dataschema/value");
+    }
+
+    [Test]
+    public async Task UnresolvedTemplatesDoNotFallBackToOtherDeclarations()
+    {
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(new(RegistryJson.Parse("""
+            {"envelope":"CloudEvents/1.0","envelopeoptions":{"mode":"binary"},
+             "envelopemetadata":{"dataschema":{"value":"https://schema.example/{id}"},
+               "datacontenttype":{"type":"stringtemplate","value":"{mime}"}},
+             "datacontenttype":"application/json","dataschemaformat":"Custom/1","dataschemauri":"https://schema.example/event"}
+            """), new Uri("https://registry.example/event")));
+        await Assert.That(result.Constraints.PayloadContentType).IsNull();
+        await Assert.That(result.Constraints.EnvelopeMetadata.GetProperty("dataschema").GetProperty("value").GetString())
+            .IsEqualTo("https://schema.example/{id}");
+        await Assert.That(result.Obligations.Any(static o => o.Kind == "message_schema_uri")).IsTrue();
+        await Assert.That(result.Obligations.Any(static o => o.Kind == "message_payload_content_type")).IsTrue();
     }
 
     [Test]
@@ -137,7 +225,7 @@ public class MessageMaterializationConstraintsTests
     {
         var input = RegistryJson.Parse("""
             {"dataschemaformat":"JSONSchema/draft-07",
-             "dataschema":{"type":"object","properties":{"basemessage":{"default":"https://do-not-read.example"},
+             "dataschema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"basemessage":{"default":"https://do-not-read.example"},
                "envelope":{"default":"not/an-envelope"}},"const":{"value":null,"number":18446744073709551617}},
              "extension":{"protocol":"HTTP","protocoloptions":{"method":"BAD METHOD"},"value":1.234567890123456789e-20}}
             """);
@@ -187,11 +275,31 @@ public class MessageMaterializationConstraintsTests
     }
 
     [Test]
+    public async Task BinaryEventExampleKeepsRequiredTimeAndInfersPayloadAttributes()
+    {
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(new(RegistryJson.Parse("""
+            {"envelope":"CloudEvents/1.0","envelopemetadata":{"time":{"required":true}},
+             "envelopeoptions":{"mode":"binary"},"datacontenttype":"application/json",
+             "dataschemaformat":"JsonSchema/draft-07","dataschemauri":"https://example.com/schemas/com.example.myevent.json"}
+            """), new Uri("https://registry.example/message")));
+        var attributes = result.Constraints.EnvelopeMetadata;
+        foreach (var name in new[] { "id", "type", "time" })
+        {
+            await Assert.That(attributes.GetProperty(name).GetProperty("required").GetBoolean()).IsTrue();
+        }
+        await Assert.That(attributes.GetProperty("id").TryGetProperty("value", out _)).IsFalse();
+        await Assert.That(attributes.GetProperty("type").GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(attributes.GetProperty("datacontenttype").GetProperty("value").GetString()).IsEqualTo("application/json");
+        await Assert.That(attributes.GetProperty("dataschema").GetProperty("value").GetString())
+            .IsEqualTo("https://example.com/schemas/com.example.myevent.json");
+    }
+
+    [Test]
     public async Task ImpliedCloudEventsRequirementsAndPayloadReferencesBecomeExplicitConstraints()
     {
         var result = await MessageDefinitionMaterializer.MaterializeAsync(new(RegistryJson.Parse("""
             {"envelope":"CloudEvents/1.0","envelopemetadata":{},"envelopeoptions":{"mode":"binary"},
-             "dataschemaformat":"JsonSchema/draft-07","dataschemauri":"https://schema.example/event"}
+             "datacontenttype":"application/json","dataschemaformat":"JsonSchema/draft-07","dataschemauri":"https://schema.example/event"}
             """), new Uri("https://registry.example/message")));
         var expected = JsonNode.Parse("""
             {"specversion":{"type":"string","required":true,"value":"1.0"},
@@ -209,7 +317,7 @@ public class MessageMaterializationConstraintsTests
     }
 
     [Test]
-    public async Task StructuredFormatSelectsTheOuterTypeWithoutReplacingTheInferredPayloadType()
+    public async Task StructuredFormatAndSchemaFormatDoNotSupplyAnEventDataType()
     {
         var result = await MessageDefinitionMaterializer.MaterializeAsync(new(RegistryJson.Parse("""
             {"envelope":"CloudEvents/1.0","envelopemetadata":{},
@@ -217,7 +325,8 @@ public class MessageMaterializationConstraintsTests
              "dataschemaformat":"JSONSchema/draft-07","dataschemauri":"https://schema.example/event"}
             """), new Uri("https://registry.example/message")));
         await Assert.That(result.Constraints.RepresentationContentType).IsEqualTo("application/cloudevents+json");
-        await Assert.That(result.Constraints.PayloadContentType).IsEqualTo("application/json");
+        await Assert.That(result.Constraints.PayloadContentType).IsNull();
+        await Assert.That(result.Constraints.EnvelopeMetadata.TryGetProperty("datacontenttype", out _)).IsFalse();
     }
 
     [Test]
@@ -239,30 +348,22 @@ public class MessageMaterializationConstraintsTests
     }
 
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task UnknownSchemaFormatInferenceIsCallerDefinedOrExplicitlyUnresolved(bool provideMapping)
+    [Arguments("Custom/1")]
+    [Arguments("JSONSchema/draft-07")]
+    public async Task ARequiredEventDataTypeCannotBeSuppliedByTheSchemaFormat(string format)
     {
-        var result = await MessageDefinitionMaterializer.MaterializeAsync(new(RegistryJson.Parse("""
-            {"envelope":"CloudEvents/1.0","envelopemetadata":{},
-             "dataschemaformat":"Custom/1","dataschemauri":"urn:example:schema"}
-            """), new Uri("https://registry.example/message")),
-            options: new() { PayloadContentTypeResolver = provideMapping ? static _ => "application/x-example" : null });
-        if (provideMapping)
-        {
-            await Assert.That(result.Constraints.PayloadContentType).IsEqualTo("application/x-example");
-            await Assert.That(result.Obligations.Any(static obligation => obligation.Kind == "message_payload_content_type")).IsFalse();
-        }
-        else
-        {
-            await Assert.That(result.Constraints.PayloadContentType).IsNull();
-            await Assert.That(result.Obligations.Any(static obligation => obligation.Kind == "message_payload_content_type")).IsTrue();
-        }
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(new(RegistryJson.Parse($$$"""
+            {"envelope":"CloudEvents/1.0","envelopemetadata":{"datacontenttype":{"required":true}},
+             "dataschemaformat":"{{{format}}}","dataschemauri":"urn:example:schema"}
+            """), new Uri("https://registry.example/message")));
+        await Assert.That(result.Constraints.PayloadContentType).IsNull();
+        await Assert.That(result.Obligations.Any(static obligation => obligation.Kind == "message_payload_content_type")).IsTrue();
     }
 
     [Test]
     [Arguments("HTTP")]
     [Arguments("NATS")]
+    [Arguments("KAFKA")]
     public async Task AHeaderWithoutAValueDoesNotHideALaterContentTypeConstraint(string protocol)
     {
         var metadata = RegistryJson.Parse(new JsonObject

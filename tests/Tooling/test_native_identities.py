@@ -473,6 +473,104 @@ class ObservedIdentityReportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "omit test IDs from the source-bound requirement mappings"):
                 runner.verify_observed_matrix(cells, self.source)
 
+    def test_supplemental_runs_supply_only_their_own_applicable_methods(self) -> None:
+        self.enterContext(patch.object(runner, "validate_suite_inventory"))
+        cells = [(framework, rid, self.run / framework / rid)
+                 for framework in native_receipt.FRAMEWORKS for rid in native_receipt.RIDS]
+        extras = [(framework, rid, path / "extra") for framework, rid, path in cells]
+        methods = {"core": ("Core", "Bridge"), "binding": ("OpcUa",)}
+        absent = ("not-observed", None)
+        observed = {"Core": ("matched", "a" * 64), "Bridge": absent, "OpcUa": absent}
+        duplicate = drift = False
+
+        def verify(run, source, framework, rid, *, require_complete, supplemental=False):
+            self.assertIs(source, self.source)
+            self.assertTrue(require_complete)
+            self.assertEqual(run.name == "extra", supplemental)
+            if not supplemental:
+                return runner.ObservedRunIdentity(dict.fromkeys(runner.SUITES, (1, "1" * 64)),
+                                                  "2" * 64, "3" * 64, observed, methods)
+            discovery = {"XRegistry.OpcUa.Tests": (3, "1" * 64)}
+            project = {"OpcUa": "XRegistry.OpcUa.Tests"}
+            results = {"Core": absent, "Bridge": absent, "OpcUa": ("matched", "b" * 64)}
+            if framework != "net8.0":
+                discovery["XRegistry.Bridge.Tests"] = (4, "2" * 64)
+                discovery["XRegistry.SampleHosting.Tests"] = (5, "3" * 64)
+                project["Bridge"] = "XRegistry.Bridge.Tests"
+                results["Bridge"] = ("matched", "c" * 64)
+            if duplicate:
+                results["Core"] = ("matched", "f" * 64)
+            if drift and rid == "linux-arm64":
+                discovery["XRegistry.OpcUa.Tests"] = (4, "9" * 64)
+            return runner.ObservedRunIdentity(discovery, "4" * 64, "5" * 64, results, methods, project)
+
+        with patch.object(runner, "verify_observed_run", side_effect=verify):
+            report = runner.verify_observed_matrix(cells, self.source, extras)
+            runner.require_matrix_requirement_coverage(report["requirementCoverage"])
+            self.assertEqual(len(report["cells"]), 12)
+            self.assertEqual(report["cells"][0]["supplementalSummarySha256"], "4" * 64)
+            self.assertEqual(report["testIdCoverage"]["gaps"][0]["testId"], "Bridge")
+            self.assertEqual({cell["framework"] for cell in report["testIdCoverage"]["gaps"][0]["unresolvedCells"]},
+                             {"net8.0"})
+            with self.assertRaisesRegex(ValueError, "supplemental"):
+                runner.verify_observed_matrix(cells, self.source, extras[:-1])
+            with self.assertRaisesRegex(ValueError, "supplemental"):
+                runner.verify_observed_matrix(cells, self.source, [*extras[:-1], extras[0]])
+            duplicate = True
+            with self.assertRaisesRegex(ValueError, "both"):
+                runner.verify_observed_matrix(cells, self.source, extras)
+            duplicate, drift = False, True
+            with self.assertRaisesRegex(ValueError, "Discovery differs"):
+                runner.verify_observed_matrix(cells, self.source, extras)
+
+    def test_missing_sample_case_on_a_supported_framework_cannot_be_excluded(self) -> None:
+        observations = {
+            (framework, rid): {
+                "Bridge": ("not-observed", None) if framework == "net8.0" else ("matched", "b" * 64),
+                "Core": ("matched", "c" * 64),
+            }
+            for framework in native_receipt.FRAMEWORKS for rid in native_receipt.RIDS
+        }
+        samples = frozenset({"Bridge"})
+        methods = {"projection": ("Core", "Bridge")}
+        coverage = runner.matrix_test_id_coverage(observations, samples)
+        runner.require_matrix_requirement_coverage(runner.matrix_requirement_coverage(methods, coverage))
+        with self.assertRaisesRegex(ValueError, "no passing test"):
+            runner.require_matrix_requirement_coverage(
+                runner.matrix_requirement_coverage({"projection": ("Bridge",)}, coverage))
+        observations["net11.0", "win-x64"]["Bridge"] = ("not-observed", None)
+        with self.assertRaisesRegex(ValueError, "1 with unresolved"):
+            runner.require_matrix_requirement_coverage(
+                runner.matrix_requirement_coverage(methods, runner.matrix_test_id_coverage(observations, samples)))
+        observations["net8.0", "linux-x64"]["Bridge"] = ("matched", "b" * 64)
+        with self.assertRaisesRegex(ValueError, "unsupported framework"):
+            runner.matrix_test_id_coverage(observations, samples)
+
+    def test_supplemental_run_requires_all_applicable_projects_and_rejects_generic_evidence(self) -> None:
+        projects = list(runner.supplemental_suites("net10.0"))
+        suites = [self.make_suite(project) for project in projects]
+        report = self.write_report(suites)
+        for name in ("source-before.json", "source-after.json"):
+            runner.write_json(self.run / name, self.source)
+        summary = {
+            "schemaVersion": 1, "scope": "development-native-tunit-suites", "releaseQualified": False,
+            "outcome": "passed", "framework": "net10.0", "rid": "win-x64",
+            "sourceCommit": self.source["commit"], "sourceSha256": self.source["sha256"],
+            "selectedProjects": projects, "excludedProjects": runner.excluded_projects(projects),
+            "suites": suites, "observedTestIdReport": report,
+        }
+        path = self.run / "summary.json"
+        runner.write_json(path, summary)
+        with self.assertRaisesRegex(ValueError, "all generic suites"):
+            runner.verify_observed_run(self.run, self.source, "net10.0", "win-x64", require_complete=True)
+        with self.assertRaisesRegex(ValueError, "requires discovery"):
+            runner.verify_observed_run(self.run, self.source, "net10.0", "win-x64", require_complete=True, supplemental=True)
+        summary["selectedProjects"] = projects[:-1]
+        summary["excludedProjects"] = runner.excluded_projects(projects[:-1])
+        runner.write_json(path, summary)
+        with self.assertRaisesRegex(ValueError, "all binding and sample suites"):
+            runner.verify_observed_run(self.run, self.source, "net10.0", "win-x64", require_complete=True, supplemental=True)
+
     def test_platform_exclusion_requires_one_checked_signature_and_passing_evidence(self) -> None:
         fingerprint = "e" * 64
         excluded = {
@@ -546,7 +644,7 @@ class ObservedIdentityReportTests(unittest.TestCase):
             self.assertEqual(runner.main(arguments), 1)
             self.assertIn("Native requirement coverage is incomplete", errors.getvalue())
             self.assertEqual(inventory.call_count, 2)
-            verify.assert_called_once_with([("net10.0", "win-x64", self.run.resolve())], self.source)
+            verify.assert_called_once_with([("net10.0", "win-x64", self.run.resolve())], self.source, None)
             self.assertFalse(output.exists())
 
     def test_embedding_matrix_command_checks_expected_commit_and_source_stability(self) -> None:
@@ -631,7 +729,7 @@ class ObservedIdentityReportTests(unittest.TestCase):
                 self.assertEqual(runner.main([*arguments, "--expected-package-version", "1.2.3"]), 0)
                 self.assertEqual(runner.main(arguments), 1)
             self.assertEqual(verify_suites.call_args.args,
-                             ([("net10.0", "win-x64", self.run.resolve())], self.source))
+                             ([("net10.0", "win-x64", self.run.resolve())], self.source, None))
             self.assertEqual(verify_embedding.call_args.args,
                              ([("net10.0", "win-x64", summary.resolve())], producer.resolve(), self.source))
             self.assertEqual(verify_samples.call_args.args, (sample_cells, self.source))

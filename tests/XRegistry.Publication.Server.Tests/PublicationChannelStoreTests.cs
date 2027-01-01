@@ -586,6 +586,34 @@ public class PublicationChannelStoreTests
     }
 
     [Test]
+    public async Task RetainedAdapterChecksStorageModelBeforeReadingEvenWhenExactBytesExist()
+    {
+        var fixture = CreateFixture();
+        var store = new PublicationChannelStore(new InMemoryRegistryPersistence(), StoreRegistry);
+        var record = await store.PublishAsync(Channel, fixture.ManifestBytes, fixture.Objects, 0);
+        var storageModel = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"publications":{"singular":"publication","resources":{
+                "snapshots":{"singular":"snapshot"},"objects":{"singular":"object"}}}}}
+            """));
+        var unrelatedModel = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"publications":{"singular":"publication","resources":{"snapshots":{"singular":"snapshot"}}}}}
+            """));
+        var selected = unrelatedModel;
+        var reader = new PublicationReadClient((_, _) =>
+            ValueTask.FromResult(store.OpenReadBinding(reference =>
+            {
+                if (reference.Registry.Endpoint != StoreRegistry.Endpoint) { return false; }
+                reference.ValidateAgainstModel(selected);
+                return true;
+            })));
+        var failure = await Assert.That(async () => await reader.OpenRecordAsync(record)).Throws<PublicationException>();
+        await Assert.That(failure!.Code).IsEqualTo("invalid_version_xid");
+        selected = storageModel;
+        var opened = await reader.OpenRecordAsync(record);
+        await Assert.That(opened.GetExactRegistryBytes().SequenceEqual(fixture.Objects.Single().GetExactBytes())).IsTrue();
+    }
+
+    [Test]
     public async Task StoreReadBindingHonorsCancellationBeforeChannelOrVersionReads()
     {
         var store = new PublicationChannelStore(new InMemoryRegistryPersistence(), StoreRegistry);
@@ -1086,6 +1114,73 @@ public class PublicationChannelStoreTests
     }
 
     [Test]
+    public async Task ChannelWritePolicyRejectsUnauthorizedAndRevokedChangesWithoutRetainingObjects()
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var initial = CreateFixture();
+        var next = CreateFixture(includeDocument: true);
+        var allowed = RegistryAccess.Read;
+        var validating = false;
+        var store = new PublicationChannelStore(persistence, StoreRegistry,
+            canWriteChannel: (path, access) => path.ToXid() == Channel && access == allowed,
+            candidateValidator: (_, _) =>
+            {
+                validating = true;
+                allowed = RegistryAccess.Read;
+                return ValueTask.CompletedTask;
+            });
+        var denied = await Assert.That(async () =>
+            await store.PublishAsync(Channel, initial.ManifestBytes, initial.Objects, 0)).Throws<PublicationException>();
+        await Assert.That(denied!.Code).IsEqualTo("policy_denied");
+        await Assert.That(validating).IsFalse();
+        var authorized = new PublicationChannelStore(persistence, StoreRegistry,
+            canWriteChannel: (path, access) => path.ToXid() == Channel && access == RegistryAccess.Create);
+        var selected = await authorized.PublishAsync(Channel, initial.ManifestBytes, initial.Objects, 0);
+        using var before = await persistence.ReadSnapshotAsync();
+        allowed = RegistryAccess.Update;
+        var revoked = await Assert.That(async () =>
+            await store.PublishAsync(Channel, next.ManifestBytes, next.Objects, selected.Channel!.Epoch))
+            .Throws<PublicationException>();
+        await Assert.That(revoked!.Code).IsEqualTo("policy_denied");
+        await Assert.That(validating).IsTrue();
+        var deletion = await Assert.That(async () =>
+            await authorized.DeleteChannelAsync(Channel, selected.Channel!.Epoch)).Throws<PublicationException>();
+        await Assert.That(deletion!.Code).IsEqualTo("policy_denied");
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var reopened = await store.OpenChannelAsync(Channel);
+        await Assert.That(reopened.Snapshot.Digest).IsEqualTo(selected.Snapshot.Digest);
+        await Assert.That(reopened.Channel!.Epoch).IsEqualTo(selected.Channel!.Epoch);
+    }
+
+    [Test]
+    public async Task PublisherRetainsPrePreparationEpochEvenWhenTheWinnerReselectsTheSameManifest()
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var store = new PublicationChannelStore(persistence, StoreRegistry);
+        var original = CreateFixture();
+        await store.PublishAsync(Channel, original.ManifestBytes, original.Objects, 0);
+        var observed = await store.OpenChannelAsync(Channel);
+        var prepared = CreateFixture(observed.Scope, includeDocument: true, includeParent: true);
+        await Assert.That(PublicationReferenceComparer.DescriptorsEqual(prepared.Manifest.Parent!, observed.Snapshot)).IsTrue();
+
+        var competitor = new PublicationChannelStore(persistence, StoreRegistry);
+        var winner = await competitor.PublishAsync(Channel, original.ManifestBytes, original.Objects, observed.Channel!.Epoch);
+        await Assert.That(winner.Snapshot.Digest).IsEqualTo(observed.Snapshot.Digest);
+        using var before = await persistence.ReadSnapshotAsync();
+        var conflict = await Assert.That(async () =>
+            await store.PublishAsync(Channel, prepared.ManifestBytes, prepared.Objects, observed.Channel.Epoch))
+            .Throws<PublicationChannelConflictException>();
+        await Assert.That(conflict!.ExpectedEpoch).IsEqualTo(observed.Channel.Epoch);
+        await Assert.That(conflict.ActualEpoch).IsEqualTo(winner.Channel!.Epoch);
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var retained = await store.OpenChannelAsync(Channel);
+        await Assert.That(retained.Channel!.Epoch).IsEqualTo(winner.Channel.Epoch);
+        await Assert.That(retained.Snapshot.Digest).IsEqualTo(winner.Snapshot.Digest);
+    }
+
+    [Test]
     public async Task StaleEpochIsRejectedWithoutMovingTheChannelHead()
     {
         var fixture = CreateFixture();
@@ -1393,6 +1488,21 @@ public class PublicationChannelStoreTests
     }
 
     [Test]
+    public async Task MissingEpochCannotReplaceAnExistingHead()
+    {
+        var fixture = CreateFixture();
+        var store = new PublicationChannelStore(new InMemoryRegistryPersistence(), StoreRegistry);
+        var first = await store.PublishAsync(Channel, fixture.ManifestBytes, fixture.Objects, 0);
+        var failure = await Assert.That(async () => await store.PublishAsync(Channel, fixture.ManifestBytes, fixture.Objects))
+            .Throws<PublicationException>();
+        await Assert.That(failure!.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(failure.Path).IsEqualTo("/epoch");
+        var retained = await store.OpenChannelAsync(Channel);
+        await Assert.That(retained.Channel!.Epoch).IsEqualTo(first.Channel!.Epoch);
+        await Assert.That(retained.Snapshot.Digest).IsEqualTo(first.Snapshot.Digest);
+    }
+
+    [Test]
     public async Task ScopeCannotChangeAfterChannelCreation()
     {
         var fixture = CreateFixture();
@@ -1407,7 +1517,8 @@ public class PublicationChannelStoreTests
             })
             .Throws<PublicationException>()
             ?? throw new InvalidOperationException("Expected immutable-scope rejection.");
-        await Assert.That(error.Code).IsEqualTo("scope_immutable");
+        await Assert.That(error.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(error.Path).IsEqualTo("/head");
 
         var opened = await store.OpenChannelAsync(Channel);
         await Assert.That(opened.Scope).IsEqualTo("urn:example:release");
@@ -1724,7 +1835,7 @@ public class PublicationChannelStoreTests
             RegistryId = "publication-test",
             PublicRoot = new Uri(StoreRegistry.Endpoint),
             Model = RegistryModel.Compile(RegistryJson.Parse(
-                """{"groups":{"sets":{"singular":"set","resources":{"documents":{"singular":"document","maxversions":1}}}}}"""))
+                """{"groups":{"sets":{"singular":"set","resources":{"documents":{"singular":"artifact","maxversions":1}}}}}"""))
         };
         var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, "publisher")], "test")));

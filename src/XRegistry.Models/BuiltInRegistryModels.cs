@@ -101,6 +101,10 @@ public static class BuiltInRegistryModels
 
     private static RegistryJson AllSource() => RegistryJson.Parse("""
         {"$include":"https://xregistry.invalid/spec/core/model.json",
+         "attributes":{"$includes":[
+          "https://xregistry.invalid/spec/core/model.json#/attributes",
+          "https://xregistry.invalid/spec/workingdrafts/models/wot/model.json#/attributes"
+        ]},
          "groups":{"$includes":[
           "https://xregistry.invalid/spec/cloudevents/model.json#/groups",
           "https://xregistry.invalid/spec/workingdrafts/models/registry/model.json#/groups",

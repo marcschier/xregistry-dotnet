@@ -220,7 +220,7 @@ public class RegistryHeaderMetadataTests
             ("xRegistry-isdefault", "true"),
             ("xRegistry-readonlyvalue", "locked"),
             ("xRegistry-versionscount", "2"),
-            ("xRegistry-xregcorrelationid", "opaque-correlation"),
+            ("xRegistry-detailsurl", "https://registry.example/files/f$details"),
             ("xRegistry-txid", "transaction"),
             ("xRegistry-count", "2"),
             ("xRegistry-commit-outcome", "unknown"),
@@ -236,7 +236,7 @@ public class RegistryHeaderMetadataTests
         await Assert.That(metadata.RootElement.GetProperty("isdefault").GetBoolean()).IsTrue();
         await Assert.That(metadata.RootElement.GetProperty("readonlyvalue").GetString()).IsEqualTo("locked");
         await Assert.That(metadata.RootElement.GetProperty("versionscount").GetInt32()).IsEqualTo(2);
-        await Assert.That(metadata.GetPresence("xregcorrelationid")).IsEqualTo(JsonPresence.Absent);
+        await Assert.That(metadata.GetPresence("detailsurl")).IsEqualTo(JsonPresence.Absent);
         await Assert.That(metadata.GetPresence("txid")).IsEqualTo(JsonPresence.Absent);
         await Assert.That(metadata.GetPresence("count")).IsEqualTo(JsonPresence.Absent);
         await Assert.That(metadata.GetPresence("commit-outcome")).IsEqualTo(JsonPresence.Absent);
@@ -546,6 +546,15 @@ public class RegistryHeaderMetadataTests
     [Test]
     public async Task InvalidUnicodeCannotBecomeReplacementCharactersInHeaders()
     {
+        foreach (var suffix in new[] { "\uD800", "\uDC00", "%ED%A0%80", "%FF" })
+        {
+            var key = "xRegistry-labels." + suffix;
+            var failure = Reject(() => RegistryHeaderMetadata.Decode(
+                Fields((key, "value")), s_resource, RegistryHeaderMetadataDirection.ClientInput));
+            await Assert.That(failure.Diagnostic.Code).IsEqualTo("header_error");
+            await Assert.That(Arguments(failure)["name"]).IsEqualTo(key);
+        }
+        await Assert.That(Reject(() => Write("""{"labels":{"\uD800":"bad"}}""")).Diagnostic.Code).IsEqualTo("invalid_unicode");
         var high = Reject(() => Read(("xRegistry-name", "\uD800")));
         var low = Reject(() => Read(("xRegistry-name", "\uDC00")));
         await Assert.That(high.Diagnostic.Code).IsEqualTo("header_error");
@@ -872,11 +881,33 @@ public class RegistryHeaderMetadataTests
     }
 
     [Test]
+    public async Task ReplayedDetailsLinkDoesNotBecomeAWildcardButExplicitExtensionsStillBind()
+    {
+        var fields = Fields(("XREGISTRY-DetailsURL", "https://registry.example/files/f$details"), ("xRegistry-name", "kept"));
+        var wildcard = RegistryHeaderMetadata.Decode(fields, Resource("""{"*":"string"}"""),
+            RegistryHeaderMetadataDirection.ClientInput);
+        await Assert.That(wildcard.RootElement.EnumerateObject().Single().Name).IsEqualTo("name");
+        var named = RegistryHeaderMetadata.Decode(fields, Resource("""{"detailsurl":"string"}"""),
+            RegistryHeaderMetadataDirection.ClientInput);
+        await Assert.That(named.RootElement.GetProperty("detailsurl").GetString()).IsEqualTo("https://registry.example/files/f$details");
+    }
+
+    [Test]
+    public async Task ResponseControlsDoNotBecomeDeclaredDocumentExtensions()
+    {
+        var resource = Resource("""{"detailsurl":{"type":"string"},"txid":{"type":"string"}}""");
+        var metadata = RegistryHeaderMetadata.Decode(Fields(
+            ("xRegistry-detailsurl", "https://registry.example/files/f$details"), ("xRegistry-txid", "transaction"),
+            ("xRegistry-name", "kept")), resource, RegistryHeaderMetadataDirection.Response);
+        await Assert.That(metadata.RootElement.EnumerateObject().Single().Name).IsEqualTo("name");
+    }
+
+    [Test]
     public async Task ResponseControlHeadersAreNotCapturedByWildcardMapDefinitions()
     {
         var resource = Resource("""{"*":{"type":"map","item":{"type":"string"}}}""");
         var metadata = RegistryHeaderMetadata.Decode(Fields(
-            ("xRegistry-xregcorrelationid", "opaque"), ("xRegistry-txid", "transaction"),
+            ("xRegistry-detailsurl", "https://registry.example/files/f$details"), ("xRegistry-txid", "transaction"),
             ("xRegistry-count", "2"), ("xRegistry-commit-outcome", "unknown"),
             ("xRegistry-extension.a", "kept")), resource, RegistryHeaderMetadataDirection.Response);
         await Assert.That(metadata.RootElement.EnumerateObject().Count()).IsEqualTo(1);

@@ -12,6 +12,9 @@ namespace XRegistry.Models;
 public sealed record MediaWhipSession(Uri SessionUri, ReadOnlyMemory<byte> AnswerSdp, EntityTagHeaderValue? EntityTag)
 {
     internal (string Username, string Password)? RestartCredentials { get; init; }
+
+    /// <summary>Omits session URLs, signaling data and credentials from diagnostic text.</summary>
+    public override string ToString() => nameof(MediaWhipSession);
 }
 
 /// <summary>Prepares and reads the initial HTTP exchange for RFC 9725 WHIP signaling.</summary>

@@ -66,7 +66,7 @@ public class OciGraphFailureTests
     {
         var tree = MemoryLayout.Load();
         var original = Encoding.UTF8.GetString(tree.Files["blobs/sha256/" + OciBootstrapTests.Offline[7..]]);
-        var json = original.Replace("\"annotations\": {", "\"annotations\": {\"example.text\":\"\u00e9\",", StringComparison.Ordinal);
+        var json = original.Replace("\"annotations\":{", "\"annotations\":{\"example.text\":\"\u00e9\",", StringComparison.Ordinal);
         var encoded = Encoding.UTF8.GetBytes(json);
         var bytes = new byte[size];
         encoded.CopyTo(bytes, 0);
@@ -92,7 +92,7 @@ public class OciGraphFailureTests
     [Arguments("annotation", FederationErrorCode.InvalidPackage)]
     [Arguments("annotation-role", FederationErrorCode.InvalidPackage)]
     [Arguments("version", FederationErrorCode.UnsupportedVersion)]
-    [Arguments("kind", FederationErrorCode.UnsupportedBinding)]
+    [Arguments("kind", FederationErrorCode.UnsupportedVersion)]
     [Arguments("urls", FederationErrorCode.InvalidPackage)]
     [Arguments("data", FederationErrorCode.InvalidPackage)]
     [Arguments("platform", FederationErrorCode.InvalidPackage)]
@@ -101,7 +101,7 @@ public class OciGraphFailureTests
     [Arguments("control-count", FederationErrorCode.InvalidPackage)]
     [Arguments("edge-artifact", FederationErrorCode.InvalidPackage)]
     [Arguments("edge-xid", FederationErrorCode.InvalidPackage)]
-    [Arguments("edge-kind", FederationErrorCode.UnsupportedBinding)]
+    [Arguments("edge-kind", FederationErrorCode.UnsupportedVersion)]
     [Arguments("size999", FederationErrorCode.IntegrityError)]
     public async Task ProfileRulesRejectMalformedRootAndControlEdges(string mutation, FederationErrorCode code)
     {
@@ -172,6 +172,30 @@ public class OciGraphFailureTests
     }
 
     [Test]
+    public async Task EveryMissingContainmentDescendantIsInvalidRatherThanAnAbsentMember()
+    {
+        var tree = MemoryLayout.Load();
+        await using (var complete = await OciSnapshot.OpenLayoutAsync(tree, "offline"))
+        {
+            _ = await complete.ValidateAsync();
+        }
+        var paths = tree.Reads.Where(path => path.StartsWith("blobs/", StringComparison.Ordinal) &&
+            path != "blobs/sha256/" + OciBootstrapTests.Offline[7..]).Distinct(StringComparer.Ordinal).ToArray();
+        await Assert.That(paths.Length).IsEqualTo(98);
+        foreach (var path in paths)
+        {
+            var bytes = tree.Files[path];
+            tree.Files.Remove(path);
+            await Check.Error(async () =>
+            {
+                await using var incomplete = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+                _ = await incomplete.ValidateAsync();
+            }, FederationErrorCode.InvalidPackage);
+            tree.Files.Add(path, bytes);
+        }
+    }
+
+    [Test]
     public async Task MissingUnvisitedPayloadFailsClosureNotSelectiveRead()
     {
         var tree = MemoryLayout.Load();
@@ -183,7 +207,7 @@ public class OciGraphFailureTests
     }
 
     [Test]
-    [Arguments("8b12b7aede7c57cede44697e325f2936960583fa02ef734194a493749872df06", false)]
+    [Arguments(GraphFixture.RegistryManifest, false)]
     [Arguments(GraphFixture.RegistryConfig, false)]
     [Arguments(GraphFixture.RegistryConfig, true)]
     public async Task MissingAndCorruptRequiredBootstrapObjectsAreDistinct(string digest, bool corrupt)

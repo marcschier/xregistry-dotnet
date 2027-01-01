@@ -14,9 +14,9 @@ public sealed class MqttNativeMutationReplyTests
     private static readonly Uri s_broker = new("mqtts://broker.example.test:8884");
     private static readonly MqttPublishProperties s_request = new("tenant/registry", 1, false, "client/reply",
         Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-        [new("mrpc-version", "mrpc/1.0")]);
+        [new("__protVer", "1.0")]);
     private static readonly MqttNativeRequest s_process = MqttNativeRequest.Parse("""
-        {"operation":"process","target":"/gs/g/rs/r","body":{"versionid":"new"}}
+        {"operation":"upsert","target":"/gs/g/rs/r","body":{"versionid":"new"}}
         """u8, new());
 
     [Test]
@@ -47,7 +47,7 @@ public sealed class MqttNativeMutationReplyTests
         {
             await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/capabilities"))
             {
-                Metadata = RegistryJson.Parse("""{"flags":["doc"]}""")
+                Metadata = RegistryJson.Parse("""{"flags":[]}""")
             }, new(caller));
         }
         int existingEvents;
@@ -65,9 +65,10 @@ public sealed class MqttNativeMutationReplyTests
         var payload = scenario is "stale" or "epoch-disabled"
             ? """{"operation":"delete","target":"/gs/g/rs/r/versions/new","flags":{"epoch":999}}"""u8.ToArray()
             : """{"operation":"delete","target":"/gs/g/rs/r/versions/new"}"""u8.ToArray();
-        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(s_request, 17, false, payload),
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(s_request, payload),
             "tenant/registry", 23, 5, 4096, new(), new(),
-            (_, _) => ValueTask.FromResult(scenario != "route-denied"), new NoReadSource(),
+            (_, _) => ValueTask.FromResult(scenario != "route-denied"),
+            scenario == "disabled" ? new ModelOnlySource() : new NoReadSource(),
             static _ => throw new InvalidOperationException("The native write does not consult the short-read source."),
             CancellationToken.None, versionDeletion: scenario == "disabled" ? null : deletion, metadataBroker: s_broker);
         await Assert.That(MqttPubAckPacket.Decode(exchange.Acknowledgment!, 17, 4, 0).Accepted).IsTrue();
@@ -77,7 +78,7 @@ public sealed class MqttNativeMutationReplyTests
         }
         else
         {
-            var reply = MqttPublishPacket.Decode(exchange.Reply!, 4096, 2);
+            var reply = MqttPublishPacket.Decode(exchange.Reply!, 4096, 3);
             var outcome = RegistryJson.Parse(reply.Payload.Span).RootElement;
             if (scenario == "authorized")
             {
@@ -117,7 +118,7 @@ public sealed class MqttNativeMutationReplyTests
         var payload = System.Text.Encoding.UTF8.GetBytes($$"""
             {"operation":"options","target":"/gs/missing/rs/absent/versions/never-created","view":"{{view}}"}
             """);
-        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(s_request, 17, false, payload),
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(s_request, payload),
             "tenant/registry", 23, 5, 4096, new(), new(), static (_, _) => ValueTask.FromResult(true),
             new NoReadSource(), static _ => throw new InvalidOperationException("Version options does not consult the short-read source."),
             CancellationToken.None, versionDeletion: deletion, metadataBroker: s_broker);
@@ -126,7 +127,7 @@ public sealed class MqttNativeMutationReplyTests
         if (documentView || !allowRead)
         {
             await Assert.That(outcome.Error.GetProperty("code").GetString())
-                .IsEqualTo(documentView ? "unsupported_operation" : "forbidden");
+                .IsEqualTo(documentView ? "bad_request" : "forbidden");
         }
         else
         {
@@ -167,7 +168,7 @@ public sealed class MqttNativeMutationReplyTests
             var payload = System.Text.Encoding.UTF8.GetBytes($$"""
                 {"operation":"{{operation}}","target":"{{target}}","view":"{{selectedView}}"}
                 """);
-            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(s_request, 17, false, payload),
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(s_request, payload),
                 "tenant/registry", 23, 5, 4096, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 new NoReadSource(), static _ => throw new InvalidOperationException("The read is on the trusted Core route."),
                 CancellationToken.None, versionDeletion: route, metadataBroker: s_broker);
@@ -243,7 +244,7 @@ public sealed class MqttNativeMutationReplyTests
             var payload = System.Text.Encoding.UTF8.GetBytes($$"""
                 {"operation":"{{operation}}","target":"{{xid}}","view":"{{view}}"}
                 """);
-            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(s_request, 17, false, payload),
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(s_request, payload),
                 "tenant/registry", 23, 5, 4096, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 new NoReadSource(), static _ => throw new InvalidOperationException("The read is on the trusted Core route."),
                 CancellationToken.None, versionDeletion: route, metadataBroker: s_broker);
@@ -307,12 +308,12 @@ public sealed class MqttNativeMutationReplyTests
             bool enableWrites = true)
         {
             var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(
-                new(s_request, 17, false, System.Text.Encoding.UTF8.GetBytes(payload)), "tenant/registry", 23, 5,
+                MqttTestPacket.Request(s_request, System.Text.Encoding.UTF8.GetBytes(payload)), "tenant/registry", 23, 5,
                 maxPacketBytes, new(), new(), static (_, _) => ValueTask.FromResult(true), new NoReadSource(),
                 static _ => throw new InvalidOperationException("The selected source is the native Version route."),
                 CancellationToken.None, versionDeletion: route with { EnableMetadataWrites = enableWrites },
                 metadataBroker: s_broker);
-            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacketBytes, 2).Payload.Span).RootElement;
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacketBytes, 3).Payload.Span).RootElement;
         }
 
         const string create = """
@@ -320,6 +321,10 @@ public sealed class MqttNativeMutationReplyTests
             """;
         var disabled = await Dispatch(create, enableWrites: false);
         await Assert.That(disabled.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+        var wrongView = await Dispatch("""
+            {"operation":"replace","target":"/gs/g/rs/r/versions/new","view":"document","body":{"document":{"base64":""}}}
+            """, enableWrites: false);
+        await Assert.That(wrongView.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
         var limited = await Dispatch(create, maxPacketBytes: 192);
         await Assert.That(limited.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("limit_exceeded");
         using (var before = await persistence.ReadSnapshotAsync())
@@ -377,7 +382,7 @@ public sealed class MqttNativeMutationReplyTests
         var xid = resource ? "/gs/g/rs/r" : "/gs/g/rs/r/versions/v1";
         var version = resource ? "" : ""","versionid":"v1" """;
         var links = resource ? """
-            ,"location":"mqtts://broker.example.test/tenant%2Fregistry/gs/g/rs/r","contentlocation":"mqtts://broker.example.test/tenant%2Fregistry/gs/g/rs/r/versions/v1"
+            ,"location":"mqtts://broker.example.test/tenant/registry/read/gs/g/rs/r","contentlocation":"mqtts://broker.example.test/tenant/registry/read/gs/g/rs/r/versions/v1"
             """ : "";
         var payload = System.Text.Encoding.UTF8.GetBytes($$$"""
             {"result":{"value":{"document":{"base64":""},"metadata":{"xid":"{{{xid}}}","self":"#"{{{version}}}}},"origin":{"source":"supplier","selectedxid":"{{{origin}}}","revision":null}{{{links}}}}}
@@ -422,19 +427,31 @@ public sealed class MqttNativeMutationReplyTests
         async ValueTask<JsonElement> Dispatch(string payload, int maxPacketBytes = 4096, bool enabled = true)
         {
             var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(
-                new(s_request, 17, false, System.Text.Encoding.UTF8.GetBytes(payload)), "tenant/registry", 23, 5,
+                MqttTestPacket.Request(s_request, System.Text.Encoding.UTF8.GetBytes(payload)), "tenant/registry", 23, 5,
                 maxPacketBytes, new(), new(), static (_, _) => ValueTask.FromResult(true), new NoReadSource(),
                 static _ => throw new InvalidOperationException("The selected source is the native Version route."),
                 CancellationToken.None, versionDeletion: route with { EnableDocumentWrites = enabled },
                 metadataBroker: s_broker);
-            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacketBytes, 2).Payload.Span).RootElement;
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacketBytes, 3).Payload.Span).RootElement;
         }
 
         const string create = """
-            {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","flags":{"doc":true},"body":{"document":{"base64":"/wAK","contenttype":"application/octet-stream"},"metadata":{"name":"original"}}}
+            {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","flags":{"doc":true},"body":{"document":{"base64":"/wAK","contenttype":"application/octet-stream"},"metadata":{"name":"original","description":"remove","labels":{"old":"drop","keep":"before"}}}}
             """;
         var disabled = await Dispatch(create, enabled: false);
         await Assert.That(disabled.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+        var wrongType = await Dispatch(create.Replace("\"application/octet-stream\"", "null", StringComparison.Ordinal), enabled: false);
+        await Assert.That(wrongType.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
+        var opaque = await Dispatch(create.Replace("application/octet-stream", "vendor text", StringComparison.Ordinal));
+        await Assert.That(opaque.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("invalid_attribute");
+        foreach (var name in new[] { "contenttype", "r", "rurl", "rbase64" })
+        {
+            var invalid = await Dispatch($$$"""
+                {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document",
+                 "body":{"document":{"base64":""},"metadata":{"{{{name}}}":"wrong"}} }
+                """, enabled: false);
+            await Assert.That(invalid.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
+        }
         var limited = await Dispatch(create, maxPacketBytes: 192);
         await Assert.That(limited.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("limit_exceeded");
         using (var before = await persistence.ReadSnapshotAsync())
@@ -480,14 +497,22 @@ public sealed class MqttNativeMutationReplyTests
         await Assert.That(updated.GetProperty("value").GetProperty("document").GetProperty("url").GetString()).IsEqualTo(external);
         await Assert.That(updated.GetProperty("value").GetProperty("metadata").TryGetProperty("rurl", out _)).IsFalse();
         await Assert.That(updated.GetProperty("value").GetProperty("metadata").GetProperty("self").GetString()).IsEqualTo("#");
+        await Assert.That(updated.GetProperty("value").GetProperty("metadata").GetProperty("name").GetString()).IsEqualTo("original");
         var empty = (await Dispatch("""
-            {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","flags":{"doc":true,"binary":true,"inline":["r"]},"body":{"document":{"base64":""}}}
+            {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","flags":{"doc":true,"binary":true,"inline":["r"]},"body":{"document":{"base64":""},"metadata":{"description":null,"labels":{"keep":"after"}}}}
             """)).GetProperty("result").GetProperty("value");
         await Assert.That(empty.GetProperty("metadata").GetProperty("self").GetString()).IsEqualTo("#");
         await Assert.That(empty.GetProperty("metadata").TryGetProperty("rbase64", out _)).IsFalse();
+        await Assert.That(empty.GetProperty("metadata").TryGetProperty("contenttype", out _)).IsFalse();
         empty = empty.GetProperty("document");
         await Assert.That(empty.GetProperty("base64").GetString()).IsEqualTo("");
         await Assert.That(empty.TryGetProperty("url", out _)).IsFalse();
+        var stored = (await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(xid + "$details")),
+            new(caller))).Metadata!.RootElement;
+        await Assert.That(stored.GetProperty("name").GetString()).IsEqualTo("original");
+        await Assert.That(stored.TryGetProperty("description", out _)).IsFalse();
+        await Assert.That(stored.GetProperty("labels").GetRawText()).IsEqualTo("""{"keep":"after"}""");
+        await Assert.That(stored.TryGetProperty("contenttype", out _)).IsFalse();
         var options = await Dispatch("""{"operation":"options","target":"/gs/g/rs/r/versions/v","view":"document"}""");
         await Assert.That(options.GetProperty("result").GetProperty("value").GetProperty("operations").EnumerateArray()
             .Select(static name => name.GetString()!).Order(StringComparer.Ordinal)
@@ -523,12 +548,12 @@ public sealed class MqttNativeMutationReplyTests
         async ValueTask<JsonElement> Dispatch(string payload, bool enabled = true)
         {
             var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(
-                new(s_request, 17, false, System.Text.Encoding.UTF8.GetBytes(payload)), "tenant/registry", 23, 5,
+                MqttTestPacket.Request(s_request, System.Text.Encoding.UTF8.GetBytes(payload)), "tenant/registry", 23, 5,
                 4096, new(), new(), static (_, _) => ValueTask.FromResult(true), new NoReadSource(),
                 static _ => throw new InvalidOperationException("The selected source is the native Version route."),
                 CancellationToken.None, versionDeletion: route with { EnableDocumentMetadataWrites = enabled },
                 metadataBroker: s_broker);
-            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, 4096, 2).Payload.Span).RootElement;
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, 4096, 3).Payload.Span).RootElement;
         }
 
         const string patch = """
@@ -600,7 +625,16 @@ public sealed class MqttNativeMutationReplyTests
             await Assert.That(snapshot.GetChildren("$events").Any()).IsFalse();
         }
         var frame = await Execute(4096);
-        var reply = MqttPublishPacket.Decode(frame, frame.Length, 2);
+        var reply = MqttPublishPacket.Decode(frame, frame.Length, 3);
+        var transaction = reply.Properties.UserProperties.Single(static item => item.Key == "xregtxid").Value;
+        await Assert.That(transaction).IsNotEmpty();
+        var events = (await engine.ReadEventBatchesAsync(new(caller))).Single().Events.RootElement.EnumerateArray().ToArray();
+        await Assert.That(events).IsNotEmpty();
+        foreach (var item in events)
+        {
+            await Assert.That(item.GetProperty("xregtxid").GetString()).IsEqualTo(transaction);
+            await Assert.That(item.GetProperty("data").GetProperty("txid").GetString()).IsEqualTo(transaction);
+        }
         var result = RegistryJson.Parse(reply.Payload.Span).RootElement.GetProperty("result");
         await Assert.That(MqttNavigationAddress.Parse(result.GetProperty("contentlocation").GetString()!).Read.AuthoredTarget)
             .IsEqualTo(native.AuthoredTarget);
@@ -649,7 +683,7 @@ public sealed class MqttNativeMutationReplyTests
         var outcome = RegistryJson.Parse(reply.Payload.Span).RootElement.GetProperty("result");
         var location = MqttNavigationAddress.Parse(outcome.GetProperty("location").GetString()!);
         var contentLocation = MqttNavigationAddress.Parse(outcome.GetProperty("contentlocation").GetString()!);
-        await Assert.That(location.Read.AuthoredTarget).IsEqualTo("/gs/g/rs/r");
+        await Assert.That(location.Read.AuthoredTarget).IsEqualTo("/gs/g/rs/r/versions/new");
         await Assert.That(location.RequestTopic).IsEqualTo("tenant/registry");
         await Assert.That(contentLocation.Read.AuthoredTarget).IsEqualTo("/gs/g/rs/r/versions/new");
         await Assert.That(contentLocation.Read.DocumentView).IsFalse();
@@ -755,7 +789,7 @@ public sealed class MqttNativeMutationReplyTests
 
     private static MqttNativeMutationResult Created() => new(
         RegistryJson.Parse("""{"versionid":"new"}""").RootElement, true, true,
-        RegistryPath.Parse("/gs/g/rs/r$details"), RegistryPath.Parse("/gs/g/rs/r/versions/new$details"));
+        RegistryPath.Parse("/gs/g/rs/r/versions/new$details"), RegistryPath.Parse("/gs/g/rs/r/versions/new$details"));
 
     private static byte[] Prepare(MqttNativeMutationResult result, int limit) =>
         MqttNativeMutationReply.Prepare(s_process, result, s_broker, s_request, 17, 5, limit, new());
@@ -780,6 +814,17 @@ public sealed class MqttNativeMutationReplyTests
         }
     }
 
+    internal sealed class ModelOnlySource : IFederationReadSource
+    {
+        public RegistryModel Model { get; } = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}
+            """));
+        public NativeRegistryContext Context => throw new InvalidOperationException("Unexpected source access.");
+        public JsonElement Capabilities => throw new InvalidOperationException("Unexpected source access.");
+        public ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Model inspection must not issue any source reads.");
+    }
+
     private sealed class NoReadSource : IFederationReadSource
     {
         public NativeRegistryContext Context => throw new InvalidOperationException("Unexpected source access.");
@@ -787,5 +832,172 @@ public sealed class MqttNativeMutationReplyTests
         public RegistryModel Model => throw new InvalidOperationException("Unexpected source access.");
         public ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Unexpected source access.");
+    }
+
+    [Test]
+    [Arguments("/gs/g/rs/r", false, true)]
+    [Arguments("/gs/g/rs/r", false, false)]
+    [Arguments("/gs/g/rs/r", true, false)]
+    [Arguments("/gs/g/rs/r/versions/v", false, true)]
+    [Arguments("/gs/g/rs/r/versions/v", false, false)]
+    [Arguments("/gs/g/rs/r/versions/v", true, false)]
+    public async Task MqttDispatchDocumentApplicabilityBeforeSwitches(string xid, bool hasDocument, bool enabled)
+    {
+        var fixture = new MqttDispatchFixture(hasDocument);
+        var resource = RegistryPath.Parse(xid).Kind == RegistryPathKind.Resource;
+        var route = fixture.Route with
+        {
+            EnableResourceReads = !resource || enabled,
+            EnableResourceMutations = !resource || enabled,
+            EnableDocumentReads = resource || enabled,
+            EnableDocumentWrites = resource || enabled,
+            EnableMetadataReads = true
+        };
+        foreach (var operation in new[] { "options", "replace" })
+        {
+            var reply = await MqttDispatchFixture.Send("document/" + operation + xid,
+                operation == "options" ? "{}" : MqttDispatchFixture.Replacement, new NoReadSource(), route);
+            await Assert.That(reply.GetProperty("error").GetProperty("code").GetString())
+                .IsEqualTo(hasDocument ? "unsupported_operation" : "bad_request");
+        }
+        await Assert.That(fixture.Resolutions).IsEqualTo(2);
+        await fixture.AssertUnchanged(xid);
+    }
+
+    [Test]
+    [Arguments(false, true, true, null, null)]
+    [Arguments(true, false, false, "options,read", "options,read")]
+    [Arguments(true, true, false, "options,read,replace", "options,read")]
+    [Arguments(true, false, true, "options,read", "delete,options,read,replace,update")]
+    public async Task MqttDispatchAuthorizedVersionOptions(bool reads, bool writes, bool metadataWrites,
+        string? document, string? metadata)
+    {
+        const string xid = "/gs/g/rs/r/versions/v";
+        var fixture = new MqttDispatchFixture(true);
+        var route = fixture.Route with
+        {
+            EnableMetadataReads = true,
+            EnableMetadataWrites = true,
+            EnableDocumentReads = reads,
+            EnableDocumentWrites = writes,
+            EnableDocumentMetadataWrites = metadataWrites
+        };
+        await Check("document/options", document);
+        await Check("options", metadata);
+        await fixture.AssertUnchanged(xid);
+
+        async Task Check(string topic, string? expected)
+        {
+            var before = fixture.Resolutions;
+            var reply = await MqttDispatchFixture.Send(topic + xid, "{}", new NoReadSource(), route);
+            await Assert.That(fixture.Resolutions).IsEqualTo(before + 1);
+            if (expected is null)
+            {
+                await Assert.That(reply.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+                return;
+            }
+            var operations = reply.GetProperty("result").GetProperty("value").GetProperty("operations");
+            await Assert.That(operations.EnumerateArray().Select(item => item.GetString()).Order(StringComparer.Ordinal)
+                .SequenceEqual(expected.Split(','))).IsTrue();
+        }
+    }
+
+    [Test]
+    [Arguments("replace/gs/g/rs/r", """{"epoch":0}""")]
+    [Arguments("update/gs/g/rs/r/versions/v", """{"epoch":0}""")]
+    [Arguments("upsert/gs/g/rs/r", """{"epoch":0,"versionid":"v"}""")]
+    [Arguments("update/gs/g/rs", """{"r":{"epoch":0}}""")]
+    [Arguments("delete/gs/g/rs", """{"r":{"meta":{"epoch":0}}}""")]
+    [Arguments("document/replace/gs/g/rs/r/versions/v", """{"metadata":{"epoch":0},"document":{"base64":"AQ=="}}""")]
+    public async Task EpochFlagNeverCompetesWithBodyPreconditions(string topic, string body)
+    {
+        var fixture = new MqttDispatchFixture(topic.StartsWith("document/", StringComparison.Ordinal));
+        var reply = await MqttDispatchFixture.Send(topic, $$$"""{"flags":{"epoch":42},"body":{{{body}}}}""",
+            new NoReadSource(), fixture.Route);
+        await Assert.That(reply.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_flag");
+        await Assert.That(reply.TryGetProperty("result", out _)).IsFalse();
+        await Assert.That(fixture.Resolutions).IsZero();
+        await fixture.AssertUnchanged("/gs/g");
+    }
+
+    [Test]
+    public async Task NestedMetadataMutationsDistinguishOmissionNullAndReplacement()
+    {
+        var fixture = new MqttDispatchFixture(false);
+        var route = fixture.Route with
+        {
+            EnableMetadataReads = true, EnableDocumentReads = true, EnableResourceReads = true,
+            EnableGroupReads = true, EnableGroupMutations = true, EnableResourceUpsert = true
+        };
+        async Task<JsonElement> Send(string topic, string arguments)
+        {
+            var reply = await MqttDispatchFixture.Send(topic, arguments, new NoReadSource(), route);
+            await Assert.That(reply.TryGetProperty("error", out _)).IsFalse().Because(reply.GetRawText());
+            return reply.GetProperty("result").GetProperty("value");
+        }
+        const string resource = "/gs/g/rs/r";
+        await Send("upsert/gs/g", """
+            {"body":{"rs":{"r":{"name":"first","description":"retain","labels":{"a":"one","b":"two"}}}}}
+            """);
+        var first = await Send("read" + resource, "{}");
+        await Assert.That(first.GetProperty("versionid").GetString()).IsEqualTo("1");
+        await Send("update/gs/g", """
+            {"body":{"rs":{"r":{"name":null,"labels":{"b":"changed"}}}}}
+            """);
+        var updated = await Send("read" + resource, "{}");
+        await Assert.That(updated.TryGetProperty("name", out _)).IsFalse();
+        await Assert.That(updated.GetProperty("description").GetString()).IsEqualTo("retain");
+        await Assert.That(updated.GetProperty("labels").GetRawText()).IsEqualTo("""{"b":"changed"}""");
+        var replaced = await Send("upsert" + resource, """{"body":{"versionid":"1","name":"replaced"}}""");
+        await Assert.That(replaced.GetProperty("versionid").GetString()).IsEqualTo("1");
+        await Assert.That(replaced.TryGetProperty("description", out _) || replaced.TryGetProperty("labels", out _)).IsFalse();
+        var assigned = await Send("upsert" + resource, """{"body":{"name":"assigned"}}""");
+        await Assert.That(assigned.GetProperty("versionid").GetString()).IsEqualTo("2");
+        var retained = await Send("read" + resource + "/versions/1", "{}");
+        await Assert.That(retained.GetProperty("name").GetString()).IsEqualTo("replaced");
+    }
+
+    internal sealed class MqttDispatchFixture
+    {
+        internal const string Replacement = """{"body":{"document":{"base64":"/wAK"}}}""";
+        private readonly InMemoryRegistryPersistence _store = new();
+        internal ClaimsPrincipal Alice { get; } = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "alice")], "test"));
+        internal MqttVersionDeletion Route { get; }
+        internal int Resolutions { get; private set; }
+
+        internal MqttDispatchFixture(bool hasDocument)
+        {
+            var engine = new RegistryEngine(new RegistryEngineOptions
+            {
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
+                Model = RegistryModel.Compile(RegistryJson.Parse(hasDocument
+                    ? """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}"""
+                    : """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}"""))
+            }, _store, new AllowPolicy());
+            Route = new(engine, (_, _) =>
+            {
+                Resolutions++;
+                return ValueTask.FromResult<ClaimsPrincipal?>(Alice);
+            });
+        }
+
+        internal static async Task<JsonElement> Send(string suffix, string arguments, IFederationReadSource source,
+            MqttVersionDeletion? route = null, bool modelReads = false)
+        {
+            var packet = new MqttPublishPacket(s_request with { Topic = s_request.Topic + "/" + suffix },
+                42, false, System.Text.Encoding.UTF8.GetBytes(arguments));
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(packet, s_request.Topic, 23, 5,
+                4096, new(), new(), static (_, _) => ValueTask.FromResult(true), source, static _ => "source",
+                CancellationToken.None, enableNativeModelReads: modelReads, versionDeletion: route, metadataBroker: s_broker);
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, 4096, 3).Payload.Span).RootElement;
+        }
+
+        internal async Task AssertUnchanged(string xid)
+        {
+            using var snapshot = await _store.ReadSnapshotAsync();
+            await Assert.That(snapshot.Find(xid)).IsNull();
+            await Assert.That(snapshot.GetChildren("$events").Any()).IsFalse();
+        }
     }
 }

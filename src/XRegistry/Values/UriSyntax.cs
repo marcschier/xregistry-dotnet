@@ -98,13 +98,13 @@ internal static class UriSyntax
         return Part(hierarchy.AsSpan(), slash: true);
     }
 
-    internal static bool IsTemplate(string text)
+    internal static bool IsTemplate(string text, bool stringTemplate = false)
     {
         for (var index = 0; index < text.Length; index++)
         {
             if (text[index] != '{')
             {
-                if (!TemplateLiteral(text, ref index))
+                if (stringTemplate ? text[index] == '}' : !TemplateLiteral(text, ref index))
                 {
                     return false;
                 }
@@ -119,6 +119,12 @@ internal static class UriSyntax
             }
 
             var expression = text[(index + 1)..end];
+            if (stringTemplate)
+            {
+                if (!IsVariableName(expression)) { return false; }
+                index = end;
+                continue;
+            }
             if (expression.Length > 0 && "+#./;?&=,!@|".Contains(expression[0], StringComparison.Ordinal))
             {
                 expression = expression[1..];
@@ -147,27 +153,29 @@ internal static class UriSyntax
                     }
                 }
 
-                foreach (var component in name.Split('.'))
-                {
-                    if (component.Length == 0)
-                    {
-                        return false;
-                    }
-
-                    for (var i = 0; i < component.Length; i++)
-                    {
-                        if (component[i] == '%' ? !Percent(component, ref i) :
-                            !char.IsAsciiLetterOrDigit(component[i]) && component[i] != '_')
-                        {
-                            return false;
-                        }
-                    }
-                }
+                if (!IsVariableName(name)) { return false; }
             }
 
             index = end;
         }
 
+        return true;
+    }
+
+    private static bool IsVariableName(string name)
+    {
+        foreach (var component in name.Split('.'))
+        {
+            if (component.Length == 0) { return false; }
+            for (var i = 0; i < component.Length; i++)
+            {
+                if (component[i] == '%' ? !Percent(component, ref i) :
+                    !char.IsAsciiLetterOrDigit(component[i]) && component[i] != '_')
+                {
+                    return false;
+                }
+            }
+        }
         return true;
     }
 

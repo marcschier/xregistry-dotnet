@@ -288,7 +288,7 @@ def json_response(response: Response, expected_status: int = 200, *, mutation: b
     require(response.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "application/json",
             "Metadata response has an unexpected media type.")
     if mutation:
-        require(bool(response.headers.get("xregistry-xregcorrelationid")), "A mutation lacks its committed correlation header.")
+        require(bool(response.headers.get("xregistry-txid")), "A mutation lacks its transaction ID.")
     return parse_json(response.body)
 
 
@@ -425,7 +425,7 @@ def measure_round(executable: Path, data_parent: Path, output: Path, size: int, 
                     documents[name] = (length, digest)
                     response = client.request("PUT", f"/dirs/perf/files/{name}/versions/v1", data, "application/octet-stream", stream=True)
                     require(response.status == 201 and response.size == length and response.sha256 == digest
-                            and response.headers.get("xregistry-xregcorrelationid"),
+                            and response.headers.get("xregistry-txid"),
                             "Document seeding did not durably acknowledge the exact fixture.")
                     disk_snapshot(store, budget)
                 record["seedMs"] = (time.perf_counter_ns() - seed_started) / 1_000_000

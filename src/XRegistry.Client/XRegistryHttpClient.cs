@@ -12,7 +12,8 @@ public sealed partial class XRegistryHttpClient : IDisposable
 {
     private readonly HttpClient _client;
     private readonly RegistryHttpConnectionPolicy _policy;
-    private readonly Uri _root;
+    private Uri _root;
+    private Uri? _readRoot;
     private readonly XRegistryHttpClientOptions _options;
     private readonly bool _ownsClient;
     private bool _disposed;
@@ -64,12 +65,33 @@ public sealed partial class XRegistryHttpClient : IDisposable
     /// <summary>Gets the configured, normalized Registry root; upstream links do not change it.</summary>
     public Uri Root => _root;
 
+    internal Uri ReadRoot => _readRoot ?? _root;
+
+    // Federation distinguishes the exact root request from the directory used for descendants.
+    internal void SelectReadRoot(Uri root)
+    {
+        EnsureOrigin(root);
+        var mount = !root.AbsolutePath.EndsWith('/') && root.AbsolutePath + "/" == _root.AbsolutePath;
+        if (root.Query.Length != 0 || root.Fragment.Length != 0 || !mount && !ContainsPath(root.AbsolutePath))
+        {
+            throw new InvalidDataException("The selected read root is outside the configured Registry.");
+        }
+        _readRoot = root;
+        _root = root.AbsolutePath.EndsWith('/') ? root : new Uri(root.AbsoluteUri + "/", UriKind.Absolute);
+    }
+
+    private bool ContainsPath(string path) =>
+        path.StartsWith(_root.AbsolutePath, StringComparison.Ordinal) ||
+        path == _readRoot?.AbsolutePath;
+
     /// <summary>Sends exactly one complete HTTP request and returns its unchanged result.</summary>
     /// <param name="method">The HTTP method required by the binding for the addressed representation.</param>
     /// <param name="path">An escaped Registry-relative path, optionally starting with one slash.</param>
     /// <param name="body">Optional request bytes; an empty value is present, unlike null.</param>
     /// <param name="contentType">The Content-Type for a present body.</param>
-    /// <param name="query">Ordered query values; null values are flags and empty values retain the equals sign.</param>
+    /// <param name="query">Ordered query values. Use lowercase names for xRegistry flags, null for binary and
+    /// collections, and one nonempty value for each single-valued flag. Extension parameters retain their spelling.</param>
+    /// <param name="filterGroups">Alternative groups of AND expressions. Supply these instead of query entries named filter.</param>
     /// <param name="cancellationToken">Cancellation covering dispatch and response consumption.</param>
     /// <returns>An owned response whose disposal releases the connection and deadline.</returns>
     /// <remarks>
@@ -83,11 +105,12 @@ public sealed partial class XRegistryHttpClient : IDisposable
         ReadOnlyMemory<byte>? body = null,
         string? contentType = null,
         IReadOnlyList<KeyValuePair<string, string?>>? query = null,
+        IReadOnlyList<IReadOnlyList<string>>? filterGroups = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(method);
-        var uri = BuildUri(path, query);
+        var uri = BuildUri(path, query, filterGroups);
         EnsureOrigin(uri);
         if (body is { Length: var length } && length > _options.MaxMetadataBytes)
         {
@@ -117,11 +140,12 @@ public sealed partial class XRegistryHttpClient : IDisposable
     /// <remarks>The caller must select the same path, query, content negotiation, and authorization scope as
     /// the validator. A failed precondition remains an HTTP response. This method does not retry or use a cache.</remarks>
     public async ValueTask<XRegistryHttpResponse> GetIfMatchAsync(string path, string strongEntityTag,
-        IReadOnlyList<KeyValuePair<string, string?>>? query = null, CancellationToken cancellationToken = default)
+        IReadOnlyList<KeyValuePair<string, string?>>? query = null,
+        IReadOnlyList<IReadOnlyList<string>>? filterGroups = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var tag = ParseStrongEntityTag(strongEntityTag);
-        var uri = BuildUri(path, query);
+        var uri = BuildUri(path, query, filterGroups);
         EnsureOrigin(uri);
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.IfMatch.Add(tag);
@@ -249,7 +273,8 @@ public sealed partial class XRegistryHttpClient : IDisposable
         }
     }
 
-    private Uri BuildUri(string path, IReadOnlyList<KeyValuePair<string, string?>>? query)
+    private Uri BuildUri(string path, IReadOnlyList<KeyValuePair<string, string?>>? query,
+        IReadOnlyList<IReadOnlyList<string>>? filterGroups = null)
     {
         ArgumentNullException.ThrowIfNull(path);
         if (path.Length > _options.MaxUriLength || path.IndexOfAny(['\\', '?', '#']) >= 0 ||
@@ -285,25 +310,50 @@ public sealed partial class XRegistryHttpClient : IDisposable
             }
         }
 
-        var builder = new StringBuilder(_root.AbsoluteUri);
+        var builder = new StringBuilder(relative.Length == 0 ? ReadRoot.AbsoluteUri : _root.AbsoluteUri);
         builder.Append(relative);
+        var parameterCount = query?.Count ?? 0;
+        if (parameterCount > _options.MaxQueryParameters - (filterGroups?.Count ?? 0))
+        {
+            throw new ArgumentException("The request exceeds its query parameter limit.", nameof(query));
+        }
         if (query is not null)
         {
-            if (query.Count > _options.MaxQueryParameters)
-            {
-                throw new ArgumentException("The request exceeds its query parameter limit.", nameof(query));
-            }
-
+            HashSet<string>? singletons = null;
             for (var index = 0; index < query.Count; index++)
             {
                 var parameter = query[index];
                 ArgumentException.ThrowIfNullOrEmpty(parameter.Key);
+                if (parameter.Key == "filter" && filterGroups is { Count: > 0 })
+                {
+                    throw new ArgumentException("Structured and textual filters cannot be combined.", nameof(filterGroups));
+                }
                 if (parameter.Key.Length > _options.MaxUriLength ||
                     parameter.Value?.Length > _options.MaxUriLength)
                 {
                     throw new ArgumentException("A query parameter exceeds the URI byte budget.", nameof(query));
                 }
 
+                var name = parameter.Key.ToLowerInvariant();
+                if (name is "binary" or "collections" or "epoch" or "setdefaultversionid" or "sort" or
+                    "specversion" or "limit" or "cursor" or "inline" or "ignore" or "filter")
+                {
+                    if (name != parameter.Key)
+                    {
+                        throw new ArgumentException("Registry flag names must be lowercase.", nameof(query));
+                    }
+                    if (name is not ("inline" or "ignore" or "filter"))
+                    {
+                        if (!(singletons ??= new(StringComparer.Ordinal)).Add(name))
+                        {
+                            throw new ArgumentException("A single-valued Registry flag cannot be repeated.", nameof(query));
+                        }
+                        if (name is "binary" or "collections" ? parameter.Value is not null : string.IsNullOrEmpty(parameter.Value))
+                        {
+                            throw new ArgumentException("Use a bare Boolean flag or supply a nonempty singleton value.", nameof(query));
+                        }
+                    }
+                }
                 builder.Append(index == 0 ? '?' : '&').Append(Uri.EscapeDataString(parameter.Key));
                 if (parameter.Value is not null)
                 {
@@ -317,6 +367,29 @@ public sealed partial class XRegistryHttpClient : IDisposable
             }
         }
 
+        if (filterGroups is not null)
+        {
+            foreach (var group in filterGroups)
+            {
+                if (group is null || group.Count == 0)
+                {
+                    throw new ArgumentException("A filter group must contain expressions.", nameof(filterGroups));
+                }
+                builder.Append(parameterCount++ == 0 ? "?filter=" : "&filter=");
+                for (var index = 0; index < group.Count; index++)
+                {
+                    var expression = group[index];
+                    ArgumentException.ThrowIfNullOrEmpty(expression, nameof(filterGroups));
+                    if (index != 0) { builder.Append(','); }
+                    if (expression.Length > _options.MaxUriLength - builder.Length)
+                    {
+                        throw new ArgumentException("A filter exceeds the URI byte budget.", nameof(filterGroups));
+                    }
+                    builder.Append(Uri.EscapeDataString(expression));
+                }
+            }
+        }
+
         if (builder.Length > _options.MaxUriLength)
         {
             throw new ArgumentException("The request exceeds its URI byte budget.", nameof(path));
@@ -324,7 +397,7 @@ public sealed partial class XRegistryHttpClient : IDisposable
 
         var result = new Uri(builder.ToString(), UriKind.Absolute);
         if (result.AbsoluteUri.Length > _options.MaxUriLength ||
-            !result.AbsolutePath.StartsWith(_root.AbsolutePath, StringComparison.Ordinal))
+            !ContainsPath(result.AbsolutePath))
         {
             throw new ArgumentException("The request escapes the configured Registry root.", nameof(path));
         }

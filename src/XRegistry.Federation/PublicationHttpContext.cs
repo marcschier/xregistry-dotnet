@@ -144,24 +144,23 @@ public static class PublicationHttpContext
             }
         }
         budget.ChargeWork(context.Length);
-        var open = PublicationOpenRecord.Parse(context.ExactBytes, new()
+        try
         {
-            MaxBytes = budget.Limits.MaxObjectBytes,
-            MaxDepth = budget.Limits.MaxJsonDepth
-        });
-        if (open.Snapshot.Size > budget.Limits.MaxObjectBytes || open.Registry.Size > budget.Limits.MaxObjectBytes)
-        {
-            throw new FederationException(FederationErrorCode.LimitExceeded,
-                "The advertised manifest or Registry Document exceeds the object limit.");
+            var open = PublicationOpenRecord.Parse(context.ExactBytes, new()
+            {
+                MaxBytes = budget.Limits.MaxObjectBytes,
+                MaxDepth = budget.Limits.MaxJsonDepth
+            });
+            return await CapturedRegistryReadSource.OpenPinnedRecordAsync(reader, open, budget, cancellationToken)
+                .ConfigureAwait(false);
         }
-        ReservePinnedReads((long)open.Snapshot.Size + (long)open.Registry.Size, 2);
-        return await reader.OpenRecordAsync(open, budget.Limits.MaxObjectBytes, ReservePinnedReads, cancellationToken)
-            .ConfigureAwait(false);
-
-        void ReservePinnedReads(long bytes, int count)
+        catch (PublicationException exception)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            budget.ReserveReads(bytes, count, sourceCount: 0, workCount: bytes);
+            throw FederationException.FromPublication(exception);
+        }
+        catch (RegistryException exception)
+        {
+            throw FederationJson.FromCore(exception);
         }
     }
 

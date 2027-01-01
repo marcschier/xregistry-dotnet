@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Opc.Ua;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -75,6 +76,32 @@ public class OpcUaTrustedProviderLeaseTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
         await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("urn:registry:Site", true)]
+    [Arguments("urn:registry:site", false)]
+    public async Task StableOriginChecksTheProvidersReportedRegistryBeforeTargetAcquisition(string reported, bool matches)
+    {
+        var lease = new TrackingLease();
+        lease.Session.ReportRegistryUri(reported);
+        var origin = OpcUaRegistryOrigin.Stable("urn:registry:Site");
+        var target = new OpcUaExternalNodeId(ServerUri, NamespaceUri, IdType.String, "schema-a");
+        async Task Resolve()
+        {
+            await using var resolved = await OpcUaRegistryReadSource.ResolveOriginTargetAsync(origin, origin, target,
+                (_, _, _) => ValueTask.FromResult<IOpcUaTrustedProviderLease>(lease),
+                version => version == Version, OpcUaExternalTargetRole.LogicalResource);
+            await Assert.That(resolved.Xid).IsEqualTo(ResourceXid);
+        }
+        if (matches) { await Resolve(); }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(Resolve);
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+        }
+        await Assert.That(lease.Session.TargetReads > 0).IsEqualTo(matches);
+        await Assert.That(lease.DisposeCalls).IsEqualTo(1);
     }
 
     [Test]
@@ -270,7 +297,7 @@ public class OpcUaTrustedProviderLeaseTests
             await Assert.That(result.Node).IsEqualTo(Resource);
             await Assert.That(result.Xid).IsEqualTo(ResourceXid);
             await Assert.That(result.SpecVersion).IsEqualTo(Version);
-            await Assert.That(ReferenceEquals(result.ReadSource.Context, lease.Context)).IsTrue();
+            await Assert.That(result.ReadSource.Context).IsEqualTo(lease.Context with { RootIdentityChecked = true });
             await Assert.That(lease.DisposeCalls).IsEqualTo(0);
         }
 
@@ -396,7 +423,7 @@ public class OpcUaTrustedProviderLeaseTests
         {
             [("teams", "schemas")] = new(ResourceType, new NodeId("ResourceVersionsType", 1))
         },
-        new NodeId("AttributesType", 1));
+        new NodeId("AttributesType", 1), new NodeId("GroupCollectionType", 1), new NodeId("ResourceCollectionType", 1));
 
     private sealed class TrackingLease : IOpcUaTrustedProviderLease
     {
@@ -440,9 +467,17 @@ public class OpcUaTrustedProviderLeaseTests
             AddEntity(Resource, "ResourceId", "schema-a", ResourceXid, "Schema A");
             AddFile("Model",
                 """{"groups":{"teams":{"singular":"team","resources":{"schemas":{"singular":"schema"}}}}}""");
-            AddFile("Capabilities", """{"flags":["doc"]}""");
-            AddReference(Root, new(Group, new QualifiedName("team-a", 1), NodeClass.Object, GroupType));
-            AddReference(Group, new(Resource, new QualifiedName("schema-a", 1), NodeClass.Object, ResourceType));
+            AddFile("Capabilities", """{"flags":["inline"]}""");
+            var groups = new NodeId("groups", 1);
+            var schemas = new NodeId("schemas", 1);
+            AddReference(Root, new(groups, new QualifiedName("groups", 1), NodeClass.Object,
+                new NodeId("GroupCollectionType", 1), ReferenceTypeIds.Organizes));
+            AddProperty(groups, "CollectionName", "teams", BuiltInType.String);
+            AddReference(groups, new(Group, new QualifiedName("team-a", 1), NodeClass.Object, GroupType, ReferenceTypeIds.Organizes));
+            AddReference(Group, new(schemas, new QualifiedName("schemas", 1), NodeClass.Object,
+                new NodeId("ResourceCollectionType", 1), ReferenceTypeIds.Organizes));
+            AddProperty(schemas, "CollectionName", "schemas", BuiltInType.String);
+            AddReference(schemas, new(Resource, new QualifiedName("schema-a", 1), NodeClass.Object, ResourceType, ReferenceTypeIds.Organizes));
         }
 
         private void AddEntity(NodeId node, string idName, string id, string xid, string name)
@@ -455,10 +490,11 @@ public class OpcUaTrustedProviderLeaseTests
             AddProperty(node, "ModifiedAt", "2026-02-01T00:00:00Z", BuiltInType.DateTime);
         }
 
-        private void AddProperty(NodeId parent, string name, object value, BuiltInType type)
+        private void AddProperty(NodeId parent, string name, JsonNode? value, BuiltInType type)
         {
             var variable = new NodeId(parent.IdentifierAsString + ":" + name, 1);
-            values.Add(variable, new(JsonSerializer.SerializeToElement(value), type));
+            using var document = JsonDocument.Parse(value?.ToJsonString() ?? "null");
+            values.Add(variable, new(document.RootElement.Clone(), type));
             AddReference(parent, new(variable, new QualifiedName(name, 1), NodeClass.Variable,
                 VariableTypeIds.PropertyType, ReferenceTypeIds.HasProperty));
         }
@@ -482,14 +518,21 @@ public class OpcUaTrustedProviderLeaseTests
             new(new NamespaceTable(["http://opcfoundation.org/UA/", NamespaceUri]));
         public ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken) =>
             new(node == Root);
+        public ValueTask<bool> IsConcreteObjectTypeAsync(NodeId type, CancellationToken cancellationToken) => new(true);
         public ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
-            CancellationToken cancellationToken) => new(actualType == declaredType);
+            CancellationToken cancellationToken) => new(actualType == declaredType ||
+                actualType == ResourceType && declaredType == ObjectTypeIds.FileType);
         public ValueTask<bool> IsReferenceTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
             CancellationToken cancellationToken) => new(actualType == declaredType);
         public ValueTask<OpcUaBrowsePage> BrowseAsync(NodeId node, CancellationToken cancellationToken) =>
             new(pages[node]);
-        public ValueTask<string> ReadStringAsync(NodeId variable, CancellationToken cancellationToken) =>
-            new(values[variable].Value.GetString()!);
+        internal void ReportRegistryUri(string uri) => AddProperty(Root, "RegistryUri", uri, BuiltInType.String);
+        internal int TargetReads { get; private set; }
+        public ValueTask<string> ReadStringAsync(NodeId variable, CancellationToken cancellationToken)
+        {
+            if (variable == new NodeId(Resource.IdentifierAsString + ":Xid", 1)) { TargetReads++; }
+            return new(values[variable].Value.GetString()!);
+        }
         public ValueTask<OpcUaJsonValue> ReadJsonValueAsync(NodeId variable, CancellationToken cancellationToken) =>
             new(values[variable]);
         public int OpenCount { get; private set; }

@@ -16,7 +16,7 @@ public sealed partial class RegistryEngine
         private readonly List<ValidationResource> _validationResources = [];
         private readonly List<Uri> _documentReferences = [];
         private readonly Dictionary<string, Dictionary<string, bool>> _compatibilityDecisions =
-            new(StringComparer.OrdinalIgnoreCase);
+            new(RegistryCaseFolding.CapabilityComparer);
         private CapabilityProfile? _compatibilityDecisionProfile;
         private long _compatibilityWork;
         private bool _requireEmptyBody;
@@ -41,10 +41,17 @@ public sealed partial class RegistryEngine
                 var definition = ResourceDefinition(path);
                 var hasOpaque = resource.Versions.Any(version => IsOpaqueOpenUsd(definition, version.Metadata.RootElement));
                 IReadOnlyDictionary<string, RegistryVersionValidation>? results = null;
-                if (_engine._options.ResourceValidator is { } validator &&
-                    HasLocallyValidatableVersion(resource, definition))
+                var validator = _engine._options.ResourceValidator is { } configured && HasLocallyValidatableVersion(resource, definition)
+                    ? configured : null;
+                var approveApi = _engine._options.ApproveApiDocument;
+                if (approveApi is not null && (!definition.HasDocument ||
+                    !RegistryMetadataValidator.IsApiResource(_model.Groups[path.GroupType!], definition)))
                 {
-                    var versions = new List<RegistryVersionCandidate>();
+                    approveApi = null;
+                }
+                List<RegistryVersionCandidate>? versions = validator is null ? null : [];
+                if (versions is not null || approveApi is not null)
+                {
                     foreach (var version in resource.Versions)
                     {
                         Work();
@@ -53,10 +60,24 @@ public sealed partial class RegistryEngine
                             ? ServerJson.Text(version.Entity.Attributes, definition.Singular + "url")
                             : null;
                         var bytes = !definition.HasDocument || external is not null ? [] : await ReadDocumentAsync(version.Entity).ConfigureAwait(false);
-                        versions.Add(new(Id(version.Entity), version.Metadata, new(bytes),
-                            external is null ? null : DocumentReference(version.Entity.Key, external)));
+                        var candidate = new RegistryVersionCandidate(Id(version.Entity), version.Metadata, new(bytes),
+                            external is null ? null : DocumentReference(version.Entity.Key, external));
+                        if (approveApi is not null && external is null)
+                        {
+                            var versionPath = RegistryPath.Parse(version.Entity.Key);
+                            var approved = approveApi(versionPath, candidate, _ct);
+                            _ct.ThrowIfCancellationRequested();
+                            if (!approved)
+                            {
+                                throw ServerErrors.Create("forbidden", versionPath.EscapedPath,
+                                    "The publisher did not approve the API description.");
+                            }
+                        }
+                        versions?.Add(candidate);
                     }
-
+                }
+                if (validator is not null && versions is not null)
+                {
                     var context = new RegistryResourceValidationContext(definition, _model.Groups[path.GroupType!],
                         ServerJson.Own(Require(ServerJson.Key(RegistryPath.ForGroup(path.GroupType!, path.GroupId!))).Attributes, _engine.Limits.Json),
                         resource.Meta, versions.AsReadOnly(), validationLimits)
@@ -114,7 +135,7 @@ public sealed partial class RegistryEngine
                     }
                     else if (hasFormat && !_capabilities.Formats.Contains(formatName!))
                     {
-                        outcome = offeredFormats.Contains(formatName!, StringComparer.OrdinalIgnoreCase)
+                        outcome = offeredFormats.Contains(formatName!, RegistryCaseFolding.CapabilityComparer)
                             ? new(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported,
                                 "The Version format is not enabled.", "The Version format is not enabled.")
                             : new(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported,
@@ -150,7 +171,7 @@ public sealed partial class RegistryEngine
                         definition.StrictValidation, external, resource.Meta);
                     if (!entity.Deleted && !ServerJson.Equal(before, entity.Attributes))
                     {
-                        entity.StorageDirty = true;
+                        Touch(entity);
                     }
                 }
             }
@@ -192,7 +213,7 @@ public sealed partial class RegistryEngine
 
             if (!_compatibilityDecisions.TryGetValue(format, out var modes))
             {
-                modes = new(StringComparer.OrdinalIgnoreCase);
+                modes = new(RegistryCaseFolding.CapabilityComparer);
                 _compatibilityDecisions.Add(format, modes);
             }
 

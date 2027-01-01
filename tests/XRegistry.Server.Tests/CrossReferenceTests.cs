@@ -138,6 +138,10 @@ public class CrossReferenceTests
         var direct = (await Send(engine, RegistryAction.Read, alias + "/meta", null, view)).Metadata!.RootElement;
         var resource = (await Send(engine, RegistryAction.Read, alias, null, inline)).Metadata!.RootElement;
         var nested = resource.GetProperty("meta");
+        await Assert.That(resource.TryGetProperty("epoch", out _)).IsFalse();
+        await Assert.That(nested.TryGetProperty("epoch", out _)).IsFalse();
+        await Assert.That(direct.TryGetProperty("epoch", out _)).IsFalse();
+        await Assert.That(resource.TryGetProperty("versionscount", out _)).IsFalse();
         await Assert.That(direct.GetProperty("xref").GetString()).IsEqualTo(missing);
         await Assert.That(nested.GetProperty("xref").GetString()).IsEqualTo(missing);
         await Assert.That(nested.GetProperty("xid").GetString()).IsEqualTo(alias + "/meta");
@@ -225,6 +229,11 @@ public class CrossReferenceTests
         await Send(engine, RegistryAction.Replace, "/teams/source/notes/alias",
             """{"meta":{"xref":"/teams/target/notes/original"}}""");
 
+        var shallow = (await Send(engine, RegistryAction.Read, "/teams/source/notes/alias$doc")).Metadata!.RootElement;
+        await Assert.That(shallow.TryGetProperty("meta", out _)).IsFalse();
+        await Assert.That(shallow.GetProperty("metaurl").GetString())
+            .IsEqualTo("https://registry.example/catalog/teams/source/notes/alias/meta");
+
         var target = (await Send(engine, RegistryAction.Read, "/teams/target/notes/original", null,
             new KeyValuePair<string, string?>("doc", null), new("inline", "meta"))).Metadata!.RootElement;
         var targetMeta = target.GetProperty("meta");
@@ -268,6 +277,35 @@ public class CrossReferenceTests
         {
             await Assert.That(aliasMeta.TryGetProperty(attribute, out _)).IsFalse();
         }
+    }
+
+    [Test]
+    [Arguments("/teams/g/notes/source", """{"meta":{"xref":null}}""")]
+    [Arguments("/teams/g", """{"notes":{"source":{"meta":{"xref":null}}}}""")]
+    [Arguments("/teams/g/notes", """{"source":{"meta":{"xref":null}}}""")]
+    public async Task UnlinkPatchCreatesOneLocalDefaultWithoutCopyingTarget(string path, string patch)
+    {
+        const string model = """
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note","hasdocument":false,
+              "attributes":{"color":{"type":"string","required":true,"default":"blue"}}}}}}}
+            """;
+        const string source = "/teams/g/notes/source";
+        const string target = "/teams/g/notes/target";
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model, store);
+        await Send(engine, RegistryAction.Replace, target, """{"color":"red"}""");
+        await Send(engine, RegistryAction.Replace, source, $$$"""{"meta":{"xref":"{{{target}}}"}}""");
+        var before = (await Send(engine, RegistryAction.Read, target)).Metadata!.RootElement.GetRawText();
+        await Send(engine, RegistryAction.Patch, path, patch);
+
+        var reopened = Create(model, store);
+        var meta = (await Send(reopened, RegistryAction.Read, source + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.TryGetProperty("xref", out _)).IsFalse();
+        var versions = (await Send(reopened, RegistryAction.Read, source + "/versions")).Metadata!.RootElement;
+        var version = versions.EnumerateObject().Single();
+        await Assert.That(version.Name).IsEqualTo(meta.GetProperty("defaultversionid").GetString());
+        await Assert.That(version.Value.GetProperty("color").GetString()).IsEqualTo("blue");
+        await Assert.That((await Send(reopened, RegistryAction.Read, target)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
     }
 
     [Test]

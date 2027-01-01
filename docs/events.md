@@ -77,9 +77,27 @@ Creating an accumulator does not generate those effects automatically.
 It also owns per-entity authorization and whether exposing changed names is
 appropriate for the event recipient.
 
-For OPC UA events, the route resolver supplies the complete changed-name set
+For MQTT 5, `MqttRegistryEventSink` sends one structured CloudEvent per
+non-retained QoS 1 publication (`application/cloudevents+json`). Configure
+the TLS broker, Registry topic base, all RPC response topics, a separate
+event topic and a delivery policy. The host checks the batch before sending
+and waits for each PUBACK. The sink accepts at most 65,535 events and
+64 MiB of prepared packets per batch. A broker acknowledgement does not
+confirm subscriber processing. Deduplicate retries by CloudEvents source
+and ID. No event topic is advertised by the Registry RPC binding.
+
+The subscriber authorizes its topic and broker separately. Pass the topic,
+Content Type and payload to `MqttRegistryEvent.Parse`. It verifies the MQTT
+root read URI and payload and returns a metadata address without reading
+it. Model, Model source and Capabilities use service read topics. The event
+keeps the interaction's `xregtxid` and `data.txid`, not RPC Correlation Data.
+
+For broadcast OPC UA events, the route resolver supplies the complete changed-name set
 only when every subscriber to the notifier may see every name. Otherwise, it
 returns `null` to omit `Changed`. The sink rejects a partial set.
+For subscriber-specific delivery use `PublishToAsync` with the active
+monitored item, event admission and individual name checks. A denied name
+omits the entire list for that subscriber without dropping the event.
 Before resolving routes, the sink rejects multiple lifecycle events for the
 same canonical subject and duplicate pairs of event type and subject. A
 deprecation event may accompany a lifecycle event, but the host must still
@@ -87,6 +105,33 @@ supply the complete event set for the committed interaction.
 The configured RegistryType `EventSourceUrl` must match every event's `source`
 exactly, including any trailing slash. The sink copies that value to
 `SourceUrl` rather than rewriting the event's identity.
+
+For an event-capable OPC UA host, call `OpcUaRegistryEventSink.Attach` while
+building the AddressSpace. Supply the client-facing Registry root URL and a
+unique Property NodeId. The sink installs the read-only `EventSourceUrl`
+String in the companion namespace and links the Registry to the Server
+Object. Register the subtree and the root notifier with the NodeManager.
+Neither a UA endpoint nor the Registry's `registryuri` supplies this URL.
+Hosts that do not serve events need not install the Property.
+
+Call `LinkNotifier` for each direct Registry-to-Group, Group-to-Resource
+and Resource-to-Version edge. Do not substitute a collection folder for
+one of these links. The domain selects the metadata-only mapping and
+declares the applicable `GeneratesEvent` references on its ObjectTypes.
+For a deletion, `DeletionNotifierXid` identifies the closest ancestor
+surviving the whole batch. Resolve it against the committed AddressSpace.
+`/` means the Registry and `null` means the Server Object. Retain the deleted
+Object's pre-delete `SourceNode` and `SourceName` separately. Subscribe to
+the Server Object to observe whole-Registry deletion.
+
+When the host owns Registry lifecycle, call `PrepareRegistryCreation` on
+the new `OpcUaRegistryLayout` at creation, never on startup or recovery.
+Call `PrepareRegistryDeletion` on the complete pre-deletion layout. It
+includes Groups, document Resources and every retained Version. A budget
+failure rejects the batch instead of silently dropping descendants.
+Metadata-only Resources require a domain event mapping. These helpers
+prepare events, not storage mutations. Commit the batch with the lifecycle
+change and retain the pre-deletion routes until delivery.
 
 Prepared events must be committed with their mutation, normally through a
 durable outbox, before a delivery sink observes them. Delivery retries and

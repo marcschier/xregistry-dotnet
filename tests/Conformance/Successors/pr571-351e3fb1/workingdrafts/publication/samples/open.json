@@ -1,0 +1,37 @@
+{
+  "format": "xregistry-open/1",
+  "scope": "urn:example:manual-publication",
+  "snapshot": {
+    "reference": {
+      "registry": {
+        "binding": "http",
+        "endpoint": "https://publisher.example.test"
+      },
+      "version": "/publications/team/snapshots/9c594b8c974c860df54d58e8a94a5126ba71b1374eba7a3a368d3880bcb1631c/versions/manifest"
+    },
+    "digest": "sha256:9c594b8c974c860df54d58e8a94a5126ba71b1374eba7a3a368d3880bcb1631c",
+    "size": 1145
+  },
+  "registry": {
+    "reference": {
+      "registry": {
+        "binding": "http",
+        "endpoint": "https://publisher.example.test"
+      },
+      "version": "/publications/team/objects/registry-capture/versions/content"
+    },
+    "digest": "sha256:aa7e621b0e82a119a6c729da6ce732c20fed2541348ba724accdbc9923c9c1ac",
+    "size": 19093
+  },
+  "completeness": "offline-complete",
+  "channel": {
+    "reference": {
+      "registry": {
+        "binding": "http",
+        "endpoint": "https://publisher.example.test"
+      },
+      "resource": "/publications/team/channels/stable"
+    },
+    "epoch": 12
+  }
+}

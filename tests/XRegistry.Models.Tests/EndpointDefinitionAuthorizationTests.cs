@@ -10,6 +10,56 @@ namespace XRegistry.Models.Tests;
 public class EndpointDefinitionAuthorizationTests
 {
     [Test]
+    public async Task SelectionUsesApprovedProviderMetadataAndValidatesEveryAlternative()
+    {
+        const string authority = "https://issuer.example/.well-known/oauth-authorization-server";
+        var approved = new Dictionary<string, RegistryJson>(StringComparer.Ordinal)
+        {
+            [authority] = RegistryJson.Parse("""
+                {"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/authorize",
+                 "token_endpoint":"https://issuer.example/token","response_types_supported":["code"]}
+                """)
+        };
+        var calls = new List<string>();
+        EndpointAuthorizationDecision Evaluate(System.Text.Json.JsonElement option)
+        {
+            var type = option.GetProperty("type").GetString()!;
+            calls.Add(type);
+            if (type == "Vendor/1" && option.TryGetProperty("profile", out var profile))
+            {
+                return profile.ValueEquals("allowed") ? EndpointAuthorizationDecision.Supported : EndpointAuthorizationDecision.Unsupported;
+            }
+            if (type == "OAuth2" && option.TryGetProperty("authorityuri", out var location) &&
+                approved.TryGetValue(location.GetString()!, out var document) &&
+                document.RootElement.GetProperty("issuer").ValueEquals("https://issuer.example"))
+            {
+                return EndpointAuthorizationDecision.Supported;
+            }
+            return EndpointAuthorizationDecision.Invalid;
+        }
+        var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse("""
+            {"usage":["producer"],"protocol":"HTTP","protocoloptions":{"authorization":[
+             {"type":"Vendor/1","profile":"unsupported"},
+             {"type":"OAuth2","authorityuri":"https://issuer.example/.well-known/oauth-authorization-server"},
+             {"type":"Vendor/1","profile":"allowed"}]}}
+            """));
+        var selected = endpoint.SelectAuthorization(Evaluate);
+        await Assert.That(selected.GetProperty("authorityuri").GetString()).IsEqualTo(authority);
+        await Assert.That(calls.SequenceEqual(["Vendor/1", "OAuth2", "Vendor/1"])).IsTrue();
+        var invalid = EndpointDefinition.Materialize(RegistryJson.Parse("""
+            {"usage":["producer"],"protocol":"HTTP","protocoloptions":{"authorization":[
+             {"type":"Vendor/1","profile":"allowed"},{"type":"Vendor/1","unrelated":"not a provider"}]}}
+            """));
+        var error = await Assert.That(() => invalid.SelectAuthorization(Evaluate)).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/protocoloptions/authorization/1");
+        var unavailable = await Assert.That(() => endpoint.SelectAuthorization(_ => EndpointAuthorizationDecision.Unsupported))
+            .Throws<RegistryException>();
+        await Assert.That(unavailable!.Diagnostic.Code).IsEqualTo("unsupported_operation");
+        var absent = EndpointDefinition.Materialize(RegistryJson.Parse("""{"usage":["producer"]}"""));
+        await Assert.That(absent.SelectAuthorization(Evaluate).ValueKind).IsEqualTo(System.Text.Json.JsonValueKind.Undefined);
+    }
+
+    [Test]
     public async Task AuthorizationMembersRejectEveryInvalidNativeKindAndEmptyDeclaration()
     {
         foreach (var value in new[] { "null", "true", "42", "\"entry\"", "{}" })
@@ -126,6 +176,47 @@ public class EndpointDefinitionAuthorizationTests
     [Arguments("""{"endpoints":[{"uri":"https://example.com?%61ccess_token=secret"}]}""", "/protocoloptions/endpoints/0/uri")]
     public Task RecognizedCredentialCarriersAreNeverReturnedAsEndpointConfiguration(string options, string path) =>
         Rejects(options, path, "endpoint_credentials");
+
+    [Test]
+    [Arguments("""{"authorization":[{}]}""", "authorization/0")]
+    [Arguments("""{"authorization":[{"type":"Plain","mechanism":"PLAIN"}]}""", "authorization/0/mechanism")]
+    [Arguments("""{"authorization":[{"mechanism":"PLAIN"}]}""", "authorization/0/mechanism")]
+    [Arguments("""{"authorization":[{"authorityuri":"not an authority"}]}""", "authorization/0/authorityuri")]
+    [Arguments("""{"authorization":[{"resourceuri":"https://user:private-value@example.test/resource"}]}""", "authorization/0/resourceuri")]
+    [Arguments("""{"authorization":[{"authorityuri":"https://example.test/{tenant}?%74oken=private-value"}]}""", "authorization/0/authorityuri")]
+    [Arguments("""{"authorization":[{"type":"Vendor","config":{"credential":"private-value"}}]}""", "authorization/0/config/credential")]
+    [Arguments("""{"headers":[{"name":"Authorization","value":"Bearer private-value"}]}""", "headers/0/value")]
+    [Arguments("""{"apikeyname":"X-Vendor","headers":[{"name":"x-vendor","value":"private-value"}]}""", "headers/0/value")]
+    [Arguments("""{"apikeyname":"k","apikeyin":"query","query":{"k":"private-value"}}""", "query/k")]
+    [Arguments("""{"apikeyname":"k","apikeyin":"query","endpoints":[{"uri":"https://example.test/?%6B=private-value"}]}""", "endpoints/0/uri")]
+    [Arguments("""{"endpoints":[{"uri":"https://example.test/?%61ccess_token=private-value"}]}""", "endpoints/0/uri")]
+    [Arguments("""{"endpoints":[{"uri":"https://example.test/{tenant}?%61ccess_token=private-value"}]}""", "endpoints/0/uri")]
+    [Arguments("""{"endpoints":[{"uri":"https://example.test/?bad%=value"}]}""", "endpoints/0/uri")]
+    public async Task AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors(string options, string path)
+    {
+        var input = RegistryJson.Parse($$$"""{"usage":["producer"],"protocol":"HTTP","protocoloptions":{{{options}}}}""");
+        var failure = await Assert.That(() => RegistryDomainRules.ValidateEndpointMetadata(input.RootElement))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/protocoloptions/" + path);
+        await Assert.That(failure.Message).DoesNotContain("private-value");
+    }
+
+    [Test]
+    public async Task TemplatedAuthorizationChecksTheResolvedTypeWithoutAssumingACredential()
+    {
+        var input = RegistryJson.Parse("""
+            {"usage":["producer"],"protocol":"HTTP","protocoloptions":{
+              "authorization":[{"type":"{kind}","mechanism":"PLAIN","authorityuri":"../{tenant}/issuer"}]}}
+            """);
+        await Assert.That(() => EndpointDefinition.ValidateAuthored(input)).ThrowsNothing();
+        var result = EndpointDefinition.Materialize(input, RegistryJson.Parse("""{"kind":"SASL","tenant":"devices"}"""));
+        await Assert.That(result.GetProtocolOption("authorization")[0].GetProperty("authorityuri").GetString())
+            .IsEqualTo("../devices/issuer");
+        var failure = await Assert.That(() => EndpointDefinition.Materialize(input,
+            RegistryJson.Parse("""{"kind":"Plain","tenant":"devices"}"""))).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/protocoloptions/authorization/0/mechanism");
+    }
 
     [Test]
     public async Task SuppliedCredentialValuesDoNotLeakThroughFailuresOrMutateAuthoredInput()

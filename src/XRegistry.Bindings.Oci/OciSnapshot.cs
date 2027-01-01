@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using XRegistry.Federation;
 
 namespace XRegistry.Bindings.Oci;
@@ -27,11 +26,14 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
         var selected = session.Selected;
         Context = new(selected.Binding, selected.Source, rootDescriptor.Digest, true, rootDescriptor.Digest[7..])
         {
+            RegistryUri = FederationSyntax.RegistryIdentity(registryRecord.GetProperty("entity")),
+            RootIdentityChecked = true,
             RequestedRevision = reference,
             RootPath = selected.RootPath,
             CatalogOrigin = selected.CatalogOrigin,
             FileOrigin = fileOrigin,
         };
+        Context.CheckIdentity(selected.RegistryUri);
     }
 
     /// <summary>The exact selected root SHA-256 digest; never a tag or an xRegistry Version ID.</summary>
@@ -86,31 +88,32 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
         var index = OciJson.Parse(indexBytes, budget, cancellationToken);
         OciFormat.LayoutIndex(index, indexBytes.Length);
         OciDescriptor? descriptor = null;
-        if (reference is null || !OciFormat.IsDigest(reference))
+        var directDigest = reference is not null && OciFormat.IsDigest(reference);
+        var matches = new List<JsonElement>();
+        foreach (var entry in index.GetProperty("manifests").EnumerateArray())
         {
-            var matches = new List<JsonElement>();
-            foreach (var entry in index.GetProperty("manifests").EnumerateArray())
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Eligible(entry)) { continue; }
+            if (reference is null || (directDigest ? OciJson.Text(entry, "digest") == reference :
+                entry.TryGetProperty("annotations", out var annotations) &&
+                annotations.TryGetProperty("org.opencontainers.image.ref.name", out var tag) && tag.GetString() == reference))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!Eligible(entry)) { continue; }
-                if (reference is null ||
-                    (entry.TryGetProperty("annotations", out var annotations) &&
-                     annotations.TryGetProperty("org.opencontainers.image.ref.name", out var tag) && tag.GetString() == reference))
-                {
-                    matches.Add(entry);
-                }
+                matches.Add(entry);
             }
+        }
+        if (!directDigest || matches.Count != 0)
+        {
             if (matches.Count == 0) { throw new FederationException(FederationErrorCode.NotFound, "No selected Registry root is advertised."); }
             var match = matches[0];
             var digest = OciJson.Text(match, "digest");
-            if (reference is not null ? matches.Count != 1 : matches.Any(entry => OciJson.Text(entry, "digest") != digest))
+            if (reference is not null && !directDigest ? matches.Count != 1 : matches.Any(entry => OciJson.Text(entry, "digest") != digest))
             {
                 throw new FederationException(FederationErrorCode.Ambiguous, "The OCI layout selection is ambiguous.");
             }
             var size = OciJson.Integer(match, "size");
             if (matches.Any(entry => OciJson.Integer(entry, "size") != size))
             {
-                throw OciObjectSession.Integrity();
+                throw OciJson.Invalid("Layout descriptors disagree on the size of the same root.");
             }
             if (match.TryGetProperty("annotations", out var selectedAnnotations)) { OciFormat.Annotations(selectedAnnotations); }
             OciFormat.Digest(digest);
@@ -216,25 +219,8 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
             OciJson.Charge(full, budget, cancellationToken);
             OciJson.Charge(model.EffectiveModel.RootElement, budget, cancellationToken);
             RequireFullDefinitions(full, model.EffectiveModel.RootElement);
-            OciJson.Charge(full, budget, cancellationToken);
-            var comparison = OciJson.Copy(full)!.AsObject();
-            foreach (var group in model.Groups)
-            {
-                foreach (var resource in group.Value.Resources)
-                {
-                    var xref = comparison["groups"]![group.Key]!["resources"]![resource.Key]!["metaattributes"]!["xref"]!;
-                    // The frozen OCI full-model projection narrows Core URL xref to local XID.
-                    // Interpret imports using the real source model; never rewrite the captured result.
-                    var declared = full.GetProperty("groups").GetProperty(group.Key).GetProperty("resources")
-                        .GetProperty(resource.Key).GetProperty("metaattributes").GetProperty("xref");
-                    if (declared.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "xid")
-                    {
-                        xref["type"] = "url";
-                    }
-                }
-            }
             var fullModel = RegistryModel.CompileWithCancellation(
-                RegistryJson.Parse(comparison.ToJsonString(), OciJson.Limits(budget)), Options(), cancellationToken);
+                RegistryJson.FromElement(full, OciJson.Limits(budget)), Options(), cancellationToken);
             OciJson.Charge(fullModel.EffectiveModel.RootElement, budget, cancellationToken);
             if (!OciJson.Equal(model.EffectiveModel.RootElement, fullModel.EffectiveModel.RootElement,
                 budget, cancellationToken))

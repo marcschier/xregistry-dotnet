@@ -108,14 +108,21 @@ public static partial class WotJsonLdBaseResolver
         var links = new List<WotAuthoredReferenceOccurrence>();
         var nestedLinkRequirements = new Dictionary<string, List<WotNestedLinkRequirement>>(StringComparer.Ordinal);
         var expandedMeanings = new Dictionary<(string Pointer, string Name), string?>();
+        var requirementOwners = new Dictionary<string, string>(StringComparer.Ordinal);
         var inventoryBytes = new AuthoredInventoryByteCount();
         var references = DiscoverExpandedReferences(document, documentUri, contexts, budget, token, floors,
             sourceKind == WotReferenceTargetKind.ThingModel ? optional : null, expandedMeanings,
-            links: (sourceKind, links), nestedLinkRequirements: nestedLinkRequirements, inventoryBytes: inventoryBytes);
+            links: (sourceKind, links), nestedLinkRequirements: nestedLinkRequirements, inventoryBytes: inventoryBytes,
+            requirementOwners: requirementOwners);
+        if (sourceKind == WotReferenceTargetKind.ThingDescription)
+        {
+            _ = CheckTypeLinks(links, budget, token);
+        }
         var meanings = new Dictionary<string, WotProjectionSourceMembers>(StringComparer.Ordinal);
         var sources = DiscoverExpandedProjectionSources(document, documentUri, sourceKind, contexts, budget, meanings, token, inventoryBytes);
         var selectors = await AssociateExpandedProjectionSelectorsAsync(document, sources, references, expandedMeanings, budget, token, inventoryBytes)
             .ConfigureAwait(false);
+        CheckRequirementPlacement(expandedMeanings, requirementOwners, references, links, sources, budget, token);
         return ClassifyInventory(sourceKind, capturedIdentities, references, links.AsReadOnly(), sources, selectors,
             meanings, floors, optional,
             new(static (document, pointer, name, uri, contexts, work, cancellation) =>
@@ -124,6 +131,38 @@ public static partial class WotJsonLdBaseResolver
                 static (document, uri, contexts, work, cancellation) =>
                     ReadExpandedProjectionMeanings(document, uri, contexts, work, cancellation)),
             expandedMeanings, nestedLinkRequirements, inventoryBytes.RetainedBytes, budget, token);
+    }
+
+    private static void CheckRequirementPlacement(Dictionary<(string Pointer, string Name), string?> expandedMeanings,
+        Dictionary<string, string> requirementOwners, IReadOnlyList<WotAuthoredReferenceOccurrence> references,
+        IReadOnlyList<WotAuthoredReferenceOccurrence> links, IReadOnlyList<WotProjectionSourceOccurrence> sources,
+        FederationReadBudget budget, CancellationToken token)
+    {
+        HashSet<string>? locations = null;
+        foreach (var ((pointer, _), iri) in expandedMeanings)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            if (!IsMinimumVersionIri(iri) && iri != CompatibilityLineIri) { continue; }
+            var owner = requirementOwners.GetValueOrDefault(pointer, pointer);
+            if (owner.Length == 0 && iri == CompatibilityLineIri) { continue; }
+            if (locations is null)
+            {
+                locations = new(StringComparer.Ordinal);
+                foreach (var occurrence in references.Concat(links).Concat(sources.Select(static item => item.Reference)))
+                {
+                    token.ThrowIfCancellationRequested();
+                    budget.ChargeWork(1L + occurrence.SourcePointer.Length);
+                    locations.Add(occurrence.SourcePointer);
+                }
+            }
+            budget.ChargeWork(1L + pointer.Length + owner.Length);
+            if (!locations.Contains(owner) && !locations.Contains(pointer))
+            {
+                throw new RegistryException(new(iri == CompatibilityLineIri ? "invalid-line" : "invalid-floor", pointer,
+                    "A target requirement must belong to a reference occurrence."));
+            }
+        }
     }
 
     private static Dictionary<Uri, FederationDocument> PrepareInventoryContexts(

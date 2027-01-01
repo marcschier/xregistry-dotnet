@@ -1,7 +1,6 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Globalization;
 using System.Runtime;
 using System.Runtime.CompilerServices;
@@ -36,7 +35,8 @@ static async Task<int> RunAsync(string[] args)
               [--AllowAnonymousReads true]
 
             Models:
-              --Model all|core|endpoint|message|schema|cloudevents|registry|openusd|media|descriptor
+              --Model all|core|endpoint|message|schema|cloudevents|registry|openusd|media|descriptor|api|publication|wot|wot-incremental
+              Use separate data roots for the SemVer (wot) and Incremental WoT profiles.
               --ModelFile MODEL.json instead of --Model (external includes are not implicitly fetched)
               --InitialMetadata METADATA.json supplies required custom Registry attributes.
               Persisted models take precedence after initialization.
@@ -158,7 +158,7 @@ static async Task<int> RunAsync(string[] args)
             }
 
             app.MapGet("/healthz", (HttpContext context) => HealthAsync(context, store));
-            var discovery = app.MapGet("/.well-known/xregistry", (HttpContext context) => DiscoveryAsync(context, root));
+            var discovery = app.MapXRegistryHostDiscovery([root]);
             if (hosting.AllowAnonymousReads)
             {
                 discovery.AllowAnonymousRegistryReads();
@@ -199,22 +199,6 @@ static async Task HealthAsync(HttpContext context, FileServerStore store)
     }
 }
 
-static async Task DiscoveryAsync(HttpContext context, Uri root)
-{
-    var buffer = new ArrayBufferWriter<byte>();
-    using (var writer = new Utf8JsonWriter(buffer))
-    {
-        writer.WriteStartObject();
-        writer.WriteStartArray("registries");
-        writer.WriteStringValue(root.AbsoluteUri.TrimEnd('/'));
-        writer.WriteEndArray();
-        writer.WriteEndObject();
-    }
-    context.Response.ContentType = "application/json";
-    context.Response.ContentLength = buffer.WrittenCount;
-    await context.Response.Body.WriteAsync(buffer.WrittenMemory, context.RequestAborted).ConfigureAwait(false);
-}
-
 static async ValueTask<RegistryModel> ModelAsync(IConfiguration configuration, CancellationToken token)
 {
     if (configuration["ModelFile"] is { Length: > 0 } file)
@@ -231,6 +215,10 @@ static async ValueTask<RegistryModel> ModelAsync(IConfiguration configuration, C
     {
         return BuiltInRegistryModels.CompileAllForServer();
     }
+    if (name is "wot" or "wot-incremental")
+    {
+        return WotRegistryProfiles.Compile(name == "wot" ? WotVersionProfile.SemVer : WotVersionProfile.Incremental);
+    }
     return BuiltInRegistryModels.CompileForServer(name switch
     {
         "core" => RegistryModelKind.Core,
@@ -242,6 +230,8 @@ static async ValueTask<RegistryModel> ModelAsync(IConfiguration configuration, C
         "openusd" => RegistryModelKind.OpenUsd,
         "media" => RegistryModelKind.Media,
         "descriptor" => RegistryModelKind.Descriptor,
+        "api" => RegistryModelKind.Api,
+        "publication" => RegistryModelKind.Publication,
         _ => throw new ArgumentException("Unknown built-in model selection.")
     });
 }

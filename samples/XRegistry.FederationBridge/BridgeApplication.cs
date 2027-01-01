@@ -36,8 +36,8 @@ public static class BridgeApplication
     {
         private readonly SemaphoreSlim _admission = new(options.MaxConcurrentRequests, options.MaxConcurrentRequests);
         private readonly BridgePageStore _pages = new(options, sources);
-        private static readonly Action<ILogger, Exception?> s_failure = LoggerMessage.Define(
-            LogLevel.Error, new EventId(1, "BridgeReadFailure"), "The bounded bridge read failed.");
+        private static readonly Action<ILogger, string, int?, Exception?> s_failure = LoggerMessage.Define<string, int?>(
+            LogLevel.Error, new EventId(1, "BridgeReadFailure"), "The bounded bridge read failed: {Outcome}, HTTP {SourceStatus}.");
 
         internal async Task InvokeAsync(HttpContext http)
         {
@@ -125,7 +125,7 @@ public static class BridgeApplication
                     using var queryBudget = new RegistryQueryBudget(options.QueryLimits, options.TimeProvider, token);
                     var result = presentation.HasQuery
                         ? await view.ReadQueryAsync(new RegistryQueryRequest(path, options.PublicRoot)
-                        { Filters = presentation.Filters, Sort = presentation.Sort, DefaultSortById = presentation.Limit is not null },
+                        { FilterGroups = presentation.Filters, Sort = presentation.Sort, DefaultSortById = presentation.Limit is not null },
                             presentation.View, queryBudget).ConfigureAwait(false)
                         : await view.ReadAsync(path, presentation.View, token).ConfigureAwait(false);
                     response = await PrepareAsync(result, path, view.Resource(path), options, readBudget, presentation.Limit is not null,
@@ -184,7 +184,6 @@ public static class BridgeApplication
                     FederationErrorCode.Unavailable => 503,
                     _ => 502
                 };
-                if (exception.Diagnostic == "alias_origin_conflict") { status = 409; }
                 if (exception.Diagnostic is "malformed_xref" or "cannot_doc_xref" or "bad_inline" or "bad_flag") { status = 400; }
                 Log(http, exception);
                 var code = exception.Diagnostic is "alias_origin_conflict" or "malformed_xref" or "cannot_doc_xref" or "bad_inline" or "bad_flag"
@@ -205,8 +204,13 @@ public static class BridgeApplication
             finally { if (entered) { _admission.Release(); } }
         }
 
-        private static void Log(HttpContext http, Exception exception) =>
-            s_failure(http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("XRegistry.Bridge"), exception);
+        private static void Log(HttpContext http, Exception exception)
+        {
+            // Providers can serialize the entire exception graph, including protected upstream details.
+            var failure = exception as FederationException;
+            s_failure(http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("XRegistry.Bridge"),
+                failure?.Code.ToString() ?? exception.GetType().Name, failure?.HttpStatusCode, null);
+        }
 
         public void Dispose() { _pages.Clear(); _admission.Dispose(); }
     }
@@ -231,9 +235,17 @@ public static class BridgeApplication
             ["X-Bridge-Consistency"] = result.Origins.All(origin => origin.Context.IsImmutable) && result.Origins.Count != 0
                 ? "per-source-pins" : "live-best-effort"
         };
-        if (result.Origins.Count == 1)
+        var origin = result.DocumentSelection?.Source ?? (result.Origins.Count == 1 ? result.Origins[0] : null);
+        if (!paginated && result.DocumentSelection is { } selection)
         {
-            var origin = result.Origins[0];
+            headers["X-Bridge-Origins"] = EncodeOrigins([new(selection.VersionXid, selection.Source)], options, token);
+        }
+        else if (!paginated && result.MemberOrigins.Count != 0)
+        {
+            headers["X-Bridge-Origins"] = EncodeOrigins(result.MemberOrigins, options, token);
+        }
+        if (origin is not null)
+        {
             headers["X-Bridge-Binding"] = RegistryHeaderEncoding.Encode(origin.Context.Binding);
             if (origin.Context.Revision is { } revision) { headers["X-Bridge-Revision"] = RegistryHeaderEncoding.Encode(revision); }
             if (origin.Context.RootSha256 is { } hash) { headers["X-Bridge-Root-Sha256"] = hash; }
@@ -244,6 +256,9 @@ public static class BridgeApplication
         if (documentRequested)
         {
             EncodeMetadataHeaders(result.Metadata, resource!, headers, options, readBudget, token);
+            var documentUrl = PublicUrl(options.PublicRoot, path.ToXid());
+            headers["xRegistry-self"] = RegistryHeaderEncoding.Encode(documentUrl, options.MaxHeaderBytes);
+            headers["xRegistry-detailsurl"] = RegistryHeaderEncoding.Encode(documentUrl + "$details", options.MaxHeaderBytes);
             headers["Content-Disposition"] = new ContentDispositionHeaderValue("attachment")
             {
                 FileName = path.ResourceId!.Value
@@ -305,6 +320,14 @@ public static class BridgeApplication
         }
         else
         {
+            if (result.PrunedMetadata.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var member in result.PrunedMetadata.EnumerateObject())
+                {
+                    var text = member.Value.ValueKind == JsonValueKind.String ? member.Value.GetString()! : member.Value.GetRawText();
+                    headers.Add("xRegistry-" + member.Name, RegistryHeaderEncoding.Encode(text, options.MaxHeaderBytes));
+                }
+            }
             headers["Content-Type"] = "application/json; charset=utf-8";
             if (paginated) { body = []; }
             else
@@ -316,6 +339,23 @@ public static class BridgeApplication
         ValidateResponseHeaders(headers, options.MaxHeaderBytes);
         return new(status, body, headers);
     }
+
+    internal static string EncodeOrigins(IEnumerable<KeyValuePair<string, FederationViewOrigin>> origins,
+        BridgeHostOptions options, CancellationToken token) =>
+        RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            foreach (var (xid, origin) in origins)
+            {
+                token.ThrowIfCancellationRequested();
+                writer.WriteStartObject(xid);
+                writer.WriteString("source", origin.Name);
+                writer.WriteString("binding", origin.Context.Binding);
+                writer.WriteString("revision", origin.Context.Revision);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+        }, new RegistryJsonLimits { MaxBytes = options.MaxHeaderBytes }).RootElement.GetRawText();
 
     private static string AuthorizedDocumentLocation(string location, BridgeHostOptions options)
     {

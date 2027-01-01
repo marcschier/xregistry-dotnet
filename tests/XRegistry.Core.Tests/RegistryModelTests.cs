@@ -3,6 +3,7 @@
 
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 
@@ -48,6 +49,7 @@ public class RegistryModelTests
         await Assert.That(effectiveResource.TryGetProperty("attributes", out _)).IsTrue();
         await Assert.That(effectiveGroup.GetProperty("plural").GetString()).IsEqualTo("dirs");
         await Assert.That(resource.Attributes["versionid"].Required).IsTrue();
+        await Assert.That(resource.Attributes["isdefault"].DefaultValue.GetBoolean()).IsFalse();
         await Assert.That(resource.MetaAttributes["defaultversionsticky"].DefaultValue.GetBoolean()).IsFalse();
     }
 
@@ -530,6 +532,40 @@ public class RegistryModelTests
     }
 
     [Test]
+    [Arguments("array", true)]
+    [Arguments("array", false)]
+    [Arguments("map", true)]
+    [Arguments("map", false)]
+    public async Task CollectionItemStrictnessDoesNotRestrictMissingOrEmptyEnums(string kind, bool strict)
+    {
+        var options = new RegistryMetadataValidationOptions { Mode = RegistryMetadataMode.ClientInput };
+        var metadata = RegistryJson.Parse(kind == "array" ? """{"choices":["green"]}""" : """{"choices":{"a":"green"}}""");
+        var item = new JsonObject { ["type"] = "string", ["strict"] = strict };
+        var source = new JsonObject
+        {
+            ["attributes"] = new JsonObject { ["choices"] = new JsonObject { ["type"] = kind, ["item"] = item } }
+        };
+        foreach (var empty in new[] { false, true })
+        {
+            if (empty) { item["enum"] = new JsonArray(); }
+            var model = RegistryModel.Compile(RegistryJson.Parse(source.ToJsonString()));
+            var accepted = RegistryMetadataValidator.Validate(metadata, model.Attributes, options);
+            await Assert.That(accepted.Metadata.RootElement.GetProperty("choices").GetRawText())
+                .IsEqualTo(metadata.RootElement.GetProperty("choices").GetRawText());
+        }
+    }
+
+    [Test]
+    public async Task CollectionObjectItemsCannotDeclareAnEnum()
+    {
+        var error = TestErrors.Capture(() => RegistryModel.Compile(RegistryJson.Parse("""
+            {"attributes":{"choices":{"type":"array","item":{"type":"object","attributes":{"color":{"type":"string"}},"enum":[]}}}}
+            """)));
+        await Assert.That(error.Code).IsEqualTo("model_error");
+        await Assert.That(error.Path).IsEqualTo("/attributes/choices/item/enum");
+    }
+
+    [Test]
     public async Task StrictCollectionItemEnumsRejectDisallowedValuesAtTheItemPath()
     {
         var model = CompileCollectionItemModel();
@@ -885,6 +921,9 @@ public class RegistryModelTests
     [Arguments("""{"attributes":{"a":{"type":"integer","enum":[1,"2"]}}}""", "/attributes/a/enum/1", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"array","item":{"type":"integer"},"enum":[]}}}""", "/attributes/a/enum", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","immutable":true}}}""", "/attributes/a/immutable", "model_error")]
+    [Arguments("""{"attributes":{"name":{"immutable":true}}}""", "/attributes/name/immutable", "model_error")]
+    [Arguments("""{"attributes":{"epoch":{"immutable":true}}}""", "/attributes/epoch/immutable", "model_error")]
+    [Arguments("""{"groups":{"gs":{"singular":"g","attributes":{"specversion":{"type":"string","readonly":true,"immutable":true}}}}}""", "/groups/gs/attributes/specversion/immutable", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","matchversions":true}}}""", "/attributes/a/matchversions", "model_error")]
     [Arguments("""{"attributes":{"*":{"type":"any","required":true}}}""", "/attributes/*", "model_error")]
     [Arguments("""{"attributes":{"*":{"type":"any","readonly":true}}}""", "/attributes/*", "model_error")]
@@ -942,8 +981,53 @@ public class RegistryModelTests
     }
 
     [Test]
+    [Arguments("file", "any", "string")]
+    [Arguments("fileurl", "uri", "string")]
+    [Arguments("filebase64", "string", "any")]
+    public async Task DocumentNamesAreSystemOverlaysOnlyForDocumentBearingTypes(string name, string type, string otherType)
+    {
+        var source = new JsonObject
+        {
+            ["singular"] = "file",
+            ["attributes"] = new JsonObject { [name] = type }
+        };
+        var document = CompileResource(source.ToJsonString());
+        await Assert.That(document.Attributes[name].IsSystemDefined).IsTrue();
+        await Assert.That(document.Attributes[name].TypeName).IsEqualTo(type);
+        source["attributes"]![name] = otherType;
+        var error = TestErrors.Capture(() => CompileResource(source.ToJsonString()));
+        await Assert.That(error.Code).IsEqualTo("model_error");
+        await Assert.That(error.Path).IsEqualTo("/groups/dirs/resources/files/attributes/" + name);
+
+        source["hasdocument"] = false;
+        foreach (var extensionType in new[] { type, otherType })
+        {
+            source["attributes"]![name] = extensionType;
+            var metadata = CompileResource(source.ToJsonString());
+            await Assert.That(metadata.Attributes[name].IsSystemDefined).IsFalse();
+            await Assert.That(metadata.Attributes[name].TypeName).IsEqualTo(extensionType);
+            await Assert.That(metadata.Attributes.ContainsKey("documenturl")).IsFalse();
+        }
+    }
+
+    [Test]
+    [Arguments("""{"documenturl":"uri"}""")]
+    [Arguments("""{"kind":{"type":"string","ifvalues":{"a":{"siblingattributes":{"documenturl":"string"}}}}}""")]
+    public async Task DocumentlessVersionsCannotRedeclareTheCoreDocumentLocator(string attributes)
+    {
+        var failure = TestErrors.Capture(() => CompileResource(
+            """{"singular":"file","hasdocument":false,"attributes":""" + attributes + "}"));
+        await Assert.That(failure.Code).IsEqualTo("model_error");
+        await Assert.That(failure.Path).EndsWith("/documenturl");
+    }
+
+    [Test]
     public async Task DocumentAndCollectionAttributeNamesRespectSystemReservations()
     {
+        var coreConflict = TestErrors.Capture(() => CompileResource("""{"singular":"format"}"""));
+        await Assert.That(coreConflict.Code).IsEqualTo("model_error");
+        await Assert.That(CompileResource("""{"singular":"format","hasdocument":false}""")
+            .Attributes["format"].IsSystemDefined).IsTrue();
         var documentConflict = TestErrors.Capture(() => CompileResource(
             """{"singular":"file","attributes":{"fileurl":"string"}}"""));
         var withoutDocument = CompileResource(

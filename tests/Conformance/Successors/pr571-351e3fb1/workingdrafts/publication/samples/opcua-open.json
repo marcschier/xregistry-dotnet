@@ -1,0 +1,46 @@
+{
+  "format": "xregistry-open/1",
+  "scope": "urn:example:manual-publication",
+  "snapshot": {
+    "reference": {
+      "registry": {
+        "binding": "opcua",
+        "endpoint": "opc.tcp://ua.example.test:4840",
+        "parameters": {
+          "registryroot": "nsu=urn:example:publication;s=Registry"
+        }
+      },
+      "version": "/publications/team/snapshots/ad51a529900c1916406b54a2852fb5d458ae899d29ac37db3059efbe5fccae23/versions/manifest"
+    },
+    "digest": "sha256:ad51a529900c1916406b54a2852fb5d458ae899d29ac37db3059efbe5fccae23",
+    "size": 1363
+  },
+  "registry": {
+    "reference": {
+      "registry": {
+        "binding": "opcua",
+        "endpoint": "opc.tcp://ua.example.test:4840",
+        "parameters": {
+          "registryroot": "nsu=urn:example:publication;s=Registry"
+        }
+      },
+      "version": "/publications/team/objects/registry-capture/versions/content"
+    },
+    "digest": "sha256:aa7e621b0e82a119a6c729da6ce732c20fed2541348ba724accdbc9923c9c1ac",
+    "size": 19093
+  },
+  "completeness": "offline-complete",
+  "channel": {
+    "reference": {
+      "registry": {
+        "binding": "opcua",
+        "endpoint": "opc.tcp://ua.example.test:4840",
+        "parameters": {
+          "registryroot": "nsu=urn:example:publication;s=Registry"
+        }
+      },
+      "resource": "/publications/team/channels/stable"
+    },
+    "epoch": 12
+  }
+}

@@ -5,6 +5,11 @@ using System.Numerics;
 
 namespace XRegistry.Models;
 
+/// <summary>An Incremental compatibility assertion for the exact bytes of a Version.
+/// Registry and VersionXid together identify the authoritative Resource sequence and revision.</summary>
+public sealed record WotCompatibilityClaim(WotVersionProfile Profile, string Registry, string VersionXid,
+    string WotId, string CompatibilityLine, string DocumentDigest);
+
 /// <summary>Identifies the kind of WoT Resource selected by a reference.</summary>
 public enum WotReferenceTargetKind
 {
@@ -45,6 +50,7 @@ public sealed record WotVersionCandidate(
     public string? CompatibilityLine { get; init; }
     /// <summary>Gets the captured containing profile for document-local resolution.</summary>
     public WotVersionProfile Profile { get; init; } = WotVersionProfile.SemVer;
+    internal bool HasClaim { get; init; } = true;
 }
 
 /// <summary>The selected WoT Resource and its captured Core Version state.</summary>
@@ -96,7 +102,8 @@ public sealed record WotResolvedVersion(
 /// <summary>Applies the selected WoT profile's floor, pin, default and compatibility-line rules.</summary>
 /// <remarks>
 /// The caller resolves the reference URI, selects one Registry and Group scope, and supplies the
-/// captured Resource Versions. This class does not acquire documents or resolve Registry bindings.
+/// captured Resource Versions. Supply only independently accepted lines on candidates. This class
+/// does not acquire documents, authenticate claims or resolve Registry bindings.
 /// </remarks>
 public static class WotVersionResolver
 {
@@ -127,6 +134,15 @@ public static class WotVersionResolver
     public static string SelectVersionId(WotVersionResource? resource, WotVersionResolutionRequest request) =>
         Select(resource, request).VersionId;
 
+    internal static void ValidateReplayPin(WotVersionResolutionRequest request)
+    {
+        if ((request.VersionIdPin is not null || request.DigestPin is not null) &&
+            !global::XRegistry.Wot.WotVersionResolver.IsValidPin(request.VersionIdPin, request.DigestPin))
+        {
+            throw Error("invalid-pin", "Raw replay requires one valid Core Version ID or lowercase SHA-256 digest.");
+        }
+    }
+
     private static WotVersionCandidate Select(WotVersionResource? resource, WotVersionResolutionRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -143,17 +159,20 @@ public static class WotVersionResolver
             throw Error("not-found", "The requested WoT Resource does not exist in the selected Registry scope.");
         }
 
-        ValidateResource(resource);
+        ValidateReplayPin(request);
+        if (request.VersionIdPin is null && request.DigestPin is null)
+        {
+            if (request.ThingModelTypeLinkCount > 1)
+            {
+                throw Error("invalid-type-link", "A Thing Description can have at most one type link.");
+            }
+            ValidateResource(resource);
+        }
         return SelectResource(resource, request) with { Profile = resource.Profile };
     }
 
     private static WotVersionCandidate SelectResource(WotVersionResource resource, WotVersionResolutionRequest request)
     {
-        if (request.VersionIdPin is not null && request.DigestPin is not null)
-        {
-            throw Error("invalid-pin", "A request cannot contain both a versionid pin and a content-digest pin.");
-        }
-
         if (request.VersionIdPin is { } versionPin)
         {
             var pinned = resource.Versions.FirstOrDefault(version =>
@@ -172,6 +191,8 @@ public static class WotVersionResolver
                 throw Error("pin-mismatch", "The selected Resource has no Version with the pinned content digest.");
             }
 
+            if (matching.Length == 1) { return matching[0]; }
+            ValidateResource(resource);
             var selected = resource.Profile == WotVersionProfile.Incremental
                 ? matching.MaxBy(version => ParseRevision(version.VersionId))! : Highest(matching);
             return selected;
@@ -264,7 +285,7 @@ public static class WotVersionResolver
 
     private static void ValidateResource(WotVersionResource resource)
     {
-        if (!Enum.IsDefined(resource.Profile))
+        if (resource.Profile is not (WotVersionProfile.SemVer or WotVersionProfile.Incremental))
         {
             throw Error("unknown-profile", "The selected WoT endpoint has an unknown Version profile.");
         }
@@ -339,7 +360,7 @@ public static class WotVersionResolver
         foreach (var candidate in resource.Versions)
         {
             if (candidate.CompatibilityLine is { } line) { ValidateLine(line); }
-            if (candidate.CompatibilityLine != request.CompatibilityLine) { continue; }
+            if (!candidate.HasClaim || candidate.CompatibilityLine != request.CompatibilityLine) { continue; }
             var number = ParseRevision(candidate.VersionId);
             if (number >= floor && number > maximum)
             {
@@ -371,7 +392,7 @@ public static class WotVersionResolver
     {
         var number = ParseRevision(candidate.VersionId);
         if (candidate.CompatibilityLine is { } declaration) { ValidateLine(declaration); }
-        if (candidate.CompatibilityLine != line || number < floor)
+        if (!candidate.HasClaim || candidate.CompatibilityLine != line || number < floor)
         {
             throw Error("unsatisfied", "The fixed incremental revision does not satisfy the line and optional floor.");
         }
@@ -408,15 +429,6 @@ public static class WotVersionResolver
 
     private static WotSemanticVersion? DeriveFloor(WotVersionResolutionRequest request)
     {
-        if (request.Operator == WotReferenceOperator.ThingModelTypeLink &&
-            request.ReferencingThingDescriptionModelVersion is { } modelVersion &&
-            request.ThingModelTypeLinkCount > 1 &&
-            !request.AllThingModelTypeLinksHaveMinimumVersion)
-        {
-            throw Error("ambiguous-floor",
-                "Every Thing Model type link requires tm:minVersion when a TD has several type links and version.model.");
-        }
-
         if (request.MinimumVersion is not null)
         {
             ValidateMinimumVersionKind(request);

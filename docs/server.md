@@ -220,7 +220,9 @@ combined sizes fit the remaining byte budget after accounting for unread
 siblings at outer levels. It verifies each final member's
 CRC-32 in fixed-size chunks without retaining its bytes. A missing digest does
 not establish integrity.
-Neither method discovers authored arcs.
+Neither acquisition method discovers authored arcs. Use
+`OpenUsdDeclaredClosure.PrepareCompositionAsync` with a non-fetching
+inspector to check [authored references](openusd.md) before opening a stage.
 The opt-in `NativeOpenUsdCompositionResolvesAPrimFromAnAcquiredLayer` test
 uses `XREGISTRY_TEST_OPENUSD_PYTHON`, a Python executable with the `pxr` module,
 to compose an acquired sublayer or USDZ member reference with native OpenUSD.
@@ -240,8 +242,13 @@ Nested selectors such as
 intermediate package checked under the same budget. The reader does not
 validate the embedded content against its named format or compose a stage.
 `OpenUsdDeclaredClosure.ResolveAssetAsync` resolves from acquired bytes
-only. It prefers an exact published artifact, otherwise reads the member
-from its acquired package and reports which Version supplied the bytes.
+only. For a member selector it checks the acquired outer package first.
+Only confirmed absence of that package allows a separately published
+member to supply the bytes. A bad package or missing entry is not absence.
+Before publishing both forms, call `OpenUsdPackageMembers.VerifyPublicationAsync`
+with the exact package and member Versions. It checks each document's own
+digest and compares the member bytes with the extracted entry. It does
+not fetch delegated bytes or automatically inspect every stored package.
 Asset and member lookup reject invalid identifiers or identifiers over the
 UTF-8 byte limit before charging any payload bytes.
 `AcquireFromSourceAsync` reads the dependency and digest metadata from
@@ -362,6 +369,13 @@ the interface does not adapt another store automatically or confer the
 engine's persistence atomicity. The HTTP adapter owns bounded transport
 parsing and representation encoding only.
 
+For an unimplemented optional HTTP path, authorize the request and throw
+`RegistryException` with `api_not_found` from `DescribeAsync`. The adapter
+returns 404 before decoding the body. For an implemented path, list the
+supported methods in `AllowedActions`: a method outside that set returns
+405 `action_not_supported`. Disabled data on an implemented path instead
+uses `not_available`.
+
 A custom backend that accepts Document-form writes implements
 `IDocumentMetadataRegistryHostBackend`. The HTTP adapter passes the supplied
 `xRegistry-` fields in `RegistryOperation.MetadataHeaders`. The collection can
@@ -377,7 +391,7 @@ interface contract and cannot verify that a custom backend honors it.
 
 Without this interface, the adapter rejects Document-form PUT and POST before
 executing the backend and omits Document-form write methods from `Allow` and
-`Access-Control-Allow-Methods`. PATCH on a Document route requires `$details`
+`Access-Control-Allow-Methods`. PATCH on a Document route requires a view suffix
 regardless of the backend. Reads and metadata-body routes remain available
 according to the backend's route description.
 
@@ -427,6 +441,16 @@ public interface IRegistryRequestScope : IAsyncDisposable
 ```
 
 `RegistryEngineOptions` requires RegistryId, PublicRoot and Model.
+For a federated Registry, declare `registryuri` as a read-only `uriabsolute`
+root attribute and provision its fragment-free value in `InitialMetadata`.
+Keep that configuration stable before the first commit. Persisted root
+metadata takes precedence on restart. Ordinary writes cannot assign, remove
+or change the identity, and model replacement cannot assign it through a
+default or erase its declaration. Compare the exact string, not normalized
+URLs. The operator must retain an assignment register outside the Registry
+and permanently retire each identity after deletion. A new store cannot
+detect assignments made by a different deployment.
+
 `AllowAnonymousReads` and `AllowCapabilityUpdates` default to false. Optional hooks are ResourceValidator,
 DocumentReferencePolicy and ObligationValidator; clock, limits, model compilation
 and discovery configuration are also explicit. Model updates pass the request
@@ -476,29 +500,42 @@ hosts needing that distinction must also apply request-level authorization.
 | Meta entities | GET, HEAD, OPTIONS, PUT, PATCH; no DELETE |
 | Version entities | GET, HEAD, OPTIONS, PUT, PATCH, DELETE |
 
-PATCH on a document-bearing Resource/Version requires `$details`; metadata-only
-types accept it with or without the suffix and never emit the suffix. OPTIONS
-and 405 responses report the applicable Allow list. A Resource or Version
-Document response uses the same `xRegistry-self` as its metadata view and
-includes an attachment `Content-Disposition` with the decoded Resource ID as
-the `filename`. On a 201 response, `Location` identifies the created entity's
-`self`. A POST to a Resource returns `200 OK` without `Location` when it creates
-or updates a Version, unless it returns 303 for an external Document. A
-Resource, Version or Meta mutation that creates Versions identifies the last
-created Version that survives retention in `Content-Location`. If no new
-Version survives, the header is omitted. For document-bearing types
-these identities use `$details`. A 303 response instead uses `Location` for
-the authorized external Document URL with its authored spelling. The HTTP
-binding rejects relative redirects when it has no trusted request URI.
+Select one view by appending `$details`, `$doc` or `$bare` to an entity or
+collection path. At the Registry root use `/$details`, `/$doc` or `/$bare`.
+`$details` selects metadata instead of a Resource or Version Document. Where
+the default response is already metadata, `$details` is redundant and the
+server omits it from `self`. `$doc` uses response-local JSON Pointers for
+included targets and omits duplicate default Version attributes. `$bare`
+keeps client-managed attributes and extensions, including inside inlined
+collections. Only the outer entity's pruned scalar attributes appear in HTTP
+headers. Query parameters named `doc` and `bare` do not select a view.
+
+A write with a view suffix accepts metadata even when the response omits
+fields. PATCH on a document-bearing Resource or Version requires a suffix.
+OPTIONS and 405 responses report the applicable Allow list. On a raw Document
+response `xRegistry-self` identifies the unsuffixed route, `xRegistry-detailsurl`
+identifies its metadata and `xRegistry-documenturl` identifies the Document.
+For a locally stored Document the last URL equals `xRegistry-self`. The
+attachment `Content-Disposition` uses the decoded Resource ID as `filename`.
+
+An entity PUT or PATCH that creates the entity returns 201 with its location.
+A POST to a Resource's Document URL that creates a Version also returns 201
+with the Version's URL. An external Document write returns an empty body with
+both `xRegistry-<RESOURCE>url` and `xRegistry-documenturl`. Only a read redirects
+to the authorized external URI. HTTP writes reject relative Document locations
+with `invalid_attribute` before storing them. Reads also refuse to redirect
+relative locations stored through other bindings. The request's `Host` header
+does not supply a trusted base. `Content-Location` identifies the new
+Version for a single-Version operation, not for a collection or a Resource
+metadata PUT or PATCH, even when the request supplies just one Version.
 When a metadata write embeds a Thing Description or Thing Model without a
 `contenttype`, the Document defaults to `application/td+json` or
 `application/tm+json`, respectively, not the metadata envelope's media type.
-The Registry engine returns raw Thing Description and Thing Model Documents as
-`application/td+json` and `application/tm+json`, respectively, even if stored
-metadata declares a different media type. This does not rewrite the Document
-bytes or the stored metadata. The HTTP adapter also sends
-`X-Content-Type-Options: nosniff` on GET and HEAD. No alternate WoT response
-media types are registered.
+These are the only registered WoT media types for their respective kinds.
+Writes and metadata patches reject other types, including `application/json`,
+with `invalid_attribute`. A raw replacement without `Content-Type` removes
+the previous value. GET and HEAD use the kind's default without writing it
+to Version metadata and send `X-Content-Type-Options: nosniff`.
 
 With Core filtering and inlining enabled, a registry-wide Thing Model lookup
 can query `/thingmodelgroups?filter=thingmodels.wotid%3Durn%3Aexample%3Alamp&inline=*`.
@@ -509,14 +546,20 @@ and `thingdescriptions` for Thing Descriptions.
 
 All mapped responses include the trusted
 `xregistry-root` Link. `xRegistry-txid` identifies the HTTP interaction.
-Writes use the same ID as their atomic event batch. Ordinary reads and
-rejected requests use a generated HTTP ID without creating an outbox record.
+Writes use the same ID as their atomic event batch. By default, reads and
+rejected requests omit the optional ID. This avoids writing on a read or
+issuing an ID that the Registry cannot check against its lifetime history.
 Hosts can use `RegistryEngine.ReserveResponseInteractionIdAsync` to reserve
 an ID in writable persistence without changing entity epochs or creating
 outbox records. Set `RegistryHttpOptions.ReserveResponseTransactionIds` to
 use that allocator for HTTP responses without a committed mutation ID.
+This fulfills the HTTP recommendation to include IDs on reads and errors
+when the host has writable storage and can maintain the restore watermark.
 If reservation fails, the adapter logs the failure and leaves the original
 response unchanged apart from omitting the ID.
+An unknown commit outcome never exposes a transaction ID. The prepared ID
+may not have been reserved, and a new ID could contradict committed events.
+Confirmed commits retain their mutation ID even if cleanup fails.
 Reservation and watermark advancement reject malformed counter records without
 replacing them or issuing an ID.
 After restoring an older backup, keep response-ID issuers stopped until
@@ -527,28 +570,40 @@ An ordinary success can omit the header if it would exceed the response
 header budget. An ordinary error includes the same ID in its JSON body when
 the body budget permits.
 
-Both discovery mechanisms are specified by the pinned Core specification:
+Core defines two discovery documents and a webpage advertisement:
 
 | Mechanism | Placement with a Registry mounted at `/catalog` |
 | --- | --- |
 | Registry-based | `/catalog/.xregistry` |
 | Optional host-based | `/.well-known/xregistry`, at the origin root |
+| Webpage-based | A `link` element in the page's `head` |
 
 `MapXRegistry` maps Registry-based discovery only. To advertise Registries
 at the origin root, call `app.MapXRegistryHostDiscovery(publicRegistryUrls)`
 once on the root application, not on the Registry's route group. The route
 advertises only the supplied public URLs and captures the list at startup.
+The snapshot extension serves only `/.well-known/xregistry-open` relative
+to its Registry mount. It does not add routes below entities or services.
+Keep application routes outside that mount. If adding a Registry extension,
+use a separate root name that cannot collide with an administrative path,
+Registry attribute, extension attribute or Group collection in any supported
+model. ASP.NET Core can select a more specific application route before
+the Registry handler, so the host must enforce this for its own mappings.
+
 Both discovery responses use an array of absolute URL strings:
 
 ```json
 {"registries":["https://registry.example/catalog"]}
 ```
 
-The braces shown for the list in the pinned HTTP discovery example contradict
-the Core definition. They are not an alternative wire format: neither JSON
-serialization nor parsing is relaxed to accept them. The specification example
-correction and its successor/regression artifacts are verified through the
-[specification workflow](spec-feedback.md).
+In a Razor page, put the following link in `<head>`. It advertises the
+configured Registry without contacting it. Razor encodes the title and URL;
+do not wrap the link in `Html.Raw`.
+
+```cshtml
+@(new XRegistry.AspNetCore.RegistryDiscoveryLink(
+    new Uri("https://registry.example/catalog"), "Our xRegistry server"))
+```
 
 Nested updates, implicit parents, retention/cascade deletion and all affected
 epochs are published in one expected-generation batch. Sibling ID uniqueness is
@@ -569,7 +624,32 @@ Core validates declared/wildcard metadata; the engine enforces Group constraints
 instance constraint narrowing, cross-Version matching, and existing-data
 compliance on model changes.
 
+When `maxversions` is 1 the server applies the configured Version order to
+all candidates before pruning. The current default has no exemption. The
+survivor becomes the default, even if the write just created the pruned
+Version. In that case both `created` and `deleted` events describe the
+short-lived Version. The `created` event uses its epoch before pruning.
+If the write would return that Version, HTTP returns `200 OK` with an empty
+body and neither `Location` nor `Content-Location`. There is no surviving
+Version to link to. A successful DELETE still returns `204 No Content`.
+
+`documenturl` is a Core Version locator, not a derived Resource name.
+A metadata-only Version cannot declare it as an extension, even through
+a conditional sibling. A wildcard does not admit it either. This does not
+reserve the derived names `<RESOURCE>`, `<RESOURCE>url` or `<RESOURCE>base64`
+on metadata-only types.
+
+Two constraint keys that parse to the same collection and sequence of
+attribute names cannot coexist, even if one uses bracket notation. A Group
+instance can narrow a model constraint using an equivalent spelling. The
+server preserves the supplied spelling. `equals` treats wildcards and
+escapes in a Group value literally.
+
 System `name`, `format`, `documentation` and `icon` values cannot be empty.
+For RFC 3339 timestamps, `:60` is valid only at an announced UTC leap
+second after applying the supplied offset. The built-in list follows the
+[IERS insertion dates](https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat)
+through Bulletin C 72. Future insertions require an update to that list.
 Ordinary empty descriptions and model-admitted extension strings remain
 allowed. Scalar metadata counts the attribute name plus its decoded UTF-8 value
 against the inclusive 4096-byte limit; JSON escaping and HTTP percent encoding
@@ -582,22 +662,47 @@ counts the serialized JSON, not whitespace in the stored Document. A
 POST to a Registry or Group budgets only the processed collection entries it
 returns, not the owner's metadata.
 
+HTTP and federated producer views use the Base64 attribute for the exact
+four bytes `null`, even for `text/plain` without `binary`. The value is
+`bnVsbA==`, distinct from the empty string used for a zero-byte Document.
+Raw reads return the original bytes.
+
 Deprecation `removal` cannot precede `effective`. A future removal promise
 blocks direct deletion, parent cascades and deletion of a Resource's last
 Version until the promised instant, with atomic rollback. The promise remains
 mutable. Timestamp comparisons retain full fractional precision, including
 values more precise than the host clock.
 
-Changes only to readonly format/compatibility validation flags or reasons are
-persisted without marking the Version updated: its epoch, modified time,
-Version ordering and update events remain unchanged. User-initiated metadata
-or Document changes still follow the usual update rules.
+When a format or compatibility validation flag or reason changes, the
+Version's epoch and modification time advance once for the interaction.
+The Registry recomputes `modifiedat` ordering and emits a Version update
+and, for the default Version, a Resource update. Repeating validation with
+the same result does not itself advance the Version.
 
 Same-actual-type cross references use one hop only. Imported Resource definition
 identity survives persistence/restart; structurally similar independent types
 are not interchangeable. Inaccessible or cross-referenced targets produce the
 prescribed dangling shape. Alias URLs and IDs remain local to the source.
+Neither the dangling Resource nor its Meta exposes the stored source epoch.
+Document view does not follow the target. Without `inline=meta`, the
+Resource supplies the absolute `metaurl` instead of embedding Meta.
 Converting an alias back to a normal Resource creates fresh Version metadata.
+Even a Resource PATCH containing only `{"meta":{"xref":null}}` creates a
+local default Version with model defaults, not a copy of the target.
+A model replacement must preserve the shared Resource type of every
+stored cross-reference, even if the referring Group has no constraints.
+
+`setdefaultversionid` overrides both default-selection fields in `meta`
+before the Registry chooses an initial Version. A conflicting Meta ID
+therefore cannot create a second Version. An empty Versions PATCH still
+applies the flag and rejects a missing target with `unknown_id`.
+The same check applies to a Versions DELETE that matches no entries or
+would remove the last Version. When creating a Resource with several
+Versions and no Meta selection, specify `setdefaultversionid` explicitly
+to choose a retained Version, even if it is not the newest. The value
+`request` is only valid on a Resource POST, which accepts one Version.
+A POST to the Versions collection rejects `request` with `bad_flag`
+before processing its member map.
 
 Referring Group `enum` and `equals` constraints now apply to every retained
 Version of an xref target, including target updates and later creation behind a
@@ -607,6 +712,12 @@ read Document bytes. Group-instance and model changes recheck affected aliases.
 Forward checks require read authorization for the target Resource, Meta and
 all its Versions before evaluating values; reverse failures identify the target
 being changed rather than disclosing an unreadable alias's identity.
+
+When publishing Versions, use `NAME/VERSION` for `format`, for example
+`OpenAPI/3.1`, and keep the same format family across the Resource. Use
+the domain's defined spelling for unversioned formats such as `JsonStructure`.
+Core does not rewrite format names or reject custom names solely for lacking
+a slash. Domain constraints can be stricter.
 
 An `api` Resource in an `apigroup` also requires a valid, case-insensitively
 matching format on every Version. These checks apply to imported aliases and
@@ -620,7 +731,7 @@ global persistence record enumerator are not used. Reverse lookup is a bounded
 scan of relevant constrained collections, not a claimed constant-time
 persistent reverse index. Existing operation/working-set limits still apply.
 
-Supported flags are `binary`, `collections`, `doc`, `epoch`, `filter`, `ignore`,
+Supported flags are `binary`, `collections`, `epoch`, `filter`, `ignore`,
 `inline`, `setdefaultversionid`, `sort`, and `specversion`. `limit` is also
 offered for this server's pagination feature. Capability updates add `limit`
 to `flags` when `pagination` is true and remove it when `pagination` is false.
@@ -648,7 +759,7 @@ the batch's Version IDs rather than the order of the submitted map. For
 `modifiedat` retention, metadata uses the default after pruning; compatibility
 checks can still inspect the pre-pruning ancestors.
 `/export` still applies
-its implicit `doc&inline=*,capabilities,modelsource` projection when explicit
+its implicit `/$doc?inline=*,capabilities,modelsource` projection when explicit
 use of those flags is disabled. Only an enabled explicit `inline` overrides the
 export default. An enabled bare or empty `inline` means `*`, so it includes the
 hierarchy but not configuration unless configuration paths are also named.
@@ -683,6 +794,17 @@ For non-XML text, explicitly endian-labelled text retains a leading U+FEFF as
 content. Body selection does not infer the metadata or Document plane from
 Content-Type. Scalar/map HTTP headers use the Core header encoding; unknown or
 unrepresentable metadata headers fail explicitly before publication.
+`xRegistry-detailsurl` and `xRegistry-txid` are response controls, not
+extension values. When a scalar extension would use either header, the
+document response fails with `header_error` before a write commits. Use
+`$details` to read or write the extension in JSON instead.
+For Resource PUT and POST and exact Version PUT, callers need not synthesize
+`xRegistry-detailsurl`, `xRegistry-documenturl` or `xRegistry-isdefault`.
+When replayed, those values cannot redirect a write or select a default.
+The request decoder ignores the scalar Details link rather than storing
+it through a wildcard. An explicitly declared `detailsurl` extension still
+uses the collision rule above. Use `xRegistry-<RESOURCE>url` with an empty
+body and an authorized reference policy to set an external locator.
 For typed top-level scalar headers, the logical attribute name and decoded
 value share the 4,096-byte limit, including numeric tokens.
 For binary headers, the Base64 value and serialized attribute name, including
@@ -717,15 +839,20 @@ readonly capability input retains its prior ignored-input behavior.
 
 When opted in, PUT/PATCH `/capabilities` and root `capabilities` updates are
 implemented. PATCH replaces each supplied top-level capability in full, not
-nested pieces. PUT resets omitted capabilities to the server defaults; root
-`capabilities: null` resets the full profile. A lone `"*"` in a string list
+nested pieces. PUT defaults omitted `flags`, `formats` and `ignores` to
+empty lists and `compatibilities` to an empty map. Omitting `available`
+leaves only mutable entities and read-only capabilities and model. Include
+`available.capabilities.mutable: true` in the replacement map to keep
+capability editing enabled. Root `capabilities: null` restores the initial
+host profile while updates are enabled. A lone `"*"` in a string list
 expands offered choices. Mixing it with other values, case-insensitive
 duplicates, unsupported choices, wrong JSON types and unknown capabilities fail
 explicitly.
 
 `available` remains a map of objects containing `mutable`. Capabilities,
 entities and model must remain available. Model, export and capabilitiesoffered
-are immutable; capability-edit mutability is fixed by the host opt-in. Entities
+are immutable. A profile can disable host-authorized capability editing,
+including across restarts, but cannot enable it without host opt-in. Entities
 and modelsource can be restricted to read-only, and optional metadata surfaces
 can be disabled. Enabled availability governs direct and inline retrieval;
 disabled surfaces return `not_available`. Mutation attempts on enabled but
@@ -798,7 +925,7 @@ ValueTask<RegistryPath> ResolvePathAsync(RegistryAction action,
 
 The HTTP adapter calls it before model-aware request decoding. It translates
 only the reserved short path, validates the resulting canonical model route,
-and enforces the normal caller policy. `$details` and query flags have the
+and enforces the normal caller policy. View indicators and query flags have the
 same meaning as on the canonical route. Short URLs always use trusted PublicRoot,
 contain no dollar sign, and never replace canonical self/xid/Location metadata.
 Short URLs can be longer than the Registry root or an already short entity path;
@@ -937,11 +1064,12 @@ literal characters. Missing/null checks, empty-string equality, boolean
 case-sensitive literals, the two inequality spellings and relative comparisons
 follow Core. Numeric comparison uses exact significand/exponent arithmetic,
 without floating-point conversion or expansion of huge powers. Timestamps are
-normalized through Core before comparison. Filter matches, wildcard matches and
-sort compare strings case-insensitively with the en-US collation that Core
-recommends. Hosts without en-US culture data, such as native
-invariant-globalization hosts, use the invariant culture's case-insensitive
-comparison instead. Equality/inequality string wildcards support
+normalized through Core before comparison. In HTTP, separate AND expressions
+with literal commas and encode a comma inside an expression as `%2C`.
+String equality uses Unicode 17 Default Case Folding without normalization.
+Wildcard syntax is identified before folding. Equal folded strings tie when
+sorting; unequal strings remain distinct even if collation equates them.
+Equality/inequality string wildcards support
 escaped literal `\*`. Relative comparisons with wildcards or null are rejected.
 Binary equality and inequality require canonical Base64 and compare bytes
 without case folding. Binary attributes do not support wildcards, relative
@@ -950,15 +1078,21 @@ comparisons, or sorting.
 Sort accepts one scalar model-known path and optional `=asc`/`=desc`. It cannot
 cross another Registry collection or select multiple values through a wildcard.
 Missing values sort lowest. The same-direction ID comparison breaks ties.
-Default paginated order is ID ascending. Both ID comparisons use the same
+The default order for paginated, unpaged and nested collections is ascending
+by decoded ID, not by escaped storage key. ID comparisons use the same
 collation as explicit ID sorting, with an ordinal case-insensitive tie-break
 if the collation treats distinct IDs as equivalent. Complex or unknown sort
 projections fail as `bad_sort`, and sorting a non-collection result fails as
-`sort_noncollection`.
+`sort_noncollection`. OPTIONS, DELETE and writes whose Version is pruned
+immediately validate inline, filter and sort expressions without reading
+the result set. A collection DELETE checks the member ID and epoch guards
+but ignores unrelated fields, including nested collections.
 
 Filtered collection counts reflect the same authorized subset as their maps.
 Empty API collection links carry `filter=excludeall`; nonempty filtered links
-encode equivalent ID/subtree selections. A link that cannot fit the configured
+encode equivalent ID/subtree selections. Generated filters use `NULL` to
+match the string ID `null` case-insensitively. Lowercase `null` in a filter
+still tests for an absent value. A link that cannot fit the configured
 query budget fails explicitly rather than silently dropping the filter. In
 document view, inlined collections use their valid JSON Pointers instead.
 Default-Version URLs remain absolute when filtering excludes that Version
@@ -1048,7 +1182,7 @@ It does not authorize a separate Resource or Meta query.
 The shared fact builder constructs default-Version Resource attributes,
 separate Meta, `isdefault`, API self/xid, modeled collection counts/URLs,
 default-Version URLs and conditional JSON/string/base64 Document facts. Facts
-are independent of response `doc`, `binary`, `inline`, short-path routing and
+are independent of response `$doc`, `$bare`, `binary`, `inline`, short-path routing and
 paging. Arbitrary domain URL strings and Document contents are not traversed
 as Registry navigation. A scalar comparison against a runtime complex value
 fails as `bad_filter`, including heterogeneous Document projections; it does
@@ -1348,6 +1482,9 @@ Meta attributes plus a `nextversion` counter; individual Version records own
 their Documents. `$modelsource` stores the original source and a frozen compiled
 source with reconstructed actual-identity imports. Restart compiles that frozen
 source without external resolution, rather than refetching mutable includes.
+The server treats an authored startup model as its initial `modelsource`,
+even before a client PUT. With no authored definitions, `GET /modelsource`
+returns the JSON object `{}` rather than an empty response.
 `$events/<correlationid>` records join the same batch as entity mutations.
 `$correlations/<lowercase-compact-guid>` records reserve generated interaction
 IDs for the Registry lifetime. These small records contain the correlation ID,
@@ -1476,8 +1613,23 @@ ancestor; transitive modes require the complete candidate ancestor history.
 History exhaustion never silently truncates a transitive check into a direct
 one. Cross-format or externally unavailable history remains explicitly
 unsupported/indeterminate, without fetching it.
-The adapter advertises `gRPC/proto3` only for bounded source validation under
-the Proto3 policy with a root-service requirement. Invalid source rejects
+For `gRPC/proto3`, `backward` asks whether an earlier client can call the
+new server. `forward` asks whether a new client can call the earlier server.
+`full` requires both directions. Each `_transitive` mode applies the same
+rule to every ancestor. The operation identity is the fully qualified service
+and case-sensitive RPC name. In each direction the server must accept the
+client's requests, and the client must understand the possible responses
+and declared faults, including the request and response streaming modes.
+
+The built-in policy proves only identity of validated, self-contained source
+bytes. It does not infer API compatibility from compatible message schemas.
+Even a whitespace change leaves compatibility unchecked. Identical roots
+with external imports do not prove identical contracts. With no ancestor
+there is no prior contract to compare. Runtime status codes and application
+faults not described by the source are outside this check.
+
+The adapter validates `gRPC/proto3` source under the bounded Proto3 policy
+and requires a service in the root document. Invalid source rejects
 publication in either strictness mode. A supplied gRPC `contenttype` must
 declare UTF-8 `text/plain` for source or `application/octet-stream` for
 binary descriptors. `AvroProtocol/1.12.0` advertises format
@@ -1566,10 +1718,25 @@ event IDs because delivery can succeed before an acknowledgement fails.
 Per-interaction events share time/correlation, merge changed fields, and enforce
 deleted/created/updated precedence. Deprecation and model events are produced
 without inventing a standardized watch transport.
+
+One engine publishes for one configured `PublicRoot`. Both CloudEvent
+`source` and payload `registry` use that authority, including its mount path.
+The outbox does not infer a subscription authority from an HTTP Host header.
+Hosts serving different public authorities must establish the appropriate
+event source for each subscription before publication.
+
+The engine opens an existing Registry. It does not provision or delete
+Registries, and reopening a store is not a creation event. A host that
+owns those operations can use `RegistryInteractionEvents` to record the
+root creation together with any model, modelsource and initial entity changes.
+On teardown, record the deleted Versions, Resources, Groups and Registry
+from the pre-deletion inventory. `Seal()` coalesces the observations; it does
+not discover descendants or persist the batch for the host.
+
 `RegistryChangeEvent.CreateBinaryHttpRequest` prepares an unsent CloudEvents
 HTTP POST. Its JSON body matches the structured event's `data`; the context
-is carried in percent-encoded `ce-` headers, including `ce-xregtxid` and
-`ce-xregcorrelationid` when the structured event includes the latter.
+is carried in percent-encoded `ce-` headers. `ce-xregtxid` identifies the
+same interaction as `xRegistry-txid` in the HTTP response.
 The caller controls delivery and receiver authorization.
 `RegistryEventBatch.CreateBinaryHttpRequest` prepares the same representation
 from a committed outbox batch, including after an engine reopen. It refuses
@@ -1601,6 +1768,9 @@ storage changes. Created and updated Version events carry the final
 visible Version epochs. Target changes also produce events at direct
 aliases, including when a target disappears or becomes visible again.
 Events do not follow a second cross-reference hop.
+A newly created dangling alias reports the Resource creation and Group
+update but no fictitious Version. The first visible Versions generate
+creation events at the source XIDs. See [W91](spec-feedback.md#remaining-core-and-http-conflicts).
 
 `RegistryEventBatch.DeprecationTransitions` records whether each Group or
 Resource deprecation object was set or changed, or removed, at commit time.
@@ -1678,6 +1848,20 @@ status, code and subject fields. Optional detail/source/instance fields remain
 bounded. Nonempty `args` contains the actual title substitutions; `subject`
 is not duplicated in args, and an empty args object is omitted.
 
+For `<request_path>` errors the subject includes the incoming path base,
+Registry mount and view suffix but not the query string. A `<request_url>`
+uses the configured public root and Registry-relative request path, not
+the incoming Host header. Entity XIDs remain Registry-relative. A generic
+`bad_request` uses the disclosed `error_detail` in its title; an empty,
+whitespace-only or sensitive explanation gets a nonempty fallback.
+
+Authorization titles identify the subject. Size, timeout and processing
+limits describe the failed operation without repeating a potentially long
+path. Unknown policy errors use a generic title and omit private details.
+If the diagnostic cannot be safely represented within its budget, the
+adapter returns a fixed `error_contract` problem rather than quoting the
+rejected input.
+
 Registry metadata validation errors are contextualized at the owning entity
 before returning from the engine. Meta guards identify the Meta XID; Version
 validation identifies the Version, while compatibility/default/ancestry errors
@@ -1694,10 +1878,67 @@ Nested object/map/array and Document-header mutations retain the same
 distinction and atomic rollback. Model replacement preserves existing
 Group/Resource singular names and classifies incompatible existing Version
 metadata as `model_compliance_error`.
+Prefer backward-compatible additions when replacing a model. Set
+`RegistryEngineOptions.ApproveModelUpdate` to enforce the contracts of
+deployed clients. Compare the current and proposed effective definitions,
+including collections with no instances. For example, a host can require
+every existing collection key to remain available. Returning `false` rejects
+the whole request with `model_compliance_error`, including an update embedded
+in a Registry write. Approval does not waive validation of stored data.
+Without a policy, unused collections can be removed and replaced.
+
+An overlay can declare `immutable: true` for `specversion` or an attribute
+that Core already fixes, such as an entity ID or `xid`. Marking a field
+`readonly` does not make it immutable. The compiler rejects immutable
+extensions, writable fields such as `name` and `createdat`, and changing
+server values such as `epoch`. A rejected update changes neither `/model`
+nor `/modelsource`.
+
+Use `RegistryEngineOptions.IsExtensionDisabled` for extension features the
+host recognizes but cannot serve. Return `true` only for disabled features
+at the given entity path and JSON Pointer. The engine rejects a completed
+value, including a default, with `invalid_attribute` before commit. Removing
+an optional value is allowed. Named and wildcard extensions with unknown
+semantics remain ordinary metadata. An `any` value is opaque: keys inside
+it are not separate extension attributes. Core feature checks and rules
+for ignoring read-only input still apply independently.
+For example, Message and Endpoint Groups admit vendor metadata through
+their wildcard, including in the CloudEvents preset. That wildcard does
+not extend to Message Versions. To enforce provider-specific authorization
+rules within an Endpoint's protocol options, use
+[`ApproveEndpointAuthorization`](endpoint-templates.md) before publication.
+
+For embedded API descriptions, set `RegistryEngineOptions.ApproveApiDocument`
+to inspect exact Version bytes before commit. Use a bounded parser for the
+declared format and check examples and extensions as well as security schemes.
+Describe how to authenticate without publishing passwords, tokens or private
+keys. Return `false` to reject the whole transaction, even when format
+validation is disabled. The callback can see retained Versions. It does not
+fetch external Documents or review imported dependencies and aliases on
+the publisher's behalf. With no callback the Registry does not screen for secrets.
+
+Before the first WoT publication, replacing the composite model removes its
+fixed `wotversionprofile` value if the new model does not declare it. Once a
+WoT Version has been published, the profile cannot change, even after deleting
+all visible Versions and reopening the store.
+
+For an inline WoT document, the stored bytes are the original UTF-8 JSON
+object token, including whitespace and escape spellings inside its braces.
+Whitespace outside the token belongs to the metadata envelope. Assignment,
+size checks and Incremental replay use the same bytes as storage, including
+in nested batch writes. Use a raw body or Base64 when the document includes
+leading or trailing whitespace that must also be preserved.
+
+A Thing Description can change its `version.instance` major number without
+changing its `wotid`. A declared `meta.compatibility` still applies. Supply
+an `IRegistryResourceValidator` for the enabled JSON-LD compatibility mode.
+The engine passes the pre-retention Versions to the validator and rejects a
+definite violation before commit, even with `strictvalidation: false`.
+An unsupported check does not establish compatibility.
 
 HTTP errors whose specification subject is `request_path` retain the incoming
 escaped path, including `PathBase` and the configured mount, but exclude the
-query. Core XID subjects and `details_required` remain Registry-relative.
+query. Core XID subjects and `view_required` remain Registry-relative.
 The distinction is attached to the error definition rather than blanket
 prefixing every diagnostic.
 
@@ -1709,7 +1950,9 @@ The following distinctions are intentional corrections:
 | Unknown modeled Group/Resource type | `unknown_group_type` / `unknown_resource_type`, 400 |
 | Unsupported administrative API path | HTTP `api_not_found`, 404 |
 | Unsupported method on a supported route | `action_not_supported`, 405 with the applicable Allow list |
-| PATCH to a document view | HTTP `details_required`, 405 |
+| PATCH to an unsuffixed Document URL | HTTP `view_required`, 405 |
+| Unsupported view indicator | Core `bad_view`, 400 |
+| Multiple view indicators | Core `bad_request`, 400 |
 | Disabled available-metadata category | `not_available`, 400 with that capability category as subject |
 | Readonly entity/Meta/backend | `readonly`, 400; backend writes reject before storage access |
 | Response cannot fit the bounded result | Core `too_large`, **406**, not 413 |
@@ -1719,7 +1962,7 @@ The following distinctions are intentional corrections:
 | Read infrastructure failure or corrupt stored data | `data_retrieval_error`, 500, without storage details |
 | Requested inline Document unavailable during write-response rendering | `data_retrieval_error`, 500; the staged write is not published |
 | Unknown commit outcome | qualified `commit_outcome_unknown`, 503 and `xRegistry-commit-outcome: unknown` |
-| Confirmed commit followed by cleanup failure | qualified `commit_cleanup_failed`, 500 and `xRegistry-commit-outcome: committed` |
+| Confirmed commit followed by cleanup failure | Original prepared success response; the host logs the cleanup failure |
 | Uncommitted generation conflict followed by cleanup failure | qualified `conflict_cleanup_failed`, 500 and `xRegistry-commit-outcome: not-committed` |
 
 Policy/authentication/cursor/request-limit/source-contract errors are explicitly
@@ -1822,9 +2065,12 @@ those conditions when no cleanup failure is attached.
 
 Unknown commit outcomes are explicit 503 problems with
 `xRegistry-commit-outcome: unknown`.
-When cleanup fails after a confirmed commit, the adapter reports a qualified
-500 problem with `xRegistry-commit-outcome: committed` and tells the caller not
-to automatically retry. If response transmission fails after execution, the
+When cleanup fails after a confirmed mutation, the adapter logs the failure
+and sends the prepared status, headers, transaction ID and body. Cleanup
+does not undo a commit. If a backend reports a confirmed commit without
+preparing a mutation response, the adapter reports `commit_cleanup_failed`
+with `xRegistry-commit-outcome: committed` instead of inventing a result.
+If response transmission fails after execution, the
 adapter aborts the response rather than reporting an uncommitted mutation.
 Problem details are written explicitly, independently of the metadata codec,
 using the standardized contract and qualification boundaries above.

@@ -12,6 +12,7 @@ internal sealed class DocumentTreeModelValidation(RegistryModel model, Federatio
         IReadOnlyDictionary<string, RegistryAttributeDefinition>> _definitions = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<TreeObject, JsonElement> _metadata = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, RegistryGroupDefinition> _groups = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, JsonElement> _groupMetadata = new(StringComparer.Ordinal);
 
     internal JsonElement Metadata(TreeObject item) => _metadata[item];
 
@@ -22,9 +23,10 @@ internal sealed class DocumentTreeModelValidation(RegistryModel model, Federatio
         _definitions.Clear();
         _metadata.Clear();
         _groups.Clear();
+        _groupMetadata.Clear();
     }
 
-    internal void Validate(TreeObject item, JsonElement groupMetadata, CancellationToken cancellationToken)
+    internal void Validate(TreeObject item, CancellationToken cancellationToken)
     {
         if (item.Kind is "collection" or "resource" || item.Kind == "meta" && item.Entity.TryGetProperty("xref", out _))
         {
@@ -36,9 +38,11 @@ internal sealed class DocumentTreeModelValidation(RegistryModel model, Federatio
         var group = parts.Length >= 2 ? DocumentTreeFormat.Group(model, parts) : null;
         var resource = parts.Length >= 4 ? DocumentTreeFormat.Resource(model, parts) : null;
         var groupKey = parts.Length >= 2 ? DocumentTreeFormat.XidPath(parts.Take(2)) : null;
+        JsonElement groupMetadata = default;
         if (item.Kind == "version")
         {
             group = _groups[groupKey!];
+            groupMetadata = _groupMetadata[groupKey!];
         }
         var declared = item.Kind switch
         {
@@ -107,8 +111,9 @@ internal sealed class DocumentTreeModelValidation(RegistryModel model, Federatio
             if (item.Kind == "group")
             {
                 var constraints = validation.Metadata.RootElement.TryGetProperty("constraints", out var value) ? value : default;
-                _groups.Add(groupKey!, RegistryMetadataValidator.ApplyGroupInstanceConstraints(
-                    group!, constraints, limits, budget.ChargeWork, cancellationToken));
+                _groups[groupKey!] = RegistryMetadataValidator.ApplyGroupInstanceConstraints(
+                    group!, constraints, limits, budget.ChargeWork, cancellationToken);
+                _groupMetadata[groupKey!] = validation.Metadata.RootElement;
             }
             _metadata.Add(item, validation.Metadata.RootElement);
         }

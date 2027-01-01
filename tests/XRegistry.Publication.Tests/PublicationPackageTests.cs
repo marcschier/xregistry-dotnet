@@ -14,6 +14,39 @@ namespace XRegistry.Publication.Tests;
 public class PublicationPackageTests
 {
     [Test]
+    public async Task SelectedDraftPackageReplaysThePinnedRegistryAndDocument()
+    {
+        var directory = Path.Combine(AppContext.BaseDirectory, "PublicationSamples");
+        var snapshot = await PublicationPackage.OpenDirectoryAsync(directory);
+        await Assert.That(snapshot.OpenRecord.Channel!.Resource).IsEqualTo("/publications/team/channels/stable");
+        await Assert.That(snapshot.OpenRecord.Channel.Epoch).IsEqualTo(new System.Numerics.BigInteger(12));
+        var registry = await File.ReadAllBytesAsync(Path.Combine(directory, "registry.json"));
+        await Assert.That(snapshot.GetExactRegistryBytes().SequenceEqual(registry)).IsTrue();
+        var document = await snapshot.ReadDocumentAsync("/sets/manual/documents/intro/versions/7");
+        await Assert.That(Encoding.UTF8.GetString(document)).IsEqualTo("Exact bytes of authored revision 7.\n");
+    }
+
+    [Test]
+    [Arguments("http", "")]
+    [Arguments("opcua", "opcua-")]
+    public async Task SelectedDraftOpenRecordVerifiesTheBindingSpecificHead(string binding, string prefix)
+    {
+        var directory = Path.Combine(AppContext.BaseDirectory, "PublicationSamples");
+        var metadata = RegistryJson.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, prefix + "channel.json")));
+        var channel = PublicationChannelMetadata.Parse(metadata.RootElement);
+        var opened = PublicationOpenRecord.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, prefix + "open.json")));
+        var manifest = PublicationManifest.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, prefix + "manifest.json")));
+        opened.ValidateSelectedHead(channel.Head);
+        opened.ValidateAgainstManifest(manifest);
+        await Assert.That(opened.Snapshot.Reference.Registry.Binding).IsEqualTo(binding);
+        await Assert.That(opened.Channel!.Epoch).IsEqualTo(channel.Epoch);
+        await Assert.That(manifest.Scope).IsEqualTo("urn:example:manual-publication");
+        var other = PublicationOpenRecord.Parse(await File.ReadAllBytesAsync(
+            Path.Combine(directory, prefix.Length == 0 ? "opcua-open.json" : "open.json")));
+        await Assert.That(() => other.ValidateSelectedHead(channel.Head)).Throws<PublicationException>();
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task OfflineReplayAcceptsEquivalentSnapshotResourceReferencesWithoutChangingBytesOrContext(
@@ -164,7 +197,7 @@ public class PublicationPackageTests
         var error = await Assert.That(() => PublicationPackage.Create(fixture.Context, mappings))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected duplicate mapping rejection.");
 
-        await Assert.That(error.Code).IsEqualTo("duplicate_reference");
+        await Assert.That(error.Code).IsEqualTo("invalid_package");
         await Assert.That(error.Path).IsEqualTo("/objects/3/reference");
         await Assert.That(fixture.Package.Objects.Count).IsEqualTo(3);
 
@@ -178,7 +211,7 @@ public class PublicationPackageTests
         var raw = Encoding.UTF8.GetBytes(wire.ToJsonString());
 
         var parseError = await Assert.That(() => PublicationPackage.Parse(raw)).Throws<PublicationException>();
-        await Assert.That(parseError!.Code).IsEqualTo("duplicate_reference");
+        await Assert.That(parseError!.Code).IsEqualTo("invalid_package");
         await Assert.That(parseError.Path).IsEqualTo("/objects/3/reference");
     }
 
@@ -328,7 +361,7 @@ public class PublicationPackageTests
         var fixture = Fixture.Create(requireExtension: true, capture: capture);
         await using var directory = await PackageDirectory.CreateAsync(fixture);
         byte[]? document = null;
-        var validator = new PublicationReadClientTests.ExtensionValidator("urn:example:required",
+        var validator = new PublicationReadClientTests.AtomicCaptureValidator("urn:example:required",
             async (snapshot, _, token) => document = await snapshot.ReadDocumentAsync(Fixture.DocumentVersion, token));
 
         var snapshot = openDirectory
@@ -341,6 +374,25 @@ public class PublicationPackageTests
         await Assert.That(document!.SequenceEqual(fixture.DocumentBytes)).IsTrue();
         await Assert.That(snapshot.GetExactManifestBytes().SequenceEqual(fixture.ManifestBytes)).IsTrue();
         await Assert.That(snapshot.GetExactRegistryBytes().SequenceEqual(fixture.RegistryBytes)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OfflinePublicationRejectsMissingCaptureProvenanceBeforeOpeningRegistry(bool openDirectory)
+    {
+        var fixture = Fixture.Create(capture: "source-snapshot");
+        await using var directory = await PackageDirectory.CreateAsync(fixture, writeObjects: false);
+        Directory.CreateDirectory(Path.Combine(directory.PackagePath, "objects"));
+        await File.WriteAllBytesAsync(Path.Combine(directory.PackagePath, "objects", "manifest.json"), fixture.ManifestBytes);
+        var failure = await Assert.ThrowsAsync<PublicationException>(async () =>
+        {
+            _ = openDirectory
+                ? await PublicationPackage.OpenDirectoryAsync(directory.PackagePath)
+                : await fixture.Package.OpenSnapshotAsync(directory.PackagePath);
+        });
+        await Assert.That(failure!.Code).IsEqualTo("missing_capture_provenance");
+        await Assert.That(failure.Path).IsEqualTo("/requiredExtensions");
     }
 
     [Test]
@@ -382,9 +434,11 @@ public class PublicationPackageTests
     }
 
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task OfflineAtomicSourceCaptureRequiresAMandatoryTrustedProvenanceValidator(bool openDirectory)
+    [Arguments(true, true)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(false, false)]
+    public async Task OfflineAtomicSourceCaptureRequiresAMandatoryTrustedProvenanceValidator(bool openDirectory, bool requireAtomic)
     {
         var fixture = Fixture.Create(requireExtension: true, capture: "source-snapshot");
         await using var directory = await PackageDirectory.CreateAsync(fixture, writeObjects: false);
@@ -394,7 +448,7 @@ public class PublicationPackageTests
         var validator = new PublicationReadClientTests.ExtensionValidator("urn:example:required");
 
         var error = await Assert.That(async () =>
-                await OpenAtomicPackageAsync(fixture, directory, openDirectory, [validator]))
+                await OpenAtomicPackageAsync(fixture, directory, openDirectory, [validator], requireAtomic: requireAtomic))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected provenance rejection.");
 
         await Assert.That(error.Code).IsEqualTo("atomic_capture_provenance_unsupported");
@@ -720,9 +774,8 @@ public class PublicationPackageTests
         {
             Reference = new PublicationVersionReference(sourceAccess, "/publications/source/snapshots/pinned/versions/manifest")
         };
-        var context = PublicationOpenRecord.Create(fixture.Context.Scope, fixture.ManifestDescriptor,
-            fixture.RegistryDescriptor, fixture.Context.Completeness,
-            sources: [new PublicationSnapshotSource(sourceAccess, sourceSnapshot)]);
+        var context = PublicationOpenRecordTests.ParseWithSource(fixture.Context.Scope, fixture.ManifestDescriptor,
+            fixture.RegistryDescriptor, fixture.Context.Completeness, new(sourceAccess, sourceSnapshot));
         var package = PublicationPackage.Create(context, fixture.Package.Objects);
         await using var directory = await PackageDirectory.CreateAsync(fixture, package);
 
@@ -821,7 +874,7 @@ public class PublicationPackageTests
                     new(reference with { Registry = new PublicationRegistryAccess("http",
                         "https://publisher.example.test", new Dictionary<string, string>()) }, "another.bin")]))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected duplicate reference rejection.");
-        await Assert.That(duplicateError.Code).IsEqualTo("duplicate_reference");
+        await Assert.That(duplicateError.Code).IsEqualTo("invalid_package");
     }
 
     [Test]
@@ -1045,6 +1098,36 @@ public class PublicationPackageTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task PackageDoesNotCoalesceDistinctLocalPathSpellings(bool matching)
+    {
+        var fixture = Fixture.Create(documentMatchesRegistry: matching);
+        await using var directory = await PackageDirectory.CreateAsync(fixture);
+        var package = PublicationPackage.Create(fixture.Context, fixture.Package.Objects.Select(item =>
+            item.Path == "objects/document.bin" ? item with { Path = "objects/REGISTRY.json" } : item).ToArray());
+        var error = await Assert.That(async () => await package.OpenSnapshotAsync(directory.PackagePath))
+            .Throws<PublicationException>();
+        await Assert.That(error!.Code).IsEqualTo(OperatingSystem.IsWindows() ? "invalid_package" : "unavailable");
+    }
+
+    [Test]
+    public async Task PackageRejectsUnrepresentablePortableFileNamesSeparatelyFromMissingObjects()
+    {
+        var fixture = Fixture.Create();
+        await using var directory = await PackageDirectory.CreateAsync(fixture);
+        foreach (var name in OperatingSystem.IsWindows() ? new[] { "NUL.bin", new string('x', 1024) + ".bin" }
+            : new[] { new string('x', 1024) + ".bin" })
+        {
+            var package = PublicationPackage.Create(fixture.Context, fixture.Package.Objects.Select(item =>
+                item.Path == "objects/document.bin" ? item with { Path = "objects/" + name } : item).ToArray());
+            var error = await Assert.That(async () => await package.OpenSnapshotAsync(directory.PackagePath))
+                .Throws<PublicationException>();
+            await Assert.That(error!.Code).IsEqualTo("unsupported_operation");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task SharedPackageFileRequiresOneByteIdentity(bool matching)
     {
         var fixture = Fixture.Create(documentMatchesRegistry: matching);
@@ -1109,12 +1192,12 @@ public class PublicationPackageTests
     private static ValueTask<PublicationOpenedSnapshot> OpenAtomicPackageAsync(Fixture fixture,
         PackageDirectory directory, bool openDirectory,
         IEnumerable<IPublicationExtensionValidator>? validators = null,
-        int maxDocumentBytes = 8 * 1024 * 1024, CancellationToken cancellationToken = default) =>
+        int maxDocumentBytes = 8 * 1024 * 1024, bool requireAtomic = true, CancellationToken cancellationToken = default) =>
         openDirectory
             ? PublicationPackage.OpenDirectoryAsync(directory.PackagePath, maxDocumentBytes: maxDocumentBytes, extensionValidators: validators,
-                requireAtomicSourceCapture: true, cancellationToken: cancellationToken)
+                requireAtomicSourceCapture: requireAtomic, cancellationToken: cancellationToken)
             : fixture.Package.OpenSnapshotAsync(directory.PackagePath, maxDocumentBytes: maxDocumentBytes, extensionValidators: validators,
-                requireAtomicSourceCapture: true, cancellationToken: cancellationToken);
+                requireAtomicSourceCapture: requireAtomic, cancellationToken: cancellationToken);
 
     private sealed class Fixture
     {
@@ -1291,9 +1374,8 @@ public class PublicationPackageTests
         var sourceDescriptor = new PublicationByteDescriptor(new(sourceAccess,
             "/publications/source/snapshots/" + new string('b', 64) + "/versions/manifest"),
             "sha256:" + new string('b', 64), 37);
-        var context = PublicationOpenRecord.Create(fixture.Context.Scope, fixture.ManifestDescriptor,
-            fixture.RegistryDescriptor, fixture.Context.Completeness,
-            sources: [new(sourceAccess, sourceDescriptor)]);
+        var context = PublicationOpenRecordTests.ParseWithSource(fixture.Context.Scope, fixture.ManifestDescriptor,
+            fixture.RegistryDescriptor, fixture.Context.Completeness, new(sourceAccess, sourceDescriptor));
         var package = PublicationPackage.Create(context, fixture.Package.Objects);
         await using var directory = await PackageDirectory.CreateAsync(fixture, package);
 

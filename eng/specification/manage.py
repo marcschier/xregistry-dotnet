@@ -357,7 +357,7 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
         for entry in source["files"]:
             if (
                 not isinstance(entry, dict)
-                or set(entry) != {"path", "bytes", "sha256", "kind", "owner"}
+                or set(entry) - {"retainedFrom"} != {"path", "bytes", "sha256", "kind", "owner"}
                 or not isinstance(entry["path"], str)
                 or "\\" in entry["path"]
                 or entry["path"].casefold() in paths
@@ -370,7 +370,13 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
                 or not re.fullmatch(r"[a-z][a-z0-9-]*", entry["owner"])
             ):
                 raise SpecificationError(f"Invalid successor file entry: {source_id}")
-            relative = f"{source_id}/{entry['path']}"
+            origin = entry.get("retainedFrom", source_id)
+            if "retainedFrom" in entry:
+                prior = records.get((origin, entry["path"])) if isinstance(origin, str) else None
+                if (not prior or "retainedFrom" in prior or prior["repository"] != source["repository"]
+                        or any(prior[key] != entry[key] for key in ("sha256", "bytes", "kind", "owner"))):
+                    raise SpecificationError("A retained successor file must match the earlier source exactly.")
+            relative = f"{origin}/{entry['path']}"
             contained(root / SUCCESSOR_CORPUS, relative)
             try:
                 verify_source(root / SUCCESSOR_CORPUS, relative, entry)
@@ -411,6 +417,8 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
         selected_keys.add(key)
         record = records[key]
         role = selection["role"]
+        if "retainedFrom" in record and (role != "review-only" or "selectedBlocks" in selection):
+            raise SpecificationError("A shared successor file cannot introduce a second clause identity.")
         if role == "normative":
             if record["kind"] != "normative" or record["path"] in normative_paths:
                 raise SpecificationError("Competing or non-normative successor selection.")
@@ -828,6 +836,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
     previous: dict[str, dict[str, Any]] = {}
     archives: list[dict[str, str]] = []
     previous_successor_hash = None
+    previous_semantic_hash = None
     semantic_reviewed = False
     records = source_records(lock)
     corrections, correction_hash = correction_snapshot(root, records)
@@ -854,6 +863,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
             raise SpecificationError("Invalid existing requirement ledger.")
         semantic_reviewed = old["semanticCoverageReviewed"]
         previous_successor_hash = old.get("successorsSha256")
+        previous_semantic_hash = old.get("semanticObligationsSha256")
         archives = old.get("supersededReviews", [])
         if not isinstance(archives, list):
             raise SpecificationError("Invalid superseded review inventory.")
@@ -869,6 +879,9 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
             path = contained(root, archive["file"])
             if not path.is_file() or sha256(path.read_bytes()) != archive["sha256"]:
                 raise SpecificationError("Superseded review archive is missing or changed.")
+            prior_inventory = read_json(path).get("semanticObligationsSha256")
+            if prior_inventory is not None:
+                archived_semantic_obligations(root, prior_inventory)
         corrections_changed = old.get("correctionsSha256") != correction_hash
         if semantic_reviewed and corrections_changed:
             raise SpecificationError("The corrected specification baseline changed; reset and repeat semantic coverage review explicitly.")
@@ -934,7 +947,10 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
                 row["source"]["role"] = "selected-clause"
             old = previous.pop(row["id"], None)
             if old is not None:
-                if old["source"] != row["source"] and old["review"]["status"] != "unreviewed":
+                promoted = (retire_superseded and row["source"]["role"] == "normative" and
+                            old["source"] == {**row["source"], "role": "selected-clause"} and
+                            all(old[key] == row[key] for key in ("text", "owner", "strengths")))
+                if not promoted and old["source"] != row["source"] and old["review"]["status"] != "unreviewed":
                     raise SpecificationError(f"Reviewed successor source changed: {row['id']}")
                 row["review"] = old["review"]
                 row["implementation"] = old["implementation"]
@@ -948,9 +964,22 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
             row["implementation"] = old["implementation"]
         rows.append(row)
     if previous and retire_superseded:
-        candidates = {source["file"]: source for source in successors
-                      if source["role"] == "review-only" or "excludedBlocks" in source}
+        candidates = {source["file"]: source for source in successors if "retainedFrom" not in source
+                      and (source["role"] == "review-only" or "excludedBlocks" in source)}
         extracted_sources: dict[str, dict[str, Any]] = {}
+        retired_semantics = {}
+        if any("-semantic-" in row_id for row_id in previous):
+            inventory = archived_semantic_obligations(root, previous_semantic_hash)
+            retained = dict(semantic_sources)
+            for source in candidates.values():
+                if source["kind"] != "normative" or not any(item["path"] == source["file"] for item in inventory):
+                    continue
+                provenance = {key: source[key] for key in ("sha256", "repository", "commit", "status", "sourceId")}
+                retained[source["file"]] = (
+                    verify_source(root, source["file"], source),
+                    {**provenance, "role": "normative", "path": source["file"], "originalPath": source["path"]},
+                    source["owner"], set())
+            retired_semantics = {row["id"]: row for row in semantic_requirement_rows(inventory, retained)}
         for old in previous.values():
             source = candidates.get(old["source"]["path"])
             span = (old["source"].get("firstLine"), old["source"].get("lastLine"))
@@ -962,7 +991,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
                     source["file"], verify_source(root, source["file"], source).decode("utf-8"),
                     source["sha256"], source["owner"])
                 extracted_sources[source["file"]] = {row["id"]: row for row in extracted}
-            original = extracted_sources[source["file"]].get(old["id"])
+            original = extracted_sources[source["file"]].get(old["id"]) or retired_semantics.get(old["id"])
             expected_source = {
                 **(original["source"] if original is not None else {}),
                 **{key: source[key] for key in ("repository", "commit", "status", "sourceId")},
@@ -975,6 +1004,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
         verify_correction_manifest(root, correction_hash)
         archive_bytes = encoded({
             "schemaVersion": 1, "successorsSha256": previous_successor_hash,
+            **({"semanticObligationsSha256": previous_semantic_hash} if retired_semantics else {}),
             "requirements": list(previous.values()),
         })
         digest = sha256(archive_bytes)
@@ -1008,6 +1038,17 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
     if archives:
         result["supersededReviews"] = archives
     return result
+
+
+def archived_semantic_obligations(root: Path, digest: str | None) -> list[dict[str, Any]]:
+    if not isinstance(digest, str) or not HASH.fullmatch(digest):
+        raise SpecificationError("Missing previous supplemental obligation digest.")
+    inventory = read_verified_json(
+        contained(root, f"tests/Conformance/Reviews/{digest}.semantic.json"),
+        digest, "The superseded supplemental inventory is missing or changed.")
+    if not isinstance(inventory, list) or not all(isinstance(row, dict) and "path" in row for row in inventory):
+        raise SpecificationError("Invalid superseded supplemental inventory.")
+    return inventory
 
 
 def render_report(ledger: dict[str, Any], lock: dict[str, Any]) -> bytes:
@@ -1047,8 +1088,8 @@ def render_report(ledger: dict[str, Any], lock: dict[str, Any]) -> bytes:
             "The successor manifest in `eng/specification/successors.json` identifies",
             "the repository, immutable commit, exact file bytes and composition role.",
             "`eng/specification/scope.json` and `eng/specification-lock.json` pin its",
-            "hash. PR #715 and #716 inputs remain review-only where PR #571 supplies",
-            "the selected draft; they are not competing active requirements.", "",
+            "hash. The API and Media Endpoint drafts come from PRs #715 and #716.",
+            "The OpenUSD model comes from #571 and the HTTP view indicators from #873.", "",
             "Run `python eng\\specification\\freeze_successors.py` to reacquire the",
             "explicitly pinned sources. It refuses to overwrite changed evidence.",
             "Ordinary `verify`, `generate` and `check` operations use retained bytes",
@@ -1272,14 +1313,21 @@ def report_semantic_review_gaps(root: Path, ledger: dict[str, Any], lock: dict[s
         print("Awaiting implementation by owner: " + ", ".join(owners), file=sys.stderr)
 
 
-def check_native_release_matrix(root: Path, cells: list[tuple[str, str, Path]], ledger_sha256: str) -> None:
+def check_native_release_matrix(root: Path, cells: list[tuple[str, str, Path]], ledger_sha256: str,
+                                supplemental_cells: list[tuple[str, str, Path]] | None = None) -> None:
     expected = {(framework, rid) for framework in FRAMEWORKS for rid in RIDS}
     if len(cells) != len(expected) or {(framework, rid) for framework, rid, _ in cells} != expected:
         raise SpecificationError("Release evidence needs exactly one native run for each framework and RID.")
+    if not supplemental_cells or len(supplemental_cells) != len(expected) or {
+        (framework, rid) for framework, rid, _ in supplemental_cells
+    } != expected:
+        raise SpecificationError("Release evidence needs exactly one supplemental run for each framework and RID.")
     command = [sys.executable, str(root / "eng" / "run_native_suites.py"),
                "verify-observed-matrix", "--require-requirement-coverage", "--expected-ledger-sha256", ledger_sha256]
     for framework, rid, run in cells:
         command.extend(("--cell", framework, rid, str(run.resolve())))
+    for framework, rid, run in supplemental_cells:
+        command.extend(("--supplemental-cell", framework, rid, str(run.resolve())))
     result = subprocess.run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", check=False,
                             env=os.environ | {"PYTHONIOENCODING": "utf-8"})
     if result.returncode:
@@ -1288,7 +1336,10 @@ def check_native_release_matrix(root: Path, cells: list[tuple[str, str, Path]], 
 
 
 def release_check(root: Path, ledger: dict[str, Any], *, alpha: bool = False,
-                  native_cells: list[tuple[str, str, Path]] | None = None) -> None:
+                  native_cells: list[tuple[str, str, Path]] | None = None,
+                  supplemental_cells: list[tuple[str, str, Path]] | None = None) -> None:
+    if supplemental_cells is not None and native_cells is None:
+        raise SpecificationError("Supplemental native evidence requires the generic matrix.")
     if ledger.get("semanticCoverageReviewed") is not True and not alpha:
         raise SpecificationError("Semantic coverage review is incomplete.")
     rows = ledger.get("requirements")
@@ -1320,7 +1371,7 @@ def release_check(root: Path, ledger: dict[str, Any], *, alpha: bool = False,
     if applicable_count == 0:
         raise SpecificationError("A stable release requires at least one applicable selected requirement.")
     if native_cells is not None:
-        check_native_release_matrix(root, native_cells, sha256(encoded(ledger)))
+        check_native_release_matrix(root, native_cells, sha256(encoded(ledger)), supplemental_cells)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1333,6 +1384,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Release only: apply stable qualification checks even to an alpha version.")
     parser.add_argument("--native-cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "RUN"),
                         help="Strict release only: verify a detached, retained native suite cell.")
+    parser.add_argument("--supplemental-cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "RUN"),
+                        help="Strict release only: verify the separate OPC UA and sample suites.")
     args = parser.parse_args(argv)
     try:
         if args.retire_superseded and args.operation != "generate":
@@ -1341,6 +1394,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SpecificationError("--strict requires release.")
         if args.native_cell is not None and not (args.operation == "release" and args.strict):
             raise SpecificationError("--native-cell requires release --strict.")
+        if args.supplemental_cell is not None and args.native_cell is None:
+            raise SpecificationError("--supplemental-cell requires --native-cell.")
         if args.operation == "import":
             if args.snapshot is None:
                 raise SpecificationError("Import requires --snapshot.")
@@ -1369,7 +1424,10 @@ def main(argv: list[str] | None = None) -> int:
                 ]
                 if not alpha and ledger["semanticCoverageReviewed"] is not True:
                     report_semantic_review_gaps(ROOT, ledger, lock)
-                release_check(ROOT, ledger, alpha=alpha, native_cells=cells)
+                supplemental = None if args.supplemental_cell is None else [
+                    (framework, rid, Path(run)) for framework, rid, run in args.supplemental_cell
+                ]
+                release_check(ROOT, ledger, alpha=alpha, native_cells=cells, supplemental_cells=supplemental)
         successor_count = lock.get("successorInventory", {}).get("pinnedFiles", 0)
         print(
             f"Specification {args.operation}: {lock['fileCount']} historical and "

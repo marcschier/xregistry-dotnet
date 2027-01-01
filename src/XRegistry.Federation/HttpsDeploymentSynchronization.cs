@@ -78,7 +78,7 @@ internal sealed class HttpsDeploymentSynchronization(HttpsDeploymentClient clien
         foreach (var item in captured)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (item.Target is not { Kind: RegistryPathKind.Version, IsDetails: false } target ||
+            if (item.Target is not { Kind: RegistryPathKind.Version, HasView: false } target ||
                 !targets.Add(RegistryPath.ForVersion(target.GroupType!, target.GroupId!, target.ResourceType!,
                     target.ResourceId!, target.VersionId!).ToXid()) ||
                 !mappings.Add(DeploymentRequest.Opaque(item.MappingId, 128, "/mapping")) ||
@@ -215,7 +215,7 @@ internal sealed class HttpsDeploymentSynchronization(HttpsDeploymentClient clien
         new(item, error.Code switch
         {
             "policy_denied" or "unsupported_operation" or "validation_error" => HttpsDeploymentSyncStatus.Blocked,
-            "limit_exceeded" or "offset_mismatch" or "conflict" => HttpsDeploymentSyncStatus.Retryable,
+            "limit_exceeded" or "offset_mismatch" or "conflict" or "unavailable" => HttpsDeploymentSyncStatus.Retryable,
             _ => HttpsDeploymentSyncStatus.Review
         }, Rejection: error);
 }

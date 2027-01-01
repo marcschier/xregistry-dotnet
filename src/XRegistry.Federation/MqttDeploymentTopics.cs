@@ -14,12 +14,8 @@ internal sealed record MqttDeploymentTopics(string BrokerIdentity, string Reques
 
     internal static string BrokerEndpointIdentity(Uri broker)
     {
-        ArgumentNullException.ThrowIfNull(broker);
-        if (!CatalogBindingSyntax.IsMqttTlsEndpoint(broker))
-        {
-            throw new ArgumentException("Expected a credential-free MQTT TLS broker endpoint.", nameof(broker));
-        }
-        return new UriBuilder("mqtts", broker.IdnHost, broker.Port < 0 ? 8883 : broker.Port).Uri.GetLeftPart(UriPartial.Authority);
+        var address = MqttTlsConnection.BrokerAddress(broker);
+        return new UriBuilder("mqtts", address.Host, address.Port).Uri.GetLeftPart(UriPartial.Authority);
     }
 
     internal void Validate()

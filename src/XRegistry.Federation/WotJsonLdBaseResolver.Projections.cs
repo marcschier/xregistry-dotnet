@@ -385,7 +385,7 @@ public static partial class WotJsonLdBaseResolver
         ArgumentNullException.ThrowIfNull(contexts);
         if (!Enum.IsDefined(sourceKind)) { throw new ArgumentOutOfRangeException(nameof(sourceKind)); }
         var root = ReadProjectionDocument(document, budget, token);
-        var documentBase = JsonLdDocumentBase(document, documentUri, budget, token);
+        var documentBase = ReferenceBase(document, root, sourceKind, ref documentUri, budget, token);
         var warned = false;
         var contextSource = new CapturedContextSource(contexts, budget, token, _ => warned = true);
         var authored = new List<ExpandedAuthoredMember>();

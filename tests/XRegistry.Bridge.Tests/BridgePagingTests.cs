@@ -20,6 +20,32 @@ namespace XRegistry.Bridge.Tests;
 public class BridgePagingTests
 {
     [Test]
+    public async Task MixedPagesExposeOnlyTheSelectedMembersAndTheirWinningSources()
+    {
+        var one = new ControlledSource("one", "v1", ["a", "b"]);
+        var two = new ControlledSource("two", "v2", ["b", "c"]);
+        await using var app = await BridgeFixture.StartAsync([one.Registration(), two.Registration()], PagingOptions);
+        using var client = BridgeFixture.Client(app);
+        using var first = await client.GetAsync("/registry/dirs/g/files?limit=2");
+        var origins = Origins(first);
+        await Assert.That(origins.EnumerateObject().Count()).IsEqualTo(2);
+        await Assert.That(origins.GetProperty("/dirs/g/files/a").GetProperty("source").GetString()).IsEqualTo("one");
+        await Assert.That(origins.GetProperty("/dirs/g/files/b").GetProperty("source").GetString()).IsEqualTo("one");
+        using var second = await client.GetAsync(Next(first).PathAndQuery);
+        var last = Origins(second).EnumerateObject().Single();
+        await Assert.That(last.Name).IsEqualTo("/dirs/g/files/c");
+        await Assert.That(last.Value.GetProperty("source").GetString()).IsEqualTo("two");
+        await Assert.That(last.Value.GetProperty("binding").GetString()).IsEqualTo("http");
+        await Assert.That(last.Value.GetProperty("revision").ValueKind).IsEqualTo(JsonValueKind.Null);
+        using var filtered = await client.GetAsync("/registry/dirs/g/files?filter=fileid%3Dc");
+        await Assert.That(Origins(filtered).GetRawText()).IsEqualTo(Origins(second).GetRawText());
+        await Assert.That(Origins(filtered).GetRawText()).DoesNotContain("https://");
+
+        static JsonElement Origins(HttpResponseMessage response) =>
+            RegistryJson.Parse(response.Headers.GetValues("X-Bridge-Origins").Single()).RootElement;
+    }
+
+    [Test]
     public async Task PagesFreezeSelectedBytesAndDoNotReopenSources()
     {
         var source = new ControlledSource("one", "v1", ["a", "b", "c"]);
@@ -29,7 +55,7 @@ public class BridgePagingTests
         };
         await using var app = await BridgeFixture.StartAsync([source.Registration()], options);
         using var client = BridgeFixture.Client(app);
-        using var first = await client.GetAsync("/registry/dirs/g/files?limit=1&sort=fileid%3Ddesc&doc&inline=versions");
+        using var first = await client.GetAsync("/registry/dirs/g/files$doc?limit=1&sort=fileid%3Ddesc&inline=versions");
         await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var metadata = await BridgeFixture.Json(first);
         await Assert.That(string.Join(",", metadata.EnumerateObject().Select(property => property.Name))).IsEqualTo("c");
@@ -80,7 +106,7 @@ public class BridgePagingTests
         await Assert.That(otherCaller.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         await Assert.That((await BridgeFixture.Json(otherCaller)).GetProperty("code").GetString()).IsEqualTo("bad_cursor");
         user = "first";
-        using var changedView = await client.GetAsync(next.PathAndQuery + "&doc");
+        using var changedView = await client.GetAsync(next.AbsolutePath + "$doc" + next.Query);
         await Assert.That(changedView.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         using var addedUnknown = await client.GetAsync(next.PathAndQuery + "&native=oci");
         await Assert.That(addedUnknown.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
@@ -220,8 +246,8 @@ public class BridgePagingTests
         await Assert.That(exact.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await BridgeFixture.Json(exact)).EnumerateObject().Count()).IsEqualTo(2);
         var links = RegistryHttpLink.Parse(exact.Headers.GetValues("Link"));
-        await Assert.That(links.Where(link => !link.HasRelation("xregistry-root")).SelectMany(link => link.Relations).ToArray())
-            .IsEquivalentTo(["self"]);
+        await Assert.That(links.Where(link => !link.HasRelation("xregistry-root")).SelectMany(link => link.Relations).Single())
+            .IsEqualTo("self");
         var exactSelf = links.Single(link => link.HasRelation("self"));
         await Assert.That(exactSelf.Parameters["count"]).IsEqualTo("2");
         await Assert.That(exactSelf.Parameters["offset"]).IsEqualTo("0");
@@ -232,8 +258,8 @@ public class BridgePagingTests
         using var empty = await client.GetAsync("/registry/dirs/g/files?filter=excludeall&limit=1");
         await Assert.That((await BridgeFixture.Json(empty)).EnumerateObject().Count()).IsEqualTo(0);
         var emptyLinks = RegistryHttpLink.Parse(empty.Headers.GetValues("Link"));
-        await Assert.That(emptyLinks.Where(link => !link.HasRelation("xregistry-root")).SelectMany(link => link.Relations).ToArray())
-            .IsEquivalentTo(["self"]);
+        await Assert.That(emptyLinks.Where(link => !link.HasRelation("xregistry-root")).SelectMany(link => link.Relations).Single())
+            .IsEqualTo("self");
         var emptySelf = emptyLinks.Single(link => link.HasRelation("self"));
         await Assert.That(emptySelf.Parameters["count"]).IsEqualTo("0");
         await Assert.That(emptySelf.Parameters.ContainsKey("offset")).IsFalse();
@@ -502,12 +528,13 @@ public class BridgePagingTests
         await using var app = await BridgeFixture.StartAsync([source.Registration()], PagingOptions with
         {
             PublicRoot = new Uri("https://" + new string('x', 30) + ".bridge.example/registry"),
-            MaxHeaderBytes = 1024,
+            MaxHeaderBytes = 1140,
             PagingLimits = new BridgePagingLimits { MaxCaptures = 1 }
         });
         using var client = BridgeFixture.Client(app);
         using var oversized = await client.GetAsync("/registry/dirs/g/files?limit=1");
         await Assert.That(oversized.StatusCode).IsEqualTo(HttpStatusCode.RequestEntityTooLarge);
+        await Assert.That(oversized.Headers.Contains("X-Bridge-Origins")).IsFalse();
         await Assert.That((await BridgeFixture.Json(oversized)).GetProperty("code").GetString()).IsEqualTo("too_large");
         var errorLinks = RegistryHttpLink.Parse(oversized.Headers.GetValues("Link"));
         await Assert.That(errorLinks.Any(link => link.HasRelation("self") || link.HasRelation("next"))).IsFalse();
@@ -606,7 +633,7 @@ public class BridgePagingTests
         });
         using var client = BridgeFixture.Client(app);
         var names = new List<string>();
-        string? target = "/registry/dirs/g/files?doc&inline=meta,versions&limit=10";
+        string? target = "/registry/dirs/g/files$doc?inline=meta,versions&limit=10";
         var pageCount = 0;
         for (; target is not null && pageCount <= 7; pageCount++)
         {

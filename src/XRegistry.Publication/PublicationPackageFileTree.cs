@@ -88,6 +88,12 @@ internal sealed partial class PublicationPackageFileTree : IDisposable
                 relative = relative.Length == 0 ? parts[index] : relative + "/" + parts[index];
                 if (OperatingSystem.IsWindows())
                 {
+                    var name = Path.GetFileNameWithoutExtension(parts[index]).ToUpperInvariant();
+                    if (parts[index].Length > 255 || name is "CON" or "AUX" or "PRN" or "NUL" ||
+                        name.Length == 4 && name[..3] is "COM" or "LPT" && name[3] is >= '1' and <= '9')
+                    {
+                        throw Unrepresentable(relative);
+                    }
                     path = Path.Combine(path, parts[index]);
                     file = OpenWindows(path, directory, relative);
                     canonicalPath = Path.Combine(canonicalPath!, parts[index]);
@@ -213,6 +219,7 @@ internal sealed partial class PublicationPackageFileTree : IDisposable
         {
             var error = Marshal.GetLastPInvokeError();
             handle.Dispose();
+            if (error == 206) { throw Unrepresentable(relativePath); } // ERROR_FILENAME_EXCED_RANGE
             if (error is 2 or 3)
             {
                 throw new FileNotFoundException("The package object is absent.");
@@ -260,6 +267,7 @@ internal sealed partial class PublicationPackageFileTree : IDisposable
         if (descriptor < 0)
         {
             var error = Marshal.GetLastPInvokeError();
+            if (error == 36) { throw Unrepresentable(relativePath); } // ENAMETOOLONG
             if (error == 2)
             {
                 throw new FileNotFoundException("The package object is absent.");
@@ -338,6 +346,9 @@ internal sealed partial class PublicationPackageFileTree : IDisposable
 
         return Path.TrimEndingDirectorySeparator(actual);
     }
+
+    private static PublicationException Unrepresentable(string path) =>
+        PublicationJson.Error("unsupported_operation", path, "The host cannot represent the package path.");
 
     private static PublicationException PathEscape(string path, string message) =>
         PublicationJson.Error("path_escape", path, message);

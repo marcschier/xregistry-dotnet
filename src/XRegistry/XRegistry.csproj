@@ -5,12 +5,14 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>XRegistry</PackageId>
+    <PackageLicenseExpression>MIT AND Unicode-3.0</PackageLicenseExpression>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="XRegistry.Bindings.Oci" />
     <InternalsVisibleTo Include="XRegistry.Bindings.OpcUa" />
     <InternalsVisibleTo Include="XRegistry.Bindings.OpcUa.Server" />
     <InternalsVisibleTo Include="XRegistry.Client" />
+    <InternalsVisibleTo Include="XRegistry.Core.Tests" />
     <InternalsVisibleTo Include="XRegistry.Federation" />
     <InternalsVisibleTo Include="XRegistry.Models" />
     <InternalsVisibleTo Include="XRegistry.Publication" />
@@ -18,6 +20,10 @@
     <InternalsVisibleTo Include="XRegistry.Validation" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Unicode 17.0.0, SHA-256 ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183 -->
+    <EmbeddedResource Include="Unicode\CaseFolding-17.0.0.txt" LogicalName="XRegistry.Unicode.CaseFolding-17.0.0.txt" />
+    <EmbeddedResource Include="Unicode\LICENSE.txt" LogicalName="XRegistry.Unicode.LICENSE.txt" />
+    <None Include="Unicode\LICENSE.txt" Pack="true" PackagePath="licenses\Unicode-3.0.txt" />
     <None Remove="buildTransitive\**\*" />
     <None Include="buildTransitive\XRegistry.targets" Pack="true" PackagePath="buildTransitive\" />
     <None Include="buildTransitive\XRegistry.System.Text.Json.net8.xml" Pack="true" PackagePath="buildTransitive\" />

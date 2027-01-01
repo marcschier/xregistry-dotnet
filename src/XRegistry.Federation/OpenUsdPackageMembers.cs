@@ -19,6 +19,36 @@ public static class OpenUsdPackageMembers
         ".m4a", ".mp3", ".wav"
     };
 
+    /// <summary>Checks a separately published member against its captured package before publication.
+    /// Each digest applies to its own document. This does not change package-first consumer lookup.</summary>
+    public static async ValueTask VerifyPublicationAsync(OpenUsdAcquiredArtifact package, OpenUsdAcquiredArtifact member,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        ArgumentNullException.ThrowIfNull(member);
+        cancellationToken.ThrowIfCancellationRequested();
+        budget ??= new();
+        budget.ChargeWork(2L + package.Version.VersionXid.Length + member.Version.VersionXid.Length);
+        var outer = RegistryPath.Parse(package.Version.VersionXid);
+        var inner = RegistryPath.Parse(member.Version.VersionXid);
+        if (outer.Kind != RegistryPathKind.Version || inner.Kind != RegistryPathKind.Version ||
+            outer.HasView || inner.HasView || outer.GroupType != inner.GroupType || outer.GroupId != inner.GroupId ||
+            outer.ResourceType != inner.ResourceType ||
+            OpenUsdDeclaredClosure.NormalizeIdentifier(member.Version.AssetIdentifier, budget, cancellationToken) != member.Version.AssetIdentifier ||
+            string.Equals(outer.ResourceId!.Value, inner.ResourceId!.Value, StringComparison.OrdinalIgnoreCase))
+        {
+            throw FederationJson.Invalid("The package and member must be distinct exact artifacts in one Group.");
+        }
+        OpenUsdDeclaredClosure.ChargeAndVerifySuppliedArtifact(member, budget, cancellationToken);
+        var extracted = await ReadAsync(package, member.Version.AssetIdentifier, budget, cancellationToken).ConfigureAwait(false);
+        if (extracted.Length == member.Document.Length) { budget.ChargeWork(extracted.Length); }
+        if (!extracted.ExactBytes.SequenceEqual(member.Document.ExactBytes))
+        {
+            throw new FederationException(FederationErrorCode.IntegrityError,
+                "The published OpenUSD member differs from the selected package entry.");
+        }
+    }
+
     /// <summary>Reads one member, including through nested USDZ entries, from a declared-closure package.</summary>
     /// <remarks>This checks USDZ ZIP storage, alignment and supported file extensions, not embedded content or native composition.
     /// Member checksum verification counts the member's size against the shared work budget.

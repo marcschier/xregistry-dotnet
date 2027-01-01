@@ -14,6 +14,61 @@ namespace XRegistry.Oci.Tests;
 public class OciPublicationTests
 {
     [Test]
+    [Arguments("offline", 99)]
+    [Arguments("linked", 98)]
+    public async Task CopyPreservesOnlySelectedContainmentBytesThroughDistribution(string reference, int count)
+    {
+        var tree = MemoryLayout.Load();
+        OciSnapshotPackage copy;
+        await using (var snapshot = await OciSnapshot.OpenLayoutAsync(tree, reference))
+        {
+            copy = await snapshot.CreateCopyAsync();
+        }
+        var expected = reference == "offline" ? OciBootstrapTests.Offline : OciBootstrapTests.Linked;
+        await Assert.That(copy.RootDigest).IsEqualTo(expected);
+        await Assert.That(tree.Reads.Count).IsEqualTo(count + 2);
+        await Assert.That(copy.Objects.Count).IsEqualTo(count);
+        await Assert.That(copy.Objects.Count(item => item.MediaType == GraphFixture.Index)).IsEqualTo(44);
+        await Assert.That(copy.Objects.Count(item => item.MediaType == GraphFixture.Config)).IsEqualTo(25);
+        using var handler = new PublicationHandler();
+        using var http = new HttpClient(handler);
+        var repository = OciRepository.Parse("oci://registry.example.org/team/catalog");
+        using var destination = new OciDistributionClient(repository, http, new RegistryHttpConnectionPolicy(repository.Origin));
+        await copy.PublishAsync(destination, "release");
+        await Assert.That(handler.CommittedDigest).IsEqualTo(expected);
+        await Assert.That(handler.Objects.Count).IsEqualTo(count);
+        var copied = new MemoryLayout();
+        foreach (var pair in handler.Objects)
+        {
+            var path = "blobs/sha256/" + pair.Key.Item2[7..];
+            await Assert.That(tree.Files[path].AsSpan().SequenceEqual(pair.Value)).IsTrue();
+            copied.Files.Add(path, pair.Value);
+        }
+        await Assert.That(copied.Files.Values.Any(bytes => bytes.Length == 0)).IsTrue();
+        copied.Files.Add("oci-layout", tree.Files["oci-layout"]);
+        using var entry = copy.CreateLayoutEntryPoint("returned").OpenRead();
+        using var buffer = new MemoryStream();
+        await entry.CopyToAsync(buffer);
+        copied.Files.Add("index.json", buffer.ToArray());
+        await using var reopened = await OciSnapshot.OpenLayoutAsync(copied, "returned");
+        await Assert.That(await reopened.ValidateAsync()).IsEqualTo(copy.Validation);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CopyRejectsMissingOrCorruptOpaqueDescendantBeforePublication(bool corrupt)
+    {
+        var tree = MemoryLayout.Load();
+        await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+        var path = "blobs/sha256/" + GraphFixture.Binary;
+        if (corrupt) { tree.Files[path][0] ^= 1; }
+        else { tree.Files.Remove(path); }
+        await Check.Error(() => snapshot.CreateCopyAsync().AsTask(),
+            corrupt ? FederationErrorCode.IntegrityError : FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
     [Arguments("mounted")]
     [Arguments("fallback")]
     [Arguments("missing-digest")]

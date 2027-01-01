@@ -69,6 +69,44 @@ public class RegistryCrossReferenceConstraintTests
     }
 
     [Test]
+    public async Task RetargetingChecksEveryVersionAndRetainsTheOriginalAliasOnFailure()
+    {
+        var engine = Create(ConstrainedModel(equals: true));
+        await Seed(engine, "red");
+        await Send(engine, RegistryAction.Replace, "/b/g/rs/alias", """{"meta":{"xref":"/a/g/rs/target"}}""");
+        await Send(engine, RegistryAction.Replace, "/a/g/rs/other", """{"color":"blue"}""");
+        await Send(engine, RegistryAction.Post, "/a/g/rs/other", """{"color":"red"}""");
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/b/g/rs/alias/meta",
+            """{"xref":"/a/g/rs/other"}"""), "constraint_failure");
+        var meta = (await Send(engine, RegistryAction.Read, "/b/g/rs/alias/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("xref").GetString()).IsEqualTo("/a/g/rs/target");
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task UnreadableAliasStillConstrainsATargetVersionBeforePruning(bool equals)
+    {
+        var model = JsonNode.Parse(ConstrainedModel(equals))!;
+        var resource = model["groups"]!["a"]!["resources"]!["rs"]!;
+        resource["maxversions"] = 1;
+        resource["versionmode"] = "createdat";
+        resource["singleversionroot"] = true;
+        var policy = new ReadPolicy();
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model.ToJsonString(), store, policy);
+        await Seed(engine, "red");
+        await Send(engine, RegistryAction.Replace, "/b/g/rs/alias", """{"meta":{"xref":"/a/g/rs/target"}}""");
+        policy.DenyReferringGroup = true;
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/a/g/rs/target/versions/old",
+            """{"color":"blue","createdat":"2000-01-01T00:00:00Z"}"""), "constraint_failure");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find("/a/g/rs/target/versions/old")).IsNull();
+    }
+
+    [Test]
     public async Task APreviouslyDanglingAliasConstrainsTheTargetsLaterCreation()
     {
         var engine = Create(ConstrainedModel(equals: false));
@@ -202,6 +240,32 @@ public class RegistryCrossReferenceConstraintTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplacementModelCannotSplitAnImportedAliasType(bool constrained)
+    {
+        var model = JsonNode.Parse(ConstrainedModel(equals: false))!;
+        var referring = model["groups"]!["b"]!.AsObject();
+        if (!constrained) { referring.Remove("constraints"); }
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model.ToJsonString(), store);
+        await Seed(engine, "red");
+        const string alias = "/b/g/rs/alias";
+        await Send(engine, RegistryAction.Replace, alias, """{"meta":{"xref":"/a/g/rs/target"}}""");
+        var beforeModel = (await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var before = await store.ReadSnapshotAsync();
+        referring.Remove("ximportresources");
+        referring["resources"] = model["groups"]!["a"]!["resources"]!.DeepClone();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", model.ToJsonString()), "model_compliance_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        await Assert.That((await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText()).IsEqualTo(beforeModel);
+        await Assert.That((await Send(engine, RegistryAction.Read, alias)).Metadata!.RootElement.GetProperty("color").GetString()).IsEqualTo("red");
+    }
+
+    [Test]
     public async Task InstanceOnlyAndReplacementModelConstraintsAlsoValidateExistingAliases()
     {
         var initial = JsonNode.Parse(ConstrainedModel(equals: false))!;
@@ -328,7 +392,7 @@ public class RegistryCrossReferenceConstraintTests
     }
 
     [Test]
-    public async Task ExplicitApiAliasGroupEqualsUsesCoreCaseSensitiveComparison()
+    public async Task ExplicitApiAliasGroupEqualsFoldsBothInitialAndUpdatedTargetValues()
     {
         var model = JsonNode.Parse(ApiAliasModel)!;
         model["groups"]!["source"]!["resources"]!["apis"]!["attributes"] = new JsonObject
@@ -343,28 +407,20 @@ public class RegistryCrossReferenceConstraintTests
         var engine = Create(model.ToJsonString(), store);
         await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", """{"format":"openapi/3.1"}""");
         await Send(engine, RegistryAction.Replace, "/apigroups/g", """{"format":"OpenAPI/3.1"}""");
-        using var beforeAlias = await store.ReadSnapshotAsync();
-
-        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
-            """{"meta":{"xref":"/source/g/apis/target"}}"""), "constraint_failure");
-
-        using var afterAlias = await store.ReadSnapshotAsync();
-        await Assert.That(afterAlias.Generation).IsEqualTo(beforeAlias.Generation);
-        await Assert.That(afterAlias.Find("/apigroups/g/apis/alias")).IsNull();
-        await Send(engine, RegistryAction.Patch, "/source/g/apis/target/versions/v1", """{"format":"OpenAPI/3.1"}""");
         await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
             """{"meta":{"xref":"/source/g/apis/target"}}""");
+        await Send(engine, RegistryAction.Patch, "/source/g/apis/target/versions/v1", """{"format":"OPENAPI/3.1"}""");
         using var beforeUpdate = await store.ReadSnapshotAsync();
 
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/source/g/apis/target/versions/v1",
-            """{"format":"openapi/3.1"}"""), "constraint_failure");
+            """{"format":"openapi/3.0"}"""), "constraint_failure");
 
         using var afterUpdate = await store.ReadSnapshotAsync();
         await Assert.That(afterUpdate.Generation).IsEqualTo(beforeUpdate.Generation);
         var target = (await Send(engine, RegistryAction.Read, "/source/g/apis/target/versions/v1")).Metadata!.RootElement;
         var alias = (await Send(engine, RegistryAction.Read, "/apigroups/g/apis/alias/versions/v1")).Metadata!.RootElement;
-        await Assert.That(target.GetProperty("format").GetString()).IsEqualTo("OpenAPI/3.1");
-        await Assert.That(alias.GetProperty("format").GetString()).IsEqualTo("OpenAPI/3.1");
+        await Assert.That(target.GetProperty("format").GetString()).IsEqualTo("OPENAPI/3.1");
+        await Assert.That(alias.GetProperty("format").GetString()).IsEqualTo("OPENAPI/3.1");
     }
 
     [Test]

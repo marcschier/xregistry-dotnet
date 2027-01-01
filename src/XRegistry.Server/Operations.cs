@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Claims;
+using System.Text.Json;
 
 namespace XRegistry.Server;
 
@@ -110,6 +111,15 @@ public sealed record RegistryOperation
     internal string? WotClosureFingerprint { get; init; }
     internal WotPublicationPrecondition? WotPublicationPrecondition { get; init; }
     internal RegistryDeploymentCommit? DeploymentCommit { get; init; }
+    internal uint? OpcUaDeleteEpoch { get; init; }
+    internal uint? OpcUaWriteEpoch { get; init; }
+    internal bool OpcUaLabelUpdate { get; init; }
+    internal bool CaptureLocalDocument { get; init; }
+    internal RegistryDocumentPin? ExpectedDocument { get; init; }
+    internal RegistryNativeCreation? NativeCreation { get; init; }
+    internal Func<string, bool>? IsProjectedLabelKey { get; init; }
+    internal Func<RegistryJson, RegistryJson>? ApplyNativeChanges { get; init; }
+    internal Action<string>? ValidateNativeTimestamp { get; init; }
 }
 
 /// <summary>A request-scoped lifetime shared across host authorization, route description, execution and cleanup.</summary>
@@ -133,16 +143,20 @@ public sealed class RegistryOperationContext
     public ClaimsPrincipal Caller { get; }
     /// <summary>Gets the optional host-owned scope retained through the complete request operation.</summary>
     public IRegistryRequestScope? RequestScope { get; init; }
-    /// <summary>Rejects relative external Document references when preparing a redirect.</summary>
+    /// <summary>Rejects relative external Document references on submission and when preparing a redirect.</summary>
     public bool RequireAbsoluteDocumentRedirect { get; init; }
     /// <summary>Keeps the separate Document in a Document-address response even when doc metadata is requested.</summary>
     /// <remarks>The returned Document is not also inlined into the accompanying metadata.</remarks>
     public bool SeparateDocumentResponse { get; init; }
     internal bool CaptureInlineDocumentDigests { get; init; }
+    internal bool Base64InlineNullBytes { get; init; }
     internal bool CaptureNestedDescriptorMetadata { get; init; }
     /// <summary>Gets an optional trusted encoder for unqualified metadata navigation in the response.</summary>
     /// <remarks>Does not change external Document references, creation results, or query-bearing collection links.</remarks>
     public Func<RegistryPath, string>? EncodeReadNavigation { get; init; }
+
+    /// <summary>Encodes local document navigation when the binding uses a separate document route, as MQTT does.</summary>
+    public Func<RegistryPath, string>? EncodeDocumentNavigation { get; init; }
     /// <summary>Gets an optional trusted response projection of enabled or offered capabilities for the binding.</summary>
     /// <remarks>The Boolean is true for offered capabilities. This does not change validation or persisted capabilities.</remarks>
     public Func<RegistryJson, bool, RegistryJson>? ProjectReadCapabilities { get; init; }
@@ -168,6 +182,11 @@ public enum RegistryResultKind
     SeeOther
 }
 
+internal sealed record RegistryDocumentPin(string Incarnation, uint Epoch, bool ReadOnly);
+
+internal sealed record RegistryNativeCreation(bool GetOrCreate, bool CollectionQualified,
+    Func<RegistryPath, RegistryId?> AllocateId);
+
 /// <summary>An independently owned, bounded, immutable exact Document.</summary>
 public sealed class RegistryDocument
 {
@@ -189,6 +208,9 @@ public sealed class RegistryDocument
 /// <param name="Path">The affected Registry-relative entity path.</param>
 /// <param name="Message">The advisory without Document content or rejected values.</param>
 public sealed record RegistryOperationNotice(string Code, string Path, string Message);
+
+/// <summary>Identifies an incremental WoT revision and the SHA-256 digest of its exact stored Document.</summary>
+public sealed record WotRevisionReceipt(string VersionXid, string DocumentDigest);
 
 /// <summary>A fully prepared result. A mutation result is returned only after its atomic commit succeeds.</summary>
 public sealed class RegistryResult
@@ -243,10 +265,13 @@ public sealed class RegistryResult
     public RegistryPath Path { get; }
     /// <summary>Gets owned metadata; in Document mode it supplies the scalar header projection.</summary>
     public RegistryJson? Metadata { get; }
+    /// <summary>Gets the scalar management attributes removed from a top-level Bare View entity.</summary>
+    public RegistryJson? PrunedMetadata { get; init; }
     /// <summary>Gets owned Document bytes, or null for a metadata representation.</summary>
     public RegistryDocument? Document { get; internal init; }
     /// <summary>Gets the exact Version that supplied the Document bytes or redirect, including through an alias.</summary>
     public RegistryPath? DocumentVersion { get; init; }
+    internal RegistryDocumentPin? DocumentPin { get; init; }
     internal IReadOnlyList<InlinedRegistryDocument> InlinedDocuments { get; init; } = [];
     internal IReadOnlyList<NestedDescriptorMetadata> NestedDescriptors { get; init; } = [];
     /// <summary>Gets whether metadata belongs in headers rather than in the response body.</summary>
@@ -270,6 +295,12 @@ public sealed class RegistryResult
     /// callers must not report them as committed until ExecuteAsync succeeds.
     /// </summary>
     public IReadOnlyList<RegistryOperationNotice> Notices { get; internal set; } = [];
+    /// <summary>Gets the incremental TM and TD revisions published or replayed by this operation.</summary>
+    /// <remarks>These receipts are provisional during response preparation and confirmed only after commit.</remarks>
+    public IReadOnlyList<WotRevisionReceipt> WotRevisions { get; internal set; } = [];
+    /// <summary>Incremental line assertions bound to the publishing Registry and exact committed bytes.
+    /// The host must authenticate their delivery separately.</summary>
+    public IReadOnlyList<Models.WotCompatibilityClaim> WotCompatibilityClaims { get; internal set; } = [];
 }
 
 internal readonly record struct InlinedRegistryDocument(string VersionXid, long Length, string? Digest);
@@ -288,11 +319,38 @@ public sealed record RegistryRouteDescription(
     RegistryPath Path, string ModelRevision, RegistryResourceDefinition? ResourceDefinition,
     IReadOnlyList<RegistryAction> AllowedActions);
 
+/// <summary>Retention for one published Descriptor and the local WoT documents it names.</summary>
+/// <param name="Until">Exclusive end of the processing and replay period.</param>
+/// <param name="PinnedThingModels">Complete direct and transitive publisher pins in this Registry.
+/// Supply exact Thing Model Version paths, never Resource defaults or remote locators.</param>
+public sealed record RegistryDescriptorRetention(DateTimeOffset Until, IReadOnlyList<RegistryPath> PinnedThingModels);
+
 /// <summary>An authorized, not-yet-published Descriptor Version and its completed portable metadata.</summary>
 /// <param name="Version">The exact Version path.</param>
 /// <param name="Metadata">Owned prospective Version metadata.</param>
 /// <param name="Caller">The trusted writer.</param>
-public sealed record RegistryDescriptorPublicationCheck(RegistryPath Version, RegistryJson Metadata, ClaimsPrincipal Caller);
+public sealed record RegistryDescriptorPublicationCheck(RegistryPath Version, RegistryJson Metadata, ClaimsPrincipal Caller)
+{
+    /// <summary>Checks an event Descriptor's optional documentation link before publication.</summary>
+    /// <remarks>Use from the publication validator for event Descriptors only. The host must authorize
+    /// retrieval and confirm that the document covers this Version and its events. No URL is opened implicitly.</remarks>
+    public ValueTask<bool> ValidateEventDocumentationAsync(Func<Uri, CancellationToken, ValueTask<bool>> verify,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(verify);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!Metadata.RootElement.TryGetProperty("documentation", out var value)) { return ValueTask.FromResult(true); }
+        if (value.ValueKind != System.Text.Json.JsonValueKind.String || value.GetString() is not { } text ||
+            !UriSyntax.IsReference(text, out var absolute) || !absolute ||
+            !Uri.TryCreate(text, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") ||
+            url.Host.Length == 0 || DocumentUriReference.HasAuthoredUserInfo(text) ||
+            DocumentUriReference.ReinterpretsIpv4Host(text, url))
+        {
+            return ValueTask.FromResult(false);
+        }
+        return verify(url, cancellationToken);
+    }
+}
 
 /// <summary>Trusted configuration, independent of request Host or forwarding headers.</summary>
 public sealed record RegistryEngineOptions
@@ -307,10 +365,37 @@ public sealed record RegistryEngineOptions
     public RegistryJson InitialMetadata { get; init; } = RegistryJson.Parse("{}");
     /// <summary>Gets the only external model resolver, with bounded include work. Null prohibits egress.</summary>
     public RegistryModelCompilationOptions ModelCompilation { get; init; } = new();
+    /// <summary>Checks a proposed model against the current model for compatibility with deployed clients.</summary>
+    /// <remarks>Compare effective definitions, not source syntax. Use a deterministic local decision.
+    /// False rejects the update even for unused types. Approval does not bypass built-in checks.</remarks>
+    public Func<RegistryModel, RegistryModel, CancellationToken, bool>? ApproveModelUpdate { get; init; }
     /// <summary>Gets whether unauthenticated reads may be considered by the authorization policy.</summary>
     public bool AllowAnonymousReads { get; init; }
     /// <summary>Gets whether authenticated, authorized clients may edit capabilities. Defaults to false and cannot be enabled by capability data.</summary>
     public bool AllowCapabilityUpdates { get; init; }
+    /// <summary>Identifies known extension features that the host does not support or has disabled.</summary>
+    /// <remarks>Receives the entity path and an entity-relative JSON Pointer to a model-admitted
+    /// extension. Return false for unknown extensions. Use a stable, side-effect-free local decision
+    /// across restarts. This checks completed values, including defaults, not opaque payload contents.</remarks>
+    public Func<RegistryPath, string, bool>? IsExtensionDisabled { get; init; }
+    /// <summary>Identifies Endpoint Groups that must satisfy the Media Endpoint contract, including HTTP.</summary>
+    /// <remarks>Use a stable, local decision by Group path across restarts. Media-only protocols always
+    /// receive these checks. An unselected HTTP Endpoint retains its messaging semantics.</remarks>
+    public Func<RegistryPath, bool>? IsMediaEndpoint { get; init; }
+    /// <summary>Checks completed catalog description Versions and Media Endpoint Groups against the publisher's local policy.</summary>
+    /// <remarks>Supply a deterministic, side-effect-free decision for administrator identities, relationship
+    /// targets and public values, including opaque extensions. Completion can run repeatedly in one transaction.
+    /// False rejects the transaction before publication. Null performs only the built-in domain checks.</remarks>
+    public Func<RegistryPath, JsonElement, CancellationToken, bool>? ApprovePublicMetadata { get; init; }
+    /// <summary>Checks each authored Endpoint authorization alternative against trusted provider configuration.</summary>
+    /// <remarks>Supply a deterministic local policy. Check provider-specific fields and template contracts,
+    /// not runtime credentials. False rejects the entire write; null leaves provider checks to consumers.</remarks>
+    public Func<RegistryPath, JsonElement, CancellationToken, bool>? ApproveEndpointAuthorization { get; init; }
+    /// <summary>Checks embedded API descriptions before publication, independently of format validation.</summary>
+    /// <remarks>Use a bounded local policy for the declared language, including examples and extensions.
+    /// Reject embedded credentials or unreviewed content. External URLs use DocumentReferencePolicy instead.
+    /// The callback can run for retained Versions as well as new ones. False rejects the transaction.</remarks>
+    public Func<RegistryPath, RegistryVersionCandidate, CancellationToken, bool>? ApproveApiDocument { get; init; }
     /// <summary>Treats committed Descriptor Versions as published for use and retains their identities and entries after deletion.</summary>
     /// <remarks>Enable before exposing a Descriptor Registry to catalog readers and keep enabled across restarts.</remarks>
     public bool ProtectPublishedDescriptors { get; init; }
@@ -318,6 +403,17 @@ public sealed record RegistryEngineOptions
     /// <remarks>Requires <see cref="ProtectPublishedDescriptors"/>. The host owns dependency selection,
     /// retrieval authorization, and validation; a false result prevents publication. No network access is implicit.</remarks>
     public Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<bool>>? DescriptorPublicationValidator { get; init; }
+    /// <summary>Selects protected Descriptor publications for time-limited retention. Null skips enrollment.</summary>
+    /// <remarks>Requires protected publication history. The scope is locally stored WoT Versions at
+    /// this Registry's public root. The trusted publisher supplies its full dependency pin inventory.
+    /// This callback does not grant read access or cause external retrieval.</remarks>
+    public Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<RegistryDescriptorRetention?>>? DescriptorRetention { get; init; }
+    /// <summary>Identifies a trusted observation of the exact incoming Thing Description bytes, or returns null.</summary>
+    /// <remarks>The host must establish the final URL, exclude credentials including signed query parameters,
+    /// and match the bytes to the observation. No URL is fetched by the engine.</remarks>
+    public Func<RegistryPath, RegistryDocument, CancellationToken, ValueTask<WotDiscoveryObservation?>>? ObserveWotDescription { get; init; }
+    /// <summary>Controls visibility of trusted TD observations after ordinary read authorization. Defaults to no disclosure.</summary>
+    public Func<ClaimsPrincipal, WotDiscoveryVisibility>? WotDiscoveryAccess { get; init; }
     /// <summary>Gets the operation budgets.</summary>
     public RegistryLimits Limits { get; init; } = new();
     /// <summary>Gets bounded query evaluation and retained-pagination limits.</summary>

@@ -83,7 +83,7 @@ internal sealed record MqttShortReadRequest(string Operation, RegistryPath Targe
         }
         if (!shortRead)
         {
-            if (operation is "read" or "replace" or "update" or "process" or "delete" or "options")
+            if (operation is "read" or "replace" or "update" or "upsert" or "delete" or "options")
             {
                 native = MqttNativeRequest.ParseRecord(request, limits);
                 return null;
@@ -99,7 +99,7 @@ internal sealed record MqttShortReadRequest(string Operation, RegistryPath Targe
         {
             throw Error(malformed, "The MQTT short read target is not a Registry-relative path.", exception);
         }
-        if (target.IsDetails || !AcceptsTarget(operation, target.Kind))
+        if (target.HasView || !AcceptsTarget(operation, target.Kind))
         {
             throw Error(malformed, "The MQTT short read target has the wrong kind.");
         }

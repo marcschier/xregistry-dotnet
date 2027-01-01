@@ -11,6 +11,78 @@ namespace XRegistry.Federation.Tests;
 public sealed class MqttNativeCollectionReplyTests
 {
     [Test]
+    [Arguments("a", """[]""")]
+    [Arguments("A", """[]""")]
+    [Arguments("b", """[{"rel":"self","cursor":"second","offset":2}]""")]
+    [Arguments("b", """[{"rel":"self","cursor":"second","count":3}]""")]
+    [Arguments("b", """[{"rel":"next","cursor":"second"}]""")]
+    public async Task IndividuallyValidPagesCanContradictEarlierMembersOrLinks(string key, string links)
+    {
+        var initial = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs","page":{"limit":1}}"""u8, new());
+        var continuation = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs","page":{"cursor":"second"}}"""u8, new());
+        var first = MqttNativeCollectionReply.Parse("""
+            {"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"next","cursor":"second","count":2,"offset":1}]}}}
+            """u8, initial, new());
+        var second = MqttNativeCollectionReply.Parse(Encoding.UTF8.GetBytes($$$$"""
+            {"result":{"value":{"{{{{key}}}}":{}},"order":["{{{{key}}}}"],"page":{"links":{{{{links}}}}}}}
+            """), continuation, new(), continuationLimit: 1);
+        var chain = new MqttNativeCollectionReply.PageChain();
+        var budget = new FederationReadBudget();
+        await Assert.That(chain.Accept(first.Result, budget, default)).IsEqualTo("second");
+        await Check.Error(() => chain.Accept(second.Result, budget, default), FederationErrorCode.InconsistentSnapshot);
+    }
+
+    [Test]
+    public async Task ProducerPagesKeepTheViewPinSeparateFromEachSupplyingRegistry()
+    {
+        var chain = new MqttNativeCollectionReply.PageChain();
+        var budget = new FederationReadBudget();
+        foreach (var first in new[] { true, false })
+        {
+            var page = first ? """{"limit":1}""" : """{"cursor":"second"}""";
+            var request = MqttNativeRequest.Parse(Encoding.UTF8.GetBytes(
+                $$"""{"operation":"read","target":"/gs/g/rs","page":{{page}} }"""), new());
+            var id = first ? "a" : "b";
+            var label = first ? "first-source" : "second-source";
+            var links = first ? """[{"rel":"next","cursor":"second","offset":1}]""" : "[]";
+            var payload = Encoding.UTF8.GetBytes($$$$"""
+                {"result":{"value":{"{{{{id}}}}":{}},"order":["{{{{id}}}}"],"page":{"links":{{{{links}}}}},
+                 "origin":{"source":"view","selectedxid":"/gs/g/rs","revision":"view-pin"},
+                 "memberorigins":{"{{{{id}}}}":{"source":"{{{{label}}}}","revision":"same-spelling",
+                 "registryuri":"urn:test:shared","selectedxid":"/sources/{{{{id}}}}/items/item"}}} }
+                """);
+            var result = MqttNativeCollectionReply.Parse(payload, request, new(), continuationLimit: first ? null : 1UL).Result;
+            MqttCatalogOriginExpectation.ValidateIdentities(result, request.Target,
+                (_, member) => member is null ? null : "urn:test:shared", true, default);
+            await Assert.That(chain.Accept(result, budget, default)).IsEqualTo(first ? "second" : null);
+            var origin = result.GetProperty("memberorigins").GetProperty(id);
+            await Assert.That(origin.GetProperty("source").GetString()).IsEqualTo(label);
+            await Assert.That(origin.GetProperty("selectedxid").GetString()).IsEqualTo($"/sources/{id}/items/item");
+        }
+    }
+
+    [Test]
+    [Arguments("source-a", "pin-2")]
+    [Arguments("source-b", "pin-1")]
+    public async Task PageChainRejectsChangedCollectionOriginOrPin(string source, string pin)
+    {
+        var initial = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs","page":{"limit":1}}"""u8, new());
+        var continuation = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs","page":{"cursor":"next"}}"""u8, new());
+        var first = MqttNativeCollectionReply.Parse("""
+            {"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"next","cursor":"next"}]},
+             "origin":{"source":"source-a","revision":"pin-1","selectedxid":"/gs"}}}
+            """u8, initial, new());
+        var second = MqttNativeCollectionReply.Parse(Encoding.UTF8.GetBytes($$$$"""
+            {"result":{"value":{"b":{}},"order":["b"],"page":{"links":[]},
+             "origin":{"source":"{{{{source}}}}","revision":"{{{{pin}}}}","selectedxid":"/gs"}}}
+            """), continuation, new(), continuationLimit: 1);
+        var chain = new MqttNativeCollectionReply.PageChain();
+        var budget = new FederationReadBudget();
+        await Assert.That(chain.Accept(first.Result, budget, default)).IsEqualTo("next");
+        await Check.Error(() => chain.Accept(second.Result, budget, default), FederationErrorCode.InconsistentSnapshot);
+    }
+
+    [Test]
     [Arguments("returned", true)]
     [Arguments("whole-collection", false)]
     [Arguments("other-member", false)]
@@ -386,6 +458,10 @@ public sealed class MqttNativeCollectionReplyTests
     [Arguments("""{"result":{"value":{},"order":[],"page":{"links":[{"rel":"self","cursor":"x"},{"rel":"first","cursor":"x","offset":0}]}}}""")]
     [Arguments("""{"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"self","cursor":"x","offset":1}]}}}""")]
     [Arguments("""{"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"self","cursor":"x","count":1e0}]}}}""")]
+    [Arguments("""{"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"self","cursor":"x","count":18446744073709551616}]}}}""")]
+    [Arguments("""{"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"self","cursor":"x","limit":"2"}]}}}""")]
+    [Arguments("""{"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"self","cursor":"x","offset":-0}]}}}""")]
+    [Arguments("""{"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"self","cursor":"x","offset":0.0}]}}}""")]
     [Arguments("""{"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"self","cursor":"x","limit":3}]}}}""")]
     [Arguments("""{"result":{"value":{},"order":[],"page":{"links":[{"rel":"self","cursor":"x","offset":0}]}}}""")]
     [Arguments("""{"result":{"value":{},"order":[],"page":{"links":[{"rel":"next","cursor":"x","offset":1,"count":1}]}}}""")]
@@ -401,6 +477,7 @@ public sealed class MqttNativeCollectionReplyTests
     {
         var error = Parse("""{"error":{"code":"bad_request","message":"Cursor expired."}}""");
         await Assert.That(error.Error.GetProperty("code").GetString()).IsEqualTo("bad_request");
+        await Assert.That(error.Error.GetProperty("message").GetString()).IsEqualTo("Cursor expired.");
         await Assert.That(error.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
     }
 

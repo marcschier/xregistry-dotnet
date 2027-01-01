@@ -17,12 +17,7 @@ public sealed class GitDocumentTreeReader : IDocumentTreeReader
         string? requestedRevision = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        ArgumentNullException.ThrowIfNull(repository);
-        if (!repository.IsAbsoluteUri || repository.Scheme != Uri.UriSchemeHttps ||
-            repository.UserInfo.Length != 0 || repository.Query.Length != 0 || repository.Fragment.Length != 0)
-        {
-            throw new ArgumentException("An explicit credential-free HTTPS repository locator is required.", nameof(repository));
-        }
+        ValidateRepository(repository);
 
         ArgumentNullException.ThrowIfNull(rootRelativePath);
         GitBindingSyntax.ValidateRootPath(rootRelativePath);
@@ -38,6 +33,16 @@ public sealed class GitDocumentTreeReader : IDocumentTreeReader
 
     /// <summary>Gets the fixed repository/commit context; tag names are not retained as mutable revision pins.</summary>
     public NativeRegistryContext Context { get; }
+
+    internal static void ValidateRepository(Uri repository)
+    {
+        ArgumentNullException.ThrowIfNull(repository);
+        if (!repository.IsAbsoluteUri || repository.Scheme != Uri.UriSchemeHttps ||
+            repository.UserInfo.Length != 0 || repository.Query.Length != 0 || repository.Fragment.Length != 0)
+        {
+            throw new ArgumentException("An explicit credential-free HTTPS repository locator is required.", nameof(repository));
+        }
+    }
 
     /// <summary>Returns an owned exact blob stream; ordinary absent paths are null, missing pinned objects remain errors.</summary>
     public ValueTask<Stream?> OpenReadAsync(string rootRelativePath, CancellationToken cancellationToken = default)

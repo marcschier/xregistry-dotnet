@@ -133,12 +133,17 @@ public class ProducerPublicationCaptureTests
     [Arguments("missing-registry", FederationErrorCode.InvalidPackage)]
     [Arguments("relative-registry", FederationErrorCode.InvalidPackage)]
     [Arguments("credential-registry", FederationErrorCode.PolicyDenied)]
+    [Arguments("different-registry", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("resource-origin", FederationErrorCode.InvalidPackage)]
     [Arguments("relative-base", FederationErrorCode.InvalidPackage)]
     [Arguments("different-base", FederationErrorCode.InconsistentSnapshot)]
     public async Task CaptureRejectsMissingInvalidOrContradictoryOriginData(string problem, FederationErrorCode code)
     {
         var source = Source("first");
+        if (problem == "different-registry")
+        {
+            source.Source.Context = source.Source.Context with { RegistryUri = "urn:author:FIRST" };
+        }
         source.Source.AddGroup("g");
         source.Source.AddResource("g", "item", Versions("v1"));
         await using var view = View(source);
@@ -1140,13 +1145,17 @@ public class ProducerPublicationCaptureTests
         var compositionDirectory = Path.Combine(root, "inputs");
         try
         {
-            var repeated = PublicationOpenRecord.Create(scope, advanced.Snapshot, advanced.Registry,
-                advanced.Completeness, advanced.Channel, sources);
-            var reversed = PublicationOpenRecord.Create(scope, advanced.Snapshot, advanced.Registry,
-                advanced.Completeness, advanced.Channel, [sources[1], sources[0]]);
+            var repeated = PublicationOpenRecord.CreateWithSources(composed.Manifest, advanced.Snapshot,
+                retained.GetExactBytes(), advanced.Channel);
+            await Assert.That(repeated.Sources.Select(source => source.Registry.Endpoint)
+                .SequenceEqual(sources.Select(source => source.Registry.Endpoint))).IsTrue();
+            var wire = JsonNode.Parse(repeated.GetExactBytes())!;
+            var pins = wire["sources"]!.AsArray();
+            wire["sources"] = new JsonArray(pins[1]!.DeepClone(), pins[0]!.DeepClone());
+            var reversed = PublicationOpenRecord.Parse(System.Text.Encoding.UTF8.GetBytes(wire.ToJsonString()));
             var mismatch = await Assert.That(async () => await store.ReplayOfflineBundleAsync(reversed))
                 .Throws<PublicationException>();
-            await Assert.That(mismatch!.Code).IsEqualTo("source_context_mismatch");
+            await Assert.That(mismatch!.Code).IsEqualTo("inconsistent_snapshot");
             var bundle = await store.ReplayOfflineBundleAsync(repeated);
             await bundle.WritePackageAsync(directory);
             var materialized = await PublicationPackage.OpenDirectoryAsync(directory);
@@ -2916,6 +2925,91 @@ public class ProducerPublicationCaptureTests
             if (Directory.Exists(packageDirectory)) { Directory.Delete(packageDirectory, recursive: true); }
             if (Directory.Exists(storeDirectory)) { Directory.Delete(storeDirectory, recursive: true); }
         }
+    }
+
+    [Test]
+    [Arguments("partial")]
+    [Arguments("owner-change")]
+    public async Task PublicationNeverLabelsAPartialOrChangedCompositionAsProducer(string problem)
+    {
+        var source = Source("first");
+        source.Source.AddGroup("g");
+        source.Source.AddResource("g", "item", Versions("v1"));
+        source.CapabilitiesOverride = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement;
+        source.Source.Complete = problem != "partial";
+        await using var view = View(source);
+        var origins = 0;
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await view.CapturePublicationContentsAsync((xid, selection, document, budget, token) =>
+            {
+                origins++;
+                source.CapabilitiesOverride = RegistryJson.Parse("""{"federation":{"resolution":"consumer"}}""").RootElement;
+                return ResolveOrigin(xid, selection, document, budget, token);
+            }));
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(origins).IsEqualTo(problem == "partial" ? 0 : 1);
+    }
+
+    [Test]
+    public async Task ReplicaLocationsRetainCapturedIdentityWithoutBackfillingEarlierPackages()
+    {
+        const string identity = "urn:example:Registry%2fSite";
+        var source = Source("first", """
+            {"attributes":{"registryuri":{"type":"uriabsolute","readonly":true}},
+             "groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}
+            """);
+        source.Source.AddGroup("g");
+        async Task<byte[]> Prepare(string? assigned)
+        {
+            await using var view = new ProducerRegistryView(source.Model, new Uri("https://view.test/registry"),
+                "view", [source.Registration()], registryUri: assigned);
+            var capture = await view.CapturePublicationContentsAsync(ResolveOrigin);
+            var prepared = capture.PrepareOffline("urn:example:release", StorageAccess(), "/publications/team/objects");
+            return prepared.Objects.Single(item => item.Descriptor.Digest == prepared.Manifest.Registry.Digest).GetExactBytes();
+        }
+        var before = await Prepare(null);
+        var assigned = await Prepare(identity);
+        var reads = source.Source.Reads.Count;
+        foreach (var endpoint in new[] { "https://first.test/copy", "https://second.test/replica" })
+        {
+            CapturedRegistryReadSource Open(byte[] bytes, string revision, string? expected = null) =>
+                new(bytes, source.Model, new("http", endpoint, revision, true) { RegistryUri = expected },
+                    new Dictionary<string, FederationDocument>(StringComparer.Ordinal));
+            var original = Open(before, "before");
+            var root = await original.ReadAsync(new(FederationOperation.Entity, "/"));
+            await Assert.That(root.Context.RegistryUri).IsNull();
+            await Assert.That(root.Metadata.GetProperty("entity").TryGetProperty("registryuri", out _)).IsFalse();
+            var mismatch = await Assert.That(() => Open(before, "before", identity)).Throws<FederationException>();
+            await Assert.That(mismatch!.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+            var current = Open(assigned, "assigned", identity);
+            var replica = await current.ReadAsync(new(FederationOperation.Entity, "/", expectedRegistryUri: identity));
+            await Assert.That(replica.Context.Source).IsEqualTo(endpoint);
+            await Assert.That(replica.Context.RegistryUri).IsEqualTo(identity);
+            await Assert.That(replica.Metadata.GetProperty("entity").GetProperty("registryuri").GetString()).IsEqualTo(identity);
+            await Assert.That(original.Context.RegistryUri).IsNull();
+        }
+        await Assert.That(source.Source.Reads.Count).IsEqualTo(reads);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("urn:example:Registry%2fSite")]
+    public async Task PreparedRegistryGraphRetainsOnlyTheDisclosedViewIdentity(string? registryUri)
+    {
+        var source = Source("first", """
+            {"attributes":{"registryuri":{"type":"uriabsolute","readonly":true}},
+             "groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}
+            """);
+        source.Source.AddGroup("g");
+        await using var view = new ProducerRegistryView(source.Model, new Uri("https://view.test/registry"),
+            "view", [source.Registration()], registryUri: registryUri);
+        var capture = await view.CapturePublicationContentsAsync(ResolveOrigin);
+        var prepared = capture.PrepareOffline("urn:example:release", StorageAccess(), "/publications/team/objects");
+        var bytes = prepared.Objects.Single(item => item.Descriptor.Digest == prepared.Manifest.Registry.Digest).GetExactBytes();
+        await Assert.That(bytes.SequenceEqual(capture.GetExactRegistryBytes())).IsTrue();
+        var root = RegistryJson.Parse(bytes).RootElement;
+        await Assert.That(root.TryGetProperty("registryuri", out var identity)).IsEqualTo(registryUri is not null);
+        if (registryUri is not null) { await Assert.That(identity.GetString()).IsEqualTo(registryUri); }
     }
 
     [Test]

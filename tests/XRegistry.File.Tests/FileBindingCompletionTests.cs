@@ -8,11 +8,55 @@ using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.File;
 using XRegistry.Federation;
+using XRegistry.Federation.Tests;
 
 namespace XRegistry.File.Tests;
 
 public class FileBindingCompletionTests
 {
+    [Test]
+    [Arguments("absent", FederationErrorCode.NotFound)]
+    [Arguments("unknown-type", FederationErrorCode.InvalidPackage)]
+    [Arguments("missing", FederationErrorCode.InvalidPackage)]
+    [Arguments("kind", FederationErrorCode.InvalidPackage)]
+    [Arguments("default", FederationErrorCode.InvalidPackage)]
+    [Arguments("digest", FederationErrorCode.IntegrityError)]
+    [Arguments("length", FederationErrorCode.IntegrityError)]
+    public async Task DocumentTreeReadPreservesTheSpecificFileFailure(string scenario, FederationErrorCode code)
+    {
+        var root = FileIntegrationFixture.CreateDirectory();
+        try
+        {
+            foreach (var (path, bytes) in MappingUriFixture.ReadFailure(scenario))
+            {
+                var target = Path.Combine(root.FullName, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                await System.IO.File.WriteAllBytesAsync(target, bytes);
+            }
+            await using var source = await FileRegistrySource.OpenAsync(FileIntegrationFixture.Uri(root.FullName),
+                FileRegistryLayout.DocumentTree);
+            await FileIntegrationFixture.Error(() => source.ReadAsync(MappingUriFixture.FailureRequest(scenario)).AsTask(), code);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    public async Task AbsentFileAuthoritySelectsTheSameApprovedDirectory()
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-local-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, FileRegistryLayout.DocumentTree);
+            var endpoint = FileIntegrationFixture.Uri(root.FullName);
+            var locator = endpoint.AbsoluteUri.Replace("file:///", "file:/", StringComparison.Ordinal);
+            await using var source = await FileRegistrySource.OpenAsync(locator, "document-tree", authorizedRoot: endpoint);
+            var result = await source.ReadAsync(new(FederationOperation.Document, "/documents/main/assets/item"));
+            await Assert.That(result.SelectedXid).IsEqualTo("/documents/main/assets/item/versions/v1");
+            await Assert.That(result.Context.FileOrigin!.Layout).IsEqualTo("document-tree");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Test]
     [Arguments("broken%GG")]
     [Arguments("broken%2")]
@@ -32,7 +76,7 @@ public class FileBindingCompletionTests
             }).Throws<FederationException>()
                 ?? throw new InvalidOperationException("Expected original File URI escape rejection.");
 
-            await Assert.That(error.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+            await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         }
         finally { root.Delete(recursive: true); }
     }

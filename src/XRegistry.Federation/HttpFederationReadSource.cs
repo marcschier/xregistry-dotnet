@@ -26,7 +26,10 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
     private readonly CancellationTokenSource _deadline;
     private readonly List<HttpFederationObservation> _observations = [];
     private readonly ReadOnlyCollection<HttpFederationObservation> _observationView;
+    private Queue<(string Uri, string? ETag, string? Type, byte[] Digest)>? _captureBodies;
+    private bool _rechecking;
     private JsonElement _bootstrapRoot;
+    private Uri? _effectiveRoot;
     private JsonElement _effectiveModel;
     private JsonElement _modelSource;
     private string? _registryId;
@@ -46,17 +49,20 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
     }
 
     /// <inheritdoc />
-    public NativeRegistryContext Context { get; }
+    public NativeRegistryContext Context { get; private set; }
     /// <summary>Gets the independently verified Core version.</summary>
     public string SpecVersion { get; private set; } = "";
     /// <inheritdoc />
     public RegistryModel Model { get; private set; } = null!;
     /// <inheritdoc />
     public JsonElement Capabilities { get; private set; }
-    /// <summary>Gets whether the source supplied enabled capabilities, rather than an absent optional API.</summary>
-    public bool HasCapabilitiesEvidence { get; private set; }
+    /// <summary>Whether the selected source supplied an enabled-capabilities representation during bootstrap.</summary>
+    public bool HasCapabilitiesEvidence => Capabilities.ValueKind == JsonValueKind.Object;
     /// <summary>Gets bounded retrieval evidence without authorizing shared caches or granting an immutable pin.</summary>
     public IReadOnlyList<HttpFederationObservation> Observations => _observationView;
+    /// <summary>Outcome of the most recently finished read. Retain this value before initiating another read.
+    /// Cancellation leaves an incomplete capture without a Federation failure code.</summary>
+    public HttpFederationCapture? LastCapture { get; private set; }
 
     /// <summary>Verifies the Registry version before acquiring model and enabled-capability context.</summary>
     public static ValueTask<HttpFederationReadSource> OpenAsync(
@@ -98,6 +104,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         var opened = false;
         try
         {
+            source._client.SelectReadRoot(registryRoot);
             var root = await source.MetadataAsync("", "/", null, source._deadline.Token).ConfigureAwait(false);
             source.SpecVersion = FederationJson.String(root, "specversion");
             if (source.SpecVersion != "1.0-rc4")
@@ -105,6 +112,16 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                 throw new FederationException(FederationErrorCode.UnsupportedVersion, "The selected HTTP Registry returns an unsupported Core version.");
             }
             source.ValidateIdentity(root, "/");
+            var effective = source._effectiveRoot ?? registryRoot;
+            if (effective.Query.Length != 0)
+            {
+                throw FederationJson.Invalid("The verified Registry root cannot contain a query.");
+            }
+            source._client.SelectReadRoot(effective);
+            source.Context = new NativeRegistryContext("http", effective.OriginalString)
+            {
+                RegistryUri = FederationSyntax.RegistryIdentity(root), RootIdentityChecked = true
+            };
             source._bootstrapRoot = root;
             if (root.TryGetProperty("registryid", out _))
             {
@@ -113,25 +130,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
             source._effectiveModel = root.TryGetProperty("model", out var model) ? model :
                 await source.MetadataAsync("model", null, null, source._deadline.Token).ConfigureAwait(false);
-            if (root.TryGetProperty("capabilities", out var capabilities))
-            {
-                source.Capabilities = capabilities;
-                source.HasCapabilitiesEvidence = true;
-            }
-            else
-            {
-                try
-                {
-                    source.Capabilities = await source.MetadataAsync("capabilities", null, null, source._deadline.Token).ConfigureAwait(false);
-                    source.HasCapabilitiesEvidence = true;
-                }
-                catch (FederationException exception) when (exception.Code == FederationErrorCode.UnsupportedOperation ||
-                    exception is { Code: FederationErrorCode.Unavailable, HttpStatusCode: 404, Diagnostic: null })
-                {
-                    source.Capabilities = RegistryJson.Parse("{}").RootElement;
-                    source.HasCapabilitiesEvidence = false;
-                }
-            }
+            source.Capabilities = root.TryGetProperty("capabilities", out var capabilities) ? capabilities :
+                await source.MetadataAsync("capabilities", null, null, source._deadline.Token).ConfigureAwait(false);
             FederationCapabilities.GetResolutionOwner(source.Capabilities);
             source.ValidateAvailableApis(source._deadline.Token);
             if (source.Capabilities.TryGetProperty("flags", out var flags) && flags.ValueKind != JsonValueKind.Null)
@@ -222,6 +222,15 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
     public ValueTask<FederationReadResult> ReadAsync(
         FederationReadRequest request, CancellationToken cancellationToken = default) =>
         ReadCoreAsync(request, null, cancellationToken);
+
+    internal ValueTask<FederationReadResult> ReadWotCandidatesAsync(FederationReadRequest collection,
+        string identity, CancellationToken cancellationToken)
+    {
+        // A wildcard or group separator must never change the meaning of an authored identifier.
+        var filter = _options.FilterWotCandidates && HasCapabilitiesEvidence && HasEnabledFlag("filter") &&
+            identity.Length is > 0 and <= 1024 && identity.IndexOfAny(['*', ',', '\\']) < 0;
+        return ReadCoreAsync(collection, null, cancellationToken, wotId: filter ? identity : null);
+    }
 
     /// <summary>Reads the advertised Core export as a live document-view Registry result.</summary>
     /// <remarks>Inlined navigation is checked within the returned document. This does not fetch omitted
@@ -351,7 +360,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
     private async ValueTask<FederationReadResult> ReadCoreAsync(
         FederationReadRequest request, EntityTagHeaderValue? ifMatch, CancellationToken cancellationToken, bool export = false,
-        PublicationOpenedSnapshot? publication = null)
+        PublicationOpenedSnapshot? publication = null, string? wotId = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -360,9 +369,73 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             throw new InvalidOperationException("A live HTTP source session permits only one active read.");
         }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _deadline.Token);
+        var start = _observations.Count;
+        string? selectedXid = null;
+        IReadOnlyList<string> versions = [];
+        FederationErrorCode? failure = null;
         try
         {
+            if (_options.RecheckLiveCapture && publication is null) { _captureBodies = new(); }
+            var result = await ReadSelectedAsync().ConfigureAwait(false);
+            if (_captureBodies is not null && _observations.Count - start > 1)
+            {
+                _rechecking = true;
+                FederationReadResult repeated;
+                try
+                {
+                    repeated = await ReadSelectedAsync().ConfigureAwait(false);
+                }
+                catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.Ambiguous)
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The previously selected result changed during the live capture.", exception.Diagnostic, exception)
+                    {
+                        HttpStatusCode = exception.HttpStatusCode,
+                        HttpProblemDetails = exception.HttpProblemDetails,
+                        HttpTransactionId = exception.HttpTransactionId,
+                        HasInvalidHttpTransactionId = exception.HasInvalidHttpTransactionId
+                    };
+                }
+                if (_captureBodies.Count != 0 || repeated.SelectedXid != result.SelectedXid)
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The live capture did not repeat the same selection.");
+                }
+            }
+            versions = CaptureVersionXids(request, result, linked.Token);
+            selectedXid = result.SelectedXid;
+            return result;
+        }
+        catch (FederationException exception)
+        {
+            failure = exception.Code;
+            throw;
+        }
+        catch (RegistryException exception)
+        {
+            var translated = FederationJson.FromCore(exception);
+            failure = translated.Code;
+            throw translated;
+        }
+        catch (HttpRequestException exception)
+        {
+            var translated = TransportFailure(exception);
+            failure = translated.Code;
+            throw translated;
+        }
+        finally
+        {
+            _captureBodies = null;
+            _rechecking = false;
+            LastCapture = new(Context.Source, SpecVersion, request, export, publication?.OpenRecord.Snapshot.Digest,
+                start, _observations.Count - start, selectedXid, failure) { VersionXids = versions };
+            Volatile.Write(ref _reading, 0);
+        }
+
+        async ValueTask<FederationReadResult> ReadSelectedAsync()
+        {
             linked.Token.ThrowIfCancellationRequested();
+            Context.CheckIdentity(request.ExpectedRegistryUri);
             if (export) { return await ReadExportCoreAsync(publication, linked.Token).ConfigureAwait(false); }
             if (request.Operation == FederationOperation.Document)
             {
@@ -389,11 +462,6 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             }
             if (request.Operation == FederationOperation.Capabilities)
             {
-                if (!HasCapabilitiesEvidence)
-                {
-                    throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                        "The selected source supplied no enabled-capabilities representation.");
-                }
                 return FromJson("/", Capabilities.WriteTo, linked.Token);
             }
             if (publication is not null)
@@ -402,21 +470,9 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             }
             if (request.Operation == FederationOperation.Collection)
             {
-                return await CollectionAsync(request, linked.Token).ConfigureAwait(false);
+                return await CollectionAsync(request, linked.Token, wotId: wotId).ConfigureAwait(false);
             }
             return await EntityAsync(request, linked.Token).ConfigureAwait(false);
-        }
-        catch (RegistryException exception)
-        {
-            throw FederationJson.FromCore(exception);
-        }
-        catch (HttpRequestException exception)
-        {
-            throw TransportFailure(exception);
-        }
-        finally
-        {
-            Volatile.Write(ref _reading, 0);
         }
     }
 
@@ -939,7 +995,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             (export.TryGetProperty("model", out var model) && !FederationJson.EqualBounded(model, _effectiveModel, _budget, token)) ||
             (export.TryGetProperty("modelsource", out var source) && _modelSource.ValueKind != JsonValueKind.Undefined &&
                 !FederationJson.EqualBounded(source, _modelSource, _budget, token)) ||
-            (export.TryGetProperty("capabilities", out var capabilities) && HasCapabilitiesEvidence &&
+            (export.TryGetProperty("capabilities", out var capabilities) &&
                 !FederationJson.EqualBounded(capabilities, Capabilities, _budget, token)))
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
@@ -989,17 +1045,37 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "The requested Resource model has no domain Document.");
         }
         var versionXid = request.Target;
+        var useDefault = request.Parts.Length == 4;
+        var metaPath = WirePath(request.Parts[..4]) + "/meta";
+        var metaXid = "/" + metaPath;
         JsonElement meta = default;
-        if (request.Parts.Length == 4)
+        FederationException? missingEvidence = null;
+        if (publication is null)
         {
-            meta = await MetadataAsync(WirePath(request.Parts) + "/meta", request.Target + "/meta", null, token).ConfigureAwait(false);
-            if (meta.TryGetProperty("xref", out var alias))
+            try
+            {
+                meta = await MetadataAsync(metaPath, metaXid, null, token).ConfigureAwait(false);
+            }
+            catch (FederationException exception) when (!useDefault &&
+                (exception is { Code: FederationErrorCode.UnsupportedOperation, HttpStatusCode: 400 or 404 or 405 or 501 } ||
+                 exception is { Code: FederationErrorCode.Unavailable, HttpStatusCode: 404 }))
+            {
+                // Preserve more specific Version failures, but never return an unverified supplier.
+                missingEvidence = exception;
+            }
+            if (meta.ValueKind == JsonValueKind.Object && meta.TryGetProperty("xref", out var alias))
             {
                 if (followedAlias)
                 {
                     throw new FederationException(FederationErrorCode.NotFound, "A second alias hop has no retrievable Document.");
                 }
                 var target = ReadAliasTarget(alias.ValueKind == JsonValueKind.String ? alias.GetString() : null, resource);
+                if (ifMatch is not null)
+                {
+                    throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                        "A conditional Version read cannot transfer an alias-facing validator to its target.");
+                }
+                if (!useDefault) { target += "/versions/" + Uri.EscapeDataString(request.Parts[^1]); }
                 FederationReadResult selectedResult;
                 try
                 {
@@ -1017,8 +1093,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
                 async ValueTask RecheckAliasAsync()
                 {
-                    var aliasAfter = await DependentMetadataAsync(WirePath(request.Parts) + "/meta",
-                        request.Target + "/meta", token).ConfigureAwait(false);
+                    var aliasAfter = await DependentMetadataAsync(metaPath, metaXid, token).ConfigureAwait(false);
                     if (!FederationJson.EqualBounded(meta, aliasAfter, _budget, token))
                     {
                         throw new FederationException(FederationErrorCode.InconsistentSnapshot,
@@ -1026,8 +1101,11 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                     }
                 }
             }
-            var selected = ReadDefaultVersionId(FederationJson.Required(meta, "defaultversionid"));
-            versionXid += "/versions/" + Uri.EscapeDataString(selected);
+            if (useDefault)
+            {
+                var selected = ReadDefaultVersionId(FederationJson.Required(meta, "defaultversionid"));
+                versionXid += "/versions/" + Uri.EscapeDataString(selected);
+            }
         }
         try
         {
@@ -1041,8 +1119,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             checkPolicy?.Invoke(token);
             using var response = ifMatch is null
                 ? await CompleteReadRouteAsync(await SendAsync(path, versionXid, null, token).ConfigureAwait(false),
-                    versionXid, visited: null, establishedCapture: meta.ValueKind != JsonValueKind.Undefined,
-                    allowSeeOther: false, token, checkPolicy).ConfigureAwait(false)
+                    versionXid, visited: null, allowSeeOther: false, token, checkPolicy).ConfigureAwait(false)
                 : await SendAsync(path, versionXid, null, token, ifMatch).ConfigureAwait(false);
             checkPolicy?.Invoke(token);
             if (ifMatch is not null && IsReadRedirect(response.StatusCode, allowSeeOther: true))
@@ -1051,7 +1128,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                     "A conditional Document read cannot move its validator to a redirect target.")
                 { HttpStatusCode = (int)response.StatusCode };
             }
-            var selectedDefault = requireSelectedDefault || meta.ValueKind != JsonValueKind.Undefined;
+            var selectedDefault = requireSelectedDefault || useDefault;
             var reportedDefault = response.StatusCode is HttpStatusCode.OK or HttpStatusCode.SeeOther
                 ? ValidateDocumentIdentity(response, versionXid, resource.Singular, selectedDefault)
                 : null;
@@ -1079,7 +1156,9 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                     { HttpStatusCode = (int)response.StatusCode };
                 }
                 var headerUrl = ReadDocumentHeader(response, "xRegistry-" + resource.Singular + "url");
-                if (headerUrl is not null && !StringComparer.Ordinal.Equals(headerUrl, location))
+                var documentUrl = ReadDocumentHeader(response, "xRegistry-documenturl");
+                if (headerUrl is not null && !StringComparer.Ordinal.Equals(headerUrl, location) ||
+                    documentUrl is not null && documentUrl != location)
                 {
                     throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                         "The Document redirect disagrees with its Core Document URL header.")
@@ -1145,18 +1224,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             }
             else if (response.StatusCode != HttpStatusCode.OK)
             {
-                var failure = await FailureAsync(response, token, checkPolicy).ConfigureAwait(false);
-                throw meta.ValueKind != JsonValueKind.Undefined && failure.Code is not (FederationErrorCode.PolicyDenied or
-                    FederationErrorCode.UnsupportedVersion or FederationErrorCode.IntegrityError or FederationErrorCode.LimitExceeded)
-                    ? new FederationException(FederationErrorCode.InconsistentSnapshot,
-                        "A previously selected default Version could not complete the Document capture.", failure.Diagnostic, failure)
-                    {
-                        HttpStatusCode = failure.HttpStatusCode,
-                        HttpProblemDetails = failure.HttpProblemDetails,
-                        HttpTransactionId = failure.HttpTransactionId,
-                        HasInvalidHttpTransactionId = failure.HasInvalidHttpTransactionId
-                    }
-                    : failure;
+                throw await FailureAsync(response, token, checkPolicy).ConfigureAwait(false);
             }
             else
             {
@@ -1183,6 +1251,12 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                         "A raw HTTP Document response cannot contain both local bytes and an external Document URL.")
                     { HttpStatusCode = (int)response.StatusCode };
                 }
+                if (ReadDocumentHeader(response, "xRegistry-documenturl") is { } documentUrl)
+                {
+                    ValidateVersionUrl(response, documentUrl, versionXid, "xRegistry-documenturl",
+                        "The HTTP Document locator disagrees with the exact supplying Version.",
+                        requireAbsolute: true, allowDetails: false);
+                }
                 if (response.ContentHeaders.NonValidated.TryGetValues("Content-Location", out var locations))
                 {
                     ValidateVersionContentLocation(response, locations, versionXid,
@@ -1194,26 +1268,24 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                 result = FederationReadResult.FromDocument(versionXid, Context, FederationDocument.TakeOwnership(
                     bytes, contentType, documentOrigin: response.RequestUri.AbsoluteUri));
             }
-            if (meta.ValueKind != JsonValueKind.Undefined)
+            if (publication is null)
             {
-                var after = await DependentMetadataAsync(WirePath(request.Parts) + "/meta", request.Target + "/meta", token)
-                    .ConfigureAwait(false);
+                if (missingEvidence is not null)
+                {
+                    throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                        "The HTTP Version read lacks evidence of the supplying Resource.", innerException: missingEvidence);
+                }
+                var after = await DependentMetadataAsync(metaPath, metaXid, token).ConfigureAwait(false);
                 if (!FederationJson.EqualBounded(meta, after, _budget, token))
                 {
                     throw new FederationException(FederationErrorCode.InconsistentSnapshot,
-                        "The Resource Meta changed while reading its selected default Version Document.");
+                        "The Resource Meta changed while reading its selected Version Document.");
                 }
             }
             return result;
         }
-        catch (HttpRequestException exception) when (meta.ValueKind != JsonValueKind.Undefined)
-        {
-            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
-                "The transport could not complete a previously selected default-Version capture.", innerException: exception)
-            { HttpStatusCode = (int?)exception.StatusCode };
-        }
-        catch (FederationException exception) when (meta.ValueKind != JsonValueKind.Undefined &&
-            exception.Code is FederationErrorCode.NotFound or FederationErrorCode.Unavailable)
+        catch (FederationException exception) when (useDefault &&
+            exception.Code == FederationErrorCode.NotFound)
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                 "A dependent read could not complete the previously selected default-Version capture.", exception.Diagnostic, exception)
@@ -1251,6 +1323,16 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         {
             ValidateVersionUrl(response, self, versionXid, "xRegistry-self",
                 "The HTTP Document xRegistry-self disagrees with the exact selected Version.",
+                requireAbsolute: true, allowDetails: false);
+        }
+        if (ReadDocumentHeader(response, "xRegistry-detailsurl") is { } details)
+        {
+            if (!details.EndsWith("$details", StringComparison.Ordinal))
+            {
+                throw InvalidVersionUrl(response, "xRegistry-detailsurl must select the Details View.");
+            }
+            ValidateVersionUrl(response, details, versionXid, "xRegistry-detailsurl",
+                "The HTTP Document xRegistry-detailsurl disagrees with the exact selected Version.",
                 requireAbsolute: true, allowDetails: true);
         }
         var marker = ReadDocumentHeader(response, "xRegistry-isdefault");
@@ -1378,14 +1460,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         {
             return await MetadataAsync(path, xid, null, token, checkReadPolicy).ConfigureAwait(false);
         }
-        catch (HttpRequestException exception)
-        {
-            token.ThrowIfCancellationRequested();
-            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
-                "The transport could not complete a dependent HTTP metadata read.", innerException: exception)
-            { HttpStatusCode = (int?)exception.StatusCode };
-        }
-        catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.Unavailable)
+        catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound)
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                 "A dependent HTTP metadata read could not complete the capture.", exception.Diagnostic, exception)
@@ -1404,17 +1479,18 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
     {
         checkReadPolicy?.Invoke(token);
         using var response = await CompleteReadRouteAsync(await SendAsync(path, xid, query, token).ConfigureAwait(false),
-            xid, visited: null, establishedCapture: false, allowSeeOther: true, token, checkReadPolicy).ConfigureAwait(false);
+            xid, visited: null, allowSeeOther: true, token, checkReadPolicy).ConfigureAwait(false);
         checkReadPolicy?.Invoke(token);
         if (response.StatusCode != HttpStatusCode.OK)
         {
-            throw await FailureAsync(response, token, checkReadPolicy).ConfigureAwait(false);
+            throw await FailureAsync(response, token, checkReadPolicy, sourceLookup: path.Length == 0 || Model is null)
+                .ConfigureAwait(false);
         }
         var json = await ReadMetadataBodyAsync(response, token, checkReadPolicy).ConfigureAwait(false);
         if (xid is not null)
         {
             ValidateIdentity(json, xid);
-            if (query is null)
+            if (query is null && !path.EndsWith("$doc", StringComparison.Ordinal))
             {
                 var parts = FederationSyntax.Xid(xid);
                 ValidateApiSelf(json, parts);
@@ -1426,8 +1502,15 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
     private void ValidateApiSelf(JsonElement metadata, string[] parts)
     {
-        if (parts.Length is not (4 or 6) || !metadata.TryGetProperty("self", out var self)) { return; }
-        if (self.ValueKind != JsonValueKind.String || self.GetString() is not { } link)
+        if (parts.Length is not (4 or 6)) { return; }
+        var resource = DocumentTreeFormat.Resource(Model, parts);
+        var hasLocator = metadata.TryGetProperty("documenturl", out var documentUrl);
+        if (hasLocator && (!resource.HasDocument || documentUrl.ValueKind != JsonValueKind.String))
+        {
+            throw FederationJson.Invalid("A documenturl must be a URI on a document-bearing Resource or Version.");
+        }
+        if (!metadata.TryGetProperty("self", out var self) ||
+            self.ValueKind != JsonValueKind.String || self.GetString() is not { } link)
         {
             throw FederationJson.Invalid("API-view Resource and Version self values must be absolute HTTP URLs.");
         }
@@ -1444,7 +1527,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
         var path = uri.AbsolutePath;
         var details = path.EndsWith("$details", StringComparison.Ordinal);
-        if (details != DocumentTreeFormat.Resource(Model, parts).HasDocument)
+        if (details != resource.HasDocument)
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                 "The API-view self URL uses the wrong $details form for its Resource model.");
@@ -1460,6 +1543,17 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                 "The API-view self URL does not identify the selected entity.");
+        }
+        if (resource.HasDocument && (parts.Length == 6 || metadata.TryGetProperty("versionid", out _)))
+        {
+            if (!hasLocator) { throw FederationJson.Invalid("A document-bearing Version must include documenturl in API view."); }
+            var expected = metadata.TryGetProperty(resource.Singular + "url", out _)
+                ? FederationJson.String(metadata, resource.Singular + "url") : link[..^8];
+            if (documentUrl.GetString() != expected)
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The documenturl disagrees with the selected entity's document locator.");
+            }
         }
     }
 
@@ -1526,7 +1620,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         { HttpStatusCode = (int)response.StatusCode };
 
     private async ValueTask<XRegistryHttpResponse> CompleteReadRouteAsync(XRegistryHttpResponse response,
-        string? xid, HashSet<string>? visited, bool establishedCapture, bool allowSeeOther, CancellationToken token,
+        string? xid, HashSet<string>? visited, bool allowSeeOther, CancellationToken token,
         Action<CancellationToken>? checkReadPolicy = null)
     {
         if (!_options.FollowSameRegistryRedirects || !IsReadRedirect(response.StatusCode, allowSeeOther))
@@ -1541,10 +1635,11 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             {
                 checkReadPolicy?.Invoke(token);
                 var redirect = response;
-                response = await FollowReadRedirectAsync(redirect, visited, ++hops, establishedCapture, token)
+                response = await FollowReadRedirectAsync(redirect, visited, ++hops,
+                    allowSeeOther ? null : xid, token)
                     .ConfigureAwait(false);
                 redirect.Dispose();
-                Observe(response, xid);
+                Observe(response, xid, token);
             }
             return response;
         }
@@ -1561,7 +1656,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         (allowSeeOther && status == HttpStatusCode.SeeOther);
 
     private async ValueTask<XRegistryHttpResponse> FollowReadRedirectAsync(XRegistryHttpResponse redirect,
-        HashSet<string> visited, int hops, bool establishedCapture, CancellationToken token)
+        HashSet<string> visited, int hops, string? documentVersion, CancellationToken token)
     {
         var locations = redirect.Headers.NonValidated.TryGetValues("Location", out var fields) ? fields.Take(2).ToArray() : [];
         if (locations.Length != 1 || locations[0].Length == 0)
@@ -1582,15 +1677,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
         catch (OperationCanceledException exception) when (!token.IsCancellationRequested)
         {
-            throw new FederationException(establishedCapture ? FederationErrorCode.InconsistentSnapshot : FederationErrorCode.Unavailable,
+            throw new FederationException(FederationErrorCode.Unavailable,
                 "The HTTP redirect request expired before the target responded.", innerException: exception);
-        }
-        catch (HttpRequestException exception) when (establishedCapture)
-        {
-            token.ThrowIfCancellationRequested();
-            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
-                "The HTTP redirect target could not complete the capture.", innerException: exception)
-            { HttpStatusCode = (int?)exception.StatusCode };
         }
 
         void ValidateTarget(Uri target)
@@ -1602,6 +1690,12 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                 { HttpStatusCode = (int)redirect.StatusCode };
             }
             RequireRegistryLinkPolicy(redirect.RequestUri, target, (int)redirect.StatusCode, token);
+            if (documentVersion is not null && _options.IsDocumentSource?.Invoke(documentVersion, target) != true)
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                    "The redirect does not establish the exact supplying Version.")
+                { HttpStatusCode = (int)redirect.StatusCode };
+            }
             _budget.ChargeRequest();
             _budget.ChargeObject();
         }
@@ -1618,11 +1712,12 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
     }
 
     private async ValueTask<JsonElement> ReadMetadataBodyAsync(XRegistryHttpResponse response, CancellationToken token,
-        Action<CancellationToken>? checkReadPolicy = null)
+        Action<CancellationToken>? checkReadPolicy = null, bool collectionPage = false)
     {
         token.ThrowIfCancellationRequested();
         _ = ReadMetadataMediaType(response);
-        var bytes = await BodyAsync(response, token, checkReadPolicy: checkReadPolicy).ConfigureAwait(false);
+        var bytes = await BodyAsync(response, token, checkReadPolicy: checkReadPolicy, collectionPage: collectionPage)
+            .ConfigureAwait(false);
         try
         {
             return FederationJson.Parse(bytes, _budget, token);
@@ -1652,7 +1747,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         {
             response = ifMatch is null
                 ? await _client.SendAsync(HttpMethod.Get, path, query: query, cancellationToken: token).ConfigureAwait(false)
-                : await _client.GetIfMatchAsync(path, ifMatch.Tag, query, token).ConfigureAwait(false);
+                : await _client.GetIfMatchAsync(path, ifMatch.Tag, query, cancellationToken: token).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (!token.IsCancellationRequested)
         {
@@ -1661,7 +1756,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
         try
         {
-            Observe(response, xid);
+            Observe(response, xid, token);
             return response;
         }
         catch
@@ -1671,7 +1766,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
     }
 
-    private void Observe(XRegistryHttpResponse response, string? xid)
+    private void Observe(XRegistryHttpResponse response, string? xid, CancellationToken token)
     {
         var uri = response.RequestUri;
         var (transaction, invalidTransaction) = ReadResponseTransactionId(response);
@@ -1694,6 +1789,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         {
             return;
         }
+        string? assertedRoot = null;
+        Uri? servingRoot = null;
         foreach (var link in ReadLinks(response))
         {
             // An overridden link context is not used to identify this response's Registry.
@@ -1701,19 +1798,40 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             {
                 continue;
             }
+            if (!UriSyntax.IsReference(link.Reference, out var absolute) ||
+                !Uri.TryCreate(uri, link.Reference, out var root) || root.Scheme is not ("https" or "http") ||
+                root.Query.Length != 0 || root.Fragment.Length != 0)
+            {
+                throw FederationJson.Invalid("The response has a malformed Registry root assertion.");
+            }
+            var resolved = absolute ? link.Reference : DocumentUriReference.ResolveSpelling(uri, link.Reference, root);
+            if (assertedRoot is not null && assertedRoot != resolved)
+            {
+                throw FederationJson.Invalid("The response asserts multiple distinct Registry roots.");
+            }
+            assertedRoot = resolved;
+            servingRoot = root;
             if (DocumentUriReference.HasAuthoredUserInfo(link.Reference) ||
-                !Uri.TryCreate(uri, link.Reference, out var root) ||
                 DocumentUriReference.ReinterpretsIpv4Host(link.Reference, root) || root.UserInfo.Length != 0 ||
                 root.GetLeftPart(UriPartial.Authority) != _client.Root.GetLeftPart(UriPartial.Authority))
             {
                 throw new FederationException(FederationErrorCode.PolicyDenied, "The serving Registry link crosses the selected trust boundary.")
                 { HttpStatusCode = (int)response.StatusCode };
             }
-            if (root.Query.Length != 0 || root.Fragment.Length != 0 ||
-                root.AbsoluteUri.TrimEnd('/') != _client.Root.AbsoluteUri.TrimEnd('/'))
+        }
+        var bootstrap = xid == "/" && _bootstrapRoot.ValueKind == JsonValueKind.Undefined && response.StatusCode == HttpStatusCode.OK;
+        if (servingRoot is not null)
+        {
+            RequireRegistryLinkPolicy(uri, servingRoot, (int)response.StatusCode, token);
+            // The descendant base appends a slash; it is not evidence of an equivalent Registry view.
+            if (assertedRoot != (bootstrap ? uri : _client.ReadRoot).OriginalString)
             {
                 throw new FederationException(FederationErrorCode.UnsupportedOperation, "A relocated Registry root requires a new explicit source selection.");
             }
+        }
+        if (bootstrap)
+        {
+            _effectiveRoot = uri;
         }
     }
 
@@ -1737,7 +1855,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
     private async ValueTask<byte[]> BodyAsync(XRegistryHttpResponse response, CancellationToken token,
         PublicationByteDescriptor? pinnedDocument = null, Action<CancellationToken>? checkReadPolicy = null,
-        bool returnsDocument = false)
+        bool returnsDocument = false, bool collectionPage = false)
     {
         if ((int)response.StatusCode is >= 200 and < 300 && response.ContentHeaders.NonValidated.Contains("Content-Range"))
         {
@@ -1789,22 +1907,43 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
         catch (OperationCanceledException exception) when (!token.IsCancellationRequested)
         {
-            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+            throw new FederationException(collectionPage ? FederationErrorCode.Unavailable : FederationErrorCode.InconsistentSnapshot,
                 "The HTTP request expired before the selected response body could be captured.", innerException: exception)
             { HttpStatusCode = (int)response.StatusCode };
         }
         token.ThrowIfCancellationRequested();
-        return destination.Complete();
+        var bytes = destination.Complete();
+        if (_captureBodies is not null && response.StatusCode is HttpStatusCode.OK or HttpStatusCode.SeeOther)
+        {
+            _budget.ChargeWork(bytes.Length);
+            var uri = response.RequestUri.OriginalString;
+            var etag = response.Headers.ETag?.ToString();
+            var type = response.ContentHeaders.ContentType?.ToString();
+            var digest = SHA256.HashData(bytes);
+            if (!_rechecking)
+            {
+                _captureBodies.Enqueue((uri, etag, type, digest));
+            }
+            else if (!_captureBodies.TryDequeue(out var prior) || uri != prior.Uri || etag != prior.ETag ||
+                type != prior.Type || !digest.AsSpan().SequenceEqual(prior.Digest))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "A dependent HTTP representation changed during the live capture.")
+                { HttpStatusCode = (int)response.StatusCode };
+            }
+        }
+        return bytes;
     }
 
     private async ValueTask<FederationException> FailureAsync(XRegistryHttpResponse response, CancellationToken token,
-        Action<CancellationToken>? checkReadPolicy = null)
+        Action<CancellationToken>? checkReadPolicy = null, bool sourceLookup = false)
     {
         var (transaction, invalidTransaction) = ReadResponseTransactionId(response);
         if (response.StatusCode is HttpStatusCode.NotModified or HttpStatusCode.PartialContent)
         {
             token.ThrowIfCancellationRequested();
-            return new FederationException(FederationErrorCode.InconsistentSnapshot,
+            return new FederationException(response.StatusCode == HttpStatusCode.NotModified
+                    ? FederationErrorCode.Unavailable : FederationErrorCode.InconsistentSnapshot,
                 response.StatusCode == HttpStatusCode.NotModified
                     ? "The HTTP source returned Not Modified without a stored representation for this capture."
                     : "The HTTP source returned an unsolicited partial representation for this capture.")
@@ -1873,19 +2012,24 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         var code = statusOutcome ?? (response.StatusCode switch
         {
             HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented => FederationErrorCode.UnsupportedOperation,
-            HttpStatusCode.BadRequest when type == NotAvailableProblem =>
+            HttpStatusCode.BadRequest when type is NotAvailableProblem or CannotDocXrefProblem =>
                 FederationErrorCode.UnsupportedOperation,
-            HttpStatusCode.BadRequest when type == "https://github.com/xregistry/spec/blob/main/core/spec.md#cannot_doc_xref" =>
-                FederationErrorCode.UnsupportedOperation,
-            HttpStatusCode.NotFound when type == "https://github.com/xregistry/spec/blob/main/core/http.md#api_not_found" => FederationErrorCode.UnsupportedOperation,
-            HttpStatusCode.NotFound when type == "https://github.com/xregistry/spec/blob/main/core/spec.md#not_found" => FederationErrorCode.NotFound,
+            HttpStatusCode.NotFound when type == ApiNotFoundProblem => FederationErrorCode.UnsupportedOperation,
+            HttpStatusCode.NotFound when type == NotFoundProblem => FederationErrorCode.NotFound,
             HttpStatusCode.NotFound => FederationErrorCode.Unavailable,
             _ when (int)response.StatusCode is >= 300 and < 400 => FederationErrorCode.PolicyDenied,
-            _ when type == "https://github.com/xregistry/spec/blob/main/core/spec.md#unsupported_specversion" => FederationErrorCode.UnsupportedVersion,
+            _ when type == UnsupportedVersionProblem => FederationErrorCode.UnsupportedVersion,
             _ => FederationErrorCode.Unavailable
         });
-        return new FederationException(code, "The selected HTTP source rejected the read.", type)
+        // An arbitrary problem type can itself carry private query parameters or credentials.
+        var diagnostic = type switch
         {
+            NotAvailableProblem or CannotDocXrefProblem or ApiNotFoundProblem or NotFoundProblem or UnsupportedVersionProblem => type,
+            _ => null
+        };
+        return new FederationException(code, "The selected HTTP source rejected the read.", diagnostic)
+        {
+            IsSourceLookupFailure = sourceLookup,
             HttpStatusCode = (int)response.StatusCode,
             HttpProblemDetails = problem,
             HttpTransactionId = transaction,
@@ -1905,7 +2049,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
     private bool ApiAvailable(string name) => Capabilities.TryGetProperty("available", out var available) &&
         available.ValueKind == JsonValueKind.Object && available.EnumerateObject().Any(api =>
-            string.Equals(api.Name, name, StringComparison.OrdinalIgnoreCase) && api.Value.ValueKind == JsonValueKind.Object);
+            RegistryCaseFolding.CapabilityComparer.Equals(api.Name, name) && api.Value.ValueKind == JsonValueKind.Object);
 
     private void ValidateAvailableApis(CancellationToken token)
     {
@@ -1914,7 +2058,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         {
             throw FederationJson.Invalid("Enabled HTTP capability available must be an object.");
         }
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>(RegistryCaseFolding.CapabilityComparer);
         foreach (var api in available.EnumerateObject())
         {
             token.ThrowIfCancellationRequested();
@@ -1930,9 +2074,13 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
     private bool HasEnabledFlag(string name) => Capabilities.TryGetProperty("flags", out var flags) &&
         flags.ValueKind == JsonValueKind.Array && flags.EnumerateArray().Any(flag =>
-            flag.ValueKind == JsonValueKind.String && string.Equals(flag.GetString(), name, StringComparison.OrdinalIgnoreCase));
+            flag.ValueKind == JsonValueKind.String && RegistryCaseFolding.CapabilityComparer.Equals(flag.GetString(), name));
 
     private const string NotAvailableProblem = "https://github.com/xregistry/spec/blob/main/core/spec.md#not_available";
+    private const string CannotDocXrefProblem = "https://github.com/xregistry/spec/blob/main/core/spec.md#cannot_doc_xref";
+    private const string ApiNotFoundProblem = "https://github.com/xregistry/spec/blob/main/core/http.md#api_not_found";
+    private const string NotFoundProblem = "https://github.com/xregistry/spec/blob/main/core/spec.md#not_found";
+    private const string UnsupportedVersionProblem = "https://github.com/xregistry/spec/blob/main/core/spec.md#unsupported_specversion";
 
     private static bool ExplicitlyUnsupportedModelSource(FederationException exception) =>
         exception.Code == FederationErrorCode.UnsupportedOperation &&
@@ -2008,6 +2156,10 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         if (xid == "/" && SpecVersion.Length != 0 && FederationJson.String(entity, "specversion") != SpecVersion)
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The source Core version changed during the session.");
+        }
+        if (xid == "/" && Context.RootIdentityChecked && FederationSyntax.RegistryIdentity(entity) != Context.RegistryUri)
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The source Registry identity changed during the session.");
         }
         foreach (var (member, expected) in ExpectedIds(FederationSyntax.Xid(xid)))
         {

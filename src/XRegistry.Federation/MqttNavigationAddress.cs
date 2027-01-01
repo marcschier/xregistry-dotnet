@@ -1,116 +1,115 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text;
-using System.Text.Json;
 using XRegistry.Models;
 
 namespace XRegistry.Federation;
 
 internal sealed record MqttNavigationAddress(Uri Broker, string RequestTopic, MqttNativeRequest Read)
 {
-    // Parse the broker separately: normal URI path canonicalization can change the target or topic.
-    internal static MqttNavigationAddress Parse(string value)
+    // Parse the raw path before System.Uri can normalize dot levels and escapes.
+    internal static (Uri Broker, string Topic) DecodeTopic(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
         const string prefix = "mqtts://";
+        var path = value.IndexOf('/', Math.Min(value.Length, prefix.Length));
         if (value.Length > 3 * ushort.MaxValue + 16_384 || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-            value.Contains('#', StringComparison.Ordinal))
+            value.AsSpan().ContainsAny('?', '#') || path < 0 ||
+            !Uri.TryCreate(value[..path], UriKind.Absolute, out var broker) || !CatalogBindingSyntax.IsMqttTlsEndpoint(broker))
         {
-            throw Invalid("Expected a bounded, fragment-free MQTT TLS navigation address.");
+            throw Invalid("Invalid MQTT navigation broker or path.");
         }
-        var path = value.IndexOf('/', prefix.Length);
-        if (path < 0 || !Uri.TryCreate(value[..path], UriKind.Absolute, out var broker) ||
-            !CatalogBindingSyntax.IsMqttTlsEndpoint(broker))
+        var levels = value[(path + 1)..].Split('/');
+        for (var index = 0; index < levels.Length; index++)
         {
-            throw Invalid("Invalid MQTT navigation broker authority.");
-        }
-        var separator = value.IndexOf('/', path + 1);
-        if (separator <= path + 1)
-        {
-            throw Invalid("An MQTT navigation address needs a topic segment and target path.");
-        }
-        var encoded = value[(path + 1)..separator];
-        var topic = encoded switch
-        {
-            "!." => ".",
-            "!.." => "..",
-            _ => Uri.UnescapeDataString(encoded)
-        };
-        if (!CatalogBindingSyntax.IsMqttTopicName(topic) || !SameEncodedTopic(encoded, EncodeTopic(topic)))
-        {
-            throw Invalid("Invalid or noncanonical MQTT navigation topic segment.");
-        }
-        var queryAt = value.IndexOf('?', separator);
-        var target = queryAt < 0 ? value[separator..] : value[separator..queryAt];
-        var query = queryAt < 0 ? "" : value[queryAt..];
-        string? qualifier = query switch
-        {
-            "" => null,
-            "?view=document" => "document",
-            "?surface=capabilities" or "?surface=capabilitiesoffered" or "?surface=model" or
-                "?surface=modelsource" or "?surface=export" or "?surface=discovery" => query["?surface=".Length..],
-            _ => throw Invalid("Invalid native MQTT navigation query.")
-        };
-        var body = RegistryJson.Create(writer =>
-        {
-            writer.WriteStartObject();
-            writer.WriteString("operation", "read");
-            writer.WriteString("target", target);
-            if (qualifier is not null)
+            var encoded = levels[index];
+            var level = Uri.UnescapeDataString(encoded);
+            if (level is "." or ".." || level.Contains('/', StringComparison.Ordinal) ||
+                !SameEncoding(encoded, Uri.EscapeDataString(level)))
             {
-                writer.WriteString(qualifier == "document" ? "view" : "surface", qualifier);
+                throw Invalid("Invalid or noncanonical MQTT topic level.");
             }
-            writer.WriteEndObject();
-        });
-        var read = MqttNativeRequest.Parse(Encoding.UTF8.GetBytes(body.RootElement.GetRawText()), new());
-        return new(broker, topic, read);
+            levels[index] = level;
+        }
+        var topic = string.Join('/', levels);
+        if (!CatalogBindingSyntax.IsMqttTopicName(topic)) { throw Invalid("Invalid MQTT navigation topic."); }
+        return (broker, topic);
     }
 
-    internal static string Encode(Uri broker, string requestTopic, MqttNativeRequest read)
+    internal static MqttNavigationAddress Parse(string value, string? topicBase = null)
     {
-        ArgumentNullException.ThrowIfNull(broker);
-        ArgumentNullException.ThrowIfNull(requestTopic);
+        var (broker, topic) = DecodeTopic(value);
+        // Unconfigured parsing is for checking result URIs only, never for selecting a Registry to contact.
+        if (topicBase is null)
+        {
+            var levels = topic.Split('/');
+            // IDs and topic-base levels may themselves be named "read". An XID spans at most six levels.
+            for (var action = Math.Max(1, levels.Length - 7); action < levels.Length; action++)
+            {
+                if (levels[action] != "read") { continue; }
+                var service = action == levels.Length - 1 || levels[action - 1] == "document";
+                var candidate = string.Join('/', levels, 0, service ? action - 1 : action);
+                if (TryRead(candidate, topic) is { } read) { return new(broker, candidate, read); }
+            }
+            throw Invalid("An MQTT navigation URI needs a read action.");
+        }
+        return new(broker, topicBase, TryRead(topicBase, topic) ?? throw Invalid("The topic does not identify a read under this base."));
+    }
+
+    internal static MqttNativeRequest? TryRead(string candidate, string topic)
+    {
+        if (!CatalogBindingSyntax.IsMqttTopicBase(candidate) || !topic.StartsWith(candidate + "/", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        try
+        {
+            var request = MqttNativeRequest.Decode(candidate, topic, [], new());
+            return request.Operation == "read" ? request : null;
+        }
+        catch (RegistryException) { return null; }
+    }
+
+    internal static string Encode(Uri broker, string topicBase, MqttNativeRequest read)
+    {
         ArgumentNullException.ThrowIfNull(read);
-        if (!CatalogBindingSyntax.IsMqttTlsEndpoint(broker) || !CatalogBindingSyntax.IsMqttTopicName(requestTopic) ||
-            read.Operation != "read" || read.Flags.ValueKind != JsonValueKind.Undefined ||
+        if (read.Operation != "read" || read.Flags.ValueKind != System.Text.Json.JsonValueKind.Undefined ||
             read.Page is not null)
         {
-            throw Invalid("Only an explicit MQTT broker, literal topic and unadorned native read can form a navigation address.");
+            throw Invalid("Only an unadorned MQTT read can form a navigation address.");
         }
-        var query = read.Surface is { } surface ? "?surface=" + surface : read.DocumentView ? "?view=document" : "";
-        return broker.OriginalString + "/" + EncodeTopic(requestTopic) + read.AuthoredTarget + query;
+        return EncodeRead(broker, topicBase, read.AuthoredTarget, read.Surface, read.DocumentView);
     }
 
-    internal static string EncodeMetadataEntity(Uri broker, string requestTopic, RegistryPath entity)
+    internal static string EncodeMetadataEntity(Uri broker, string topicBase, RegistryPath entity)
     {
-        ArgumentNullException.ThrowIfNull(entity);
         if (entity.Kind is not (RegistryPathKind.Group or RegistryPathKind.Resource or RegistryPathKind.Meta or RegistryPathKind.Version))
         {
             throw Invalid("The created entity has no native MQTT metadata address.");
         }
-        return EncodeMetadataRead(broker, requestTopic, entity);
+        return EncodeMetadataRead(broker, topicBase, entity);
     }
 
-    internal static string EncodeMetadataRead(Uri broker, string requestTopic, RegistryPath path)
+    internal static string EncodeMetadataRead(Uri broker, string topicBase, RegistryPath path) =>
+        path.Kind is RegistryPathKind.Registry or RegistryPathKind.Group or RegistryPathKind.Resource or RegistryPathKind.Version or
+            RegistryPathKind.Meta or RegistryPathKind.VersionCollection or RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection
+            ? EncodeRead(broker, topicBase, path.PathWithoutView, null, false)
+            : throw Invalid("The target has no native MQTT metadata address.");
+
+    internal static string EncodeRead(Uri broker, string topicBase, string target, string? surface, bool document)
     {
-        ArgumentNullException.ThrowIfNull(broker);
-        ArgumentNullException.ThrowIfNull(requestTopic);
-        ArgumentNullException.ThrowIfNull(path);
-        if (!CatalogBindingSyntax.IsMqttTlsEndpoint(broker) || !CatalogBindingSyntax.IsMqttTopicName(requestTopic) ||
-            path.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group or RegistryPathKind.Resource or RegistryPathKind.Version or
-                RegistryPathKind.Meta or RegistryPathKind.VersionCollection or RegistryPathKind.GroupCollection or
-                RegistryPathKind.ResourceCollection))
+        if (!CatalogBindingSyntax.IsMqttTlsEndpoint(broker)) { throw Invalid("Invalid MQTT navigation broker."); }
+        string topic;
+        try { topic = MqttNativeRequest.Topic(topicBase, "read", target, surface, document); }
+        catch (RegistryException exception) when (exception.Diagnostic.Code == "bad_request")
         {
-            throw Invalid("The target has no native MQTT metadata address.");
+            throw new RegistryException(new("unsupported_operation", target,
+                "The required read address cannot be represented by an MQTT topic."), exception);
         }
-        return broker.OriginalString + "/" + EncodeTopic(requestTopic) +
-            (path.IsDetails ? path.ToXid() : path.EscapedPath);
+        return broker.OriginalString + "/" + string.Join('/', topic.Split('/').Select(Uri.EscapeDataString));
     }
 
-    private static string EncodeTopic(string topic) => topic is "." or ".." ? "!" + topic : Uri.EscapeDataString(topic);
-
-    private static bool SameEncodedTopic(string actual, string canonical)
+    private static bool SameEncoding(string actual, string canonical)
     {
         if (actual.Length != canonical.Length) { return false; }
         for (var index = 0; index < canonical.Length; index++)
@@ -119,10 +118,7 @@ internal sealed record MqttNavigationAddress(Uri Broker, string RequestTopic, Mq
             if (canonical[index] == '%')
             {
                 if (char.ToUpperInvariant(actual[index + 1]) != canonical[index + 1] ||
-                    char.ToUpperInvariant(actual[index + 2]) != canonical[index + 2])
-                {
-                    return false;
-                }
+                    char.ToUpperInvariant(actual[index + 2]) != canonical[index + 2]) { return false; }
                 index += 2;
             }
         }

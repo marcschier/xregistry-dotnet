@@ -72,8 +72,8 @@ public class WotJsonLdProbeBudgetTests
         var uri = new Uri("https://EXAMPLE.test:443/" + new string('x', 2048));
         var authoredBase = explicitBase ? "https://BASE.test:443/" + new string('y', 2048) : null;
         var document = new FederationDocument(Encoding.UTF8.GetBytes("{}"), documentBase: authoredBase);
-        var prefixWork = 1L + uri.OriginalString.Length + uri.AbsoluteUri.Length;
-        var requiredWork = prefixWork + 1L + (explicitBase ? 2L * authoredBase!.Length : uri.AbsoluteUri.Length);
+        var prefixWork = 1L + 2L * uri.OriginalString.Length;
+        var requiredWork = prefixWork + 1L + (explicitBase ? 2L * authoredBase!.Length : uri.OriginalString.Length);
         var budget = new FederationReadBudget(new(maxWork: requiredWork + delta));
 
         if (delta < 0)
@@ -87,8 +87,7 @@ public class WotJsonLdProbeBudgetTests
         else
         {
             var resolved = WotJsonLdBaseResolver.JsonLdDocumentBase(document, uri, budget, CancellationToken.None);
-            var expected = explicitBase ? new Uri(authoredBase!).AbsoluteUri : uri.AbsoluteUri;
-            await Assert.That(resolved.AbsoluteUri).IsEqualTo(expected);
+            await Assert.That(resolved.OriginalString).IsEqualTo(authoredBase ?? uri.OriginalString);
             await Assert.That(budget.Work).IsEqualTo(requiredWork);
         }
 

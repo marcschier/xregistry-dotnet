@@ -29,7 +29,7 @@ public enum FederationRepresentation
     ApiView,
 }
 
-/// <summary>A literal label value comparator; map keys are exact and values use ordinal ignore-case.</summary>
+/// <summary>A literal label value comparator; map keys are exact and values use Core default case folding.</summary>
 public sealed record FederationLabelSelector
 {
     /// <summary>Creates a selector without wildcard parsing or Unicode normalization.</summary>
@@ -74,9 +74,9 @@ public sealed record FederationLabelSelector
             if (string.Equals(name, Label, StringComparison.Ordinal)) { selected = label.Value; }
         }
         if (selected.ValueKind == JsonValueKind.Undefined) { return false; }
-        var value = selected.GetString();
-        budget?.ChargeWork(1L + Value.Length + value!.Length);
-        return string.Equals(value, Value, StringComparison.OrdinalIgnoreCase);
+        var value = selected.GetString()!;
+        budget?.ChargeWork(1L + Value.Length + value.Length);
+        return RegistryCaseFolding.Fold(value) == RegistryCaseFolding.Fold(Value);
     }
 }
 
@@ -86,7 +86,8 @@ public sealed record FederationReadRequest
     /// <summary>Creates and validates a typed read. Unknown enum values are explicitly unsupported.</summary>
     public FederationReadRequest(FederationOperation operation, string target,
         FederationLabelSelector? selector = null,
-        FederationRepresentation representation = FederationRepresentation.DocumentView)
+        FederationRepresentation representation = FederationRepresentation.DocumentView,
+        string? expectedRegistryUri = null)
     {
         ArgumentNullException.ThrowIfNull(target);
         if (!Enum.IsDefined(operation) || !Enum.IsDefined(representation))
@@ -111,6 +112,7 @@ public sealed record FederationReadRequest
         Target = target;
         Selector = selector;
         Representation = representation;
+        ExpectedRegistryUri = FederationSyntax.RegistryIdentity(expectedRegistryUri);
     }
 
     /// <summary>The read operation.</summary>
@@ -121,6 +123,8 @@ public sealed record FederationReadRequest
     public FederationLabelSelector? Selector { get; }
     /// <summary>The explicit metadata view, never silently changed by a binding.</summary>
     public FederationRepresentation Representation { get; }
+    /// <summary>The optional exact identity of the selected Registry, never sent as a wire parameter.</summary>
+    public string? ExpectedRegistryUri { get; }
     internal string[] Parts { get; }
 
     /// <summary>Parses the pinned illustrative request envelope; it is not a new wire protocol.</summary>
@@ -128,7 +132,7 @@ public sealed record FederationReadRequest
         FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
     {
         var data = FederationJson.Parse(utf8Json, budget, cancellationToken);
-        FederationJson.Fields(data, "operation", "target", "selector");
+        FederationJson.Fields(data, "operation", "target", "selector", "expectedregistryuri");
         var operation = FederationJson.String(data, "operation") switch
         {
             "entity" => FederationOperation.Entity,
@@ -146,7 +150,9 @@ public sealed record FederationReadRequest
             selector = new(FederationJson.String(selection, "label"),
                 FederationJson.String(selection, "value", true));
         }
-        return new(operation, FederationJson.String(data, "target"), selector);
+        return new(operation, FederationJson.String(data, "target"), selector,
+            expectedRegistryUri: data.TryGetProperty("expectedregistryuri", out _)
+                ? FederationJson.String(data, "expectedregistryuri") : null);
     }
 }
 
@@ -162,6 +168,10 @@ public enum FederationResolutionOwner
 /// <summary>Interpretation of the enabled (not offered) federation capability.</summary>
 public static class FederationCapabilities
 {
+    internal static bool IsStandardField(string name) =>
+        name is "available" or "compatibilities" or "events" or "flags" or "formats" or "ignores" or
+            "mutable" or "pagination" or "shortself" or "specversions" or "versionmodes";
+
     /// <summary>Absent means consumer; malformed or unsupported signals are never defaulted.</summary>
     public static FederationResolutionOwner GetResolutionOwner(JsonElement enabledCapabilities)
     {
@@ -171,7 +181,7 @@ public static class FederationCapabilities
         {
             return FederationResolutionOwner.Consumer;
         }
-        var resolution = FederationJson.String(federation, "resolution");
+        var resolution = FederationJson.String(federation, "resolution", true);
         if (federation.EnumerateObject().Any(property => property.Name != "resolution"))
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "Unsupported federation capability field.");

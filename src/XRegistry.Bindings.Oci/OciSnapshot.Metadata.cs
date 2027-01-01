@@ -44,7 +44,7 @@ public sealed partial class OciSnapshot
                 foreach (var entry in entries)
                 {
                     var labels = await SelectionLabelsAsync(entry, kind, state, cancellationToken).ConfigureAwait(false);
-                    if (!selector.Matches(labels)) { continue; }
+                    if (!selector.Matches(labels, session.Budget, cancellationToken)) { continue; }
                     if (match is not null)
                     {
                         throw new FederationException(FederationErrorCode.Ambiguous, "More than one entity matches the literal label.");
@@ -102,6 +102,8 @@ public sealed partial class OciSnapshot
             var version = await RecordAsync(descriptor, kind, descriptor.Xid, cancellationToken).ConfigureAwait(false);
             CheckDefault(owner!.Meta, version);
             var metadata = CopyMetadata(version);
+            metadata.Remove("documenturl");
+            foreach (var name in DocumentViewVersionFields.Validation) { metadata.Remove(name); }
             metadata["self"] = "#" + pointer;
             return metadata;
         }

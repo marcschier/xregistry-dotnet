@@ -14,6 +14,21 @@ namespace XRegistry.Server.Tests;
 public class SchemaRegistryDomainTests
 {
     [Test]
+    public async Task SchemaMetaCanNameAReplacementWithoutChangingTheDefaultVersion()
+    {
+        var engine = SchemaEngine();
+        const string path = "/schemagroups/g/schemas/s";
+        await Send(engine, RegistryAction.Replace, path + "$details",
+            """{"format":"JsonSchema/draft-07","schema":{"type":"string"}}""");
+        await Send(engine, RegistryAction.Patch, path + "/meta",
+            """{"deprecated":{"alternative":"https://registry.example/catalog/schemagroups/g/schemas/next"}}""");
+        var meta = (await Send(engine, RegistryAction.Read, path + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("deprecated").GetProperty("alternative").GetString())
+            .IsEqualTo("https://registry.example/catalog/schemagroups/g/schemas/next");
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("1");
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task SchemaFormatIsRequiredOnCreationAndCannotBeRemovedFromAnExistingVersion(bool exactVersion)
@@ -169,6 +184,41 @@ public class SchemaRegistryDomainTests
         var next = await Send(engine, RegistryAction.Post, "/schemagroups/g/schemas/com.example.event.v1$details",
             """{"format":"Avro/1.11.0","schema":"string"}""");
         await Assert.That(next.Metadata!.RootElement.GetProperty("versionid").GetString()).IsEqualTo("12");
+    }
+
+    [Test]
+    public async Task DisabledSchemaExtensionsRejectTheWholeWriteWithoutInspectingOpaqueValues()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "schema-domain",
+            PublicRoot = new("https://registry.example/schema"),
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.Schema),
+            IsExtensionDisabled = static (_, pointer) => pointer == "/disabledfeature"
+        };
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        const string group = "/schemagroups/g";
+        const string schema = group + "/schemas/s$details";
+        await Send(engine, RegistryAction.Replace, group, """
+            {"vendor":{"disabledfeature":false},"schemas":{"s":{"format":"JsonSchema/draft-07",
+             "schema":{"type":"string"},"vendor":{"disabledfeature":7}}}}
+            """);
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, group,
+            """{"disabledfeature":true,"schemas":{"s":{"description":"changed"}}}"""), "invalid_attribute");
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, schema,
+            """{"disabledfeature":false,"description":"changed"}"""), "invalid_attribute");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var reopened = new RegistryEngine(options, store, new PermitPolicy());
+        var parent = (await Send(reopened, RegistryAction.Read, group)).Metadata!.RootElement;
+        var child = (await Send(reopened, RegistryAction.Read, schema)).Metadata!.RootElement;
+        await Assert.That(parent.GetProperty("vendor").GetProperty("disabledfeature").GetBoolean()).IsFalse();
+        await Assert.That(child.GetProperty("vendor").GetProperty("disabledfeature").GetInt32()).IsEqualTo(7);
+        await Assert.That(child.TryGetProperty("description", out _)).IsFalse();
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
     }
 
     [Test]

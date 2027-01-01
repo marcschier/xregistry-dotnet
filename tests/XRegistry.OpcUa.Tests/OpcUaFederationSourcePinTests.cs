@@ -52,7 +52,7 @@ public class OpcUaFederationSourcePinTests
         await Assert.That(restored.RemoteNode.ServerApplicationUri).IsEqualTo("urn:App%2f");
         await Assert.That(restored.RemoteNode.NamespaceUri).IsEqualTo("urn:Namespace%2f");
         await Assert.That(restored.Origin.Equals(origin)).IsTrue();
-        await Assert.That(restored.Serialize()).IsEquivalentTo(bytes);
+        await Assert.That(restored.Serialize()).IsEquivalentTo(bytes, EqualityComparer<byte>.Default);
         var targetTable = new NamespaceTable(["http://opcfoundation.org/UA/", "urn:other", "urn:Namespace%2f"]);
         await Assert.That(restored.RemoteNode.MapToLocalNodeId("urn:App%2f", targetTable).NamespaceIndex)
             .IsEqualTo((ushort)2);

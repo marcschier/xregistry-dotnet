@@ -3,17 +3,17 @@
   "models": {
     "descriptor": {
       "sourceRepository": "https://github.com/xregistry/spec",
-      "sourceCommit": "2791038cc20d3e652492576c99a0f46718868086",
+      "sourceCommit": "88c92f9a056ad50045723b79ee58edc507f67965",
       "sourcePath": "workingdrafts/models/descriptor/model.json",
-      "file": "tests/Conformance/DraftSources/descriptor-2791038c/model.json",
-      "sha256": "9b2ec552922a3219c749caeed575882ab9585c937b5110d6008f5864085b7bf5"
+      "file": "tests/Conformance/DraftSources/descriptor-88c92f9a/model.json",
+      "sha256": "f5f90cba27adc5290e5f9c3dfe4b27e4ffbc9d6b5aada3419fbece01d48a7146"
     },
     "api": {
-      "sourceRepository": "https://github.com/marcschier/xregistry-drafts",
-      "sourceCommit": "b6a3e1522e4cfbbb2fe6d01723a2b0c9cc025133",
+      "sourceRepository": "https://github.com/xregistry/spec",
+      "sourceCommit": "e86c3b4c63c85c68524cf5526a49a6745a9580f0",
       "sourcePath": "workingdrafts/models/api/model.json",
-      "file": "tests/Conformance/DraftSources/api-b6a3e152/model.json",
-      "sha256": "11c5b5b1c76f5671c67a5d199aea7fe1ef12c156c5c63081791d250a4f7c736c"
+      "file": "tests/Conformance/DraftSources/api-e86c3b4c/model.json",
+      "sha256": "d447c25150027e9e97185451c29d5fc2328507364b4b74f8ebceb8fa96d54d15"
     },
     "api-legacy": {
       "sourceRepository": "https://github.com/marcschier/xregistry-drafts",
@@ -23,11 +23,11 @@
       "sha256": "c3d333b91a8b5b926ba3c41a88c6a55a141697c6f514dc53d820da1608e4250f"
     },
     "publication": {
-      "sourceRepository": "https://github.com/marcschier/xregistry-drafts",
-      "sourceCommit": "b43c89d5fdec82e9362b27672bea96a7e9563956",
+      "sourceRepository": "https://github.com/xregistry/spec",
+      "sourceCommit": "351e3fb1d5860c2c8c10ec0ec178958f9130d7bb",
       "sourcePath": "workingdrafts/publication/model.json",
-      "file": "tests/Conformance/DraftSources/publication/model.json",
-      "sha256": "f287f3c0972e5fda9a8e3c5e8a727ecc43c536f254795cf6a6433a4d69e6d134"
+      "file": "tests/Conformance/DraftSources/publication-351e3fb1/model.json",
+      "sha256": "944b1406b40b59a17e76cfedaf443b6b6320aeacfd496eb4103ffe590a29d488"
     },
     "media-endpoints": {
       "sourceRepository": "https://github.com/xregistry/spec",
@@ -73,10 +73,10 @@
     },
     "wot": {
       "sourceRepository": "https://github.com/xregistry/spec",
-      "sourceCommit": "811de7d20711dd3edc8c676ae634adebee235188",
+      "sourceCommit": "351e3fb1d5860c2c8c10ec0ec178958f9130d7bb",
       "sourcePath": "workingdrafts/models/wot/model.json",
-      "file": "tests/Conformance/DraftSources/wot/model.json",
-      "sha256": "5a1cd2f60e8b54dd7151d6be25d033701a251780c14468711227b2e69a86d832"
+      "file": "tests/Conformance/DraftSources/wot-351e3fb1/model.json",
+      "sha256": "9e2a4040ff57358574d903e8170f5f1ef1d621ef19fca05585df45a09d41a443"
     }
   }
 }

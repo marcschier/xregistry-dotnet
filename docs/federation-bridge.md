@@ -22,7 +22,8 @@ only when explicitly selected by `inline`; `inline=*` does not include them.
 Their standalone routes remain available. This output projection does not
 discard captured source metadata or fetch additional configuration planes.
 Collection responses contain complete immediate
-entity maps. The aggregate implements Core `doc`, `inline`, `collections`,
+entity maps. The aggregate supports `$details`, `$doc` and `$bare` view
+indicators and the flags `inline`, `collections`,
 `binary`, `filter` and `sort`. Filtering, sorting and query facts use the actual
 shared `XRegistry.Queries` implementation. Retained pagination is advertised only
 when an explicit current retained-read authorization policy is configured (as it
@@ -34,7 +35,15 @@ request budgets and are not forwarded to sources. If retained-read authorization
 is not configured, `limit` is ignored and `cursor` requests remain unavailable.
 An aggregate cursor request cannot add other query parameters.
 
-Source order is configuration, not arrival timing. Ordinary Registry/Group
+Source order is configuration, not arrival timing. The supported policy
+maps each eligible source path to the same typed path in the view. It does
+not merge several paths from one source or rename collections. Each source
+must supply a unique member at that path and a compatible model. A source
+lookup failure is not a target miss: adapters that encounter `not_found`
+while establishing a Registry must set `IsSourceLookupFailure` so the
+resolver stops rather than consulting a lower-priority source.
+
+Ordinary Registry/Group
 metadata comes from the first eligible source; the Registry ID is the configured
 view ID. Group membership and Resource collections are composed from complete
 source collections before counts, uniqueness or visibility decisions. Conflicting
@@ -74,22 +83,27 @@ An explicit Version Document's Content-Location names the alias Version rather
 than the source-local target. The alias itself remains one Resource shadowing
 unit. A missing selected Version never causes source fallback.
 
-Missing, inaccessible and second-hop targets produce the Core identity-only
+Confirmed missing and second-hop targets produce the Core identity-only
 Resource/Meta shape; they do not inherit target attributes. Their API Versions
 collection is empty, an explicit Version is 404, and a dangling default Document
 is empty rather than fetched from another source. Transitive traversal is never
-performed.
+performed. A denied target or competing-owner lookup returns 403, not
+evidence of absence. If a target is absent in the alias's source but another
+source occupies its outward path, the Bridge returns 501 rather than
+turning a dangling reference into a live one.
 
-One explicit compatibility rejection remains: if the source-local target XID
+If an existing source-local target XID
 would be owned by a different configured source in the aggregate, projection
-returns **409 `alias_origin_conflict`**. Silently keeping that `xref` would
+returns **501 `alias_origin_conflict`** (`unsupported_operation`). The
+ordered policy has already chosen the winner; the failure is that the alias
+cannot be represented. Silently keeping that `xref` would
 change its meaning. This bounded check may perform targeted Resource probes in
 other sources; it never substitutes a competing Document or Version.
 Producer-owned first views do not retraverse excluded configured sources.
 
 Core document view does not dereference aliases. It emits alias identity and
 Meta/xref data and omits target state/Versions. A direct alias Version or
-Versions-collection `?doc` request returns **400 `cannot_doc_xref`**, the
+Versions-collection `$doc` request returns **400 `cannot_doc_xref`**, the
 specified view conflict, not a generic unsupported-view response. With multiple
 sources the same target-ownership compatibility check still applies.
 
@@ -121,10 +135,10 @@ and terminal `*`. Unknown paths, entity IDs in paths, non-inlineable attributes
 and nonterminal wildcards return `bad_inline`. Wildcards exclude root `model`,
 `modelsource` and `capabilities` unless explicitly selected.
 
-With `doc`, every rendered entity's `self` points into the actual response
+With `$doc`, every rendered entity's `self` points into the actual response
 document. Collection/Meta/default-Version links become response-local pointers
 only when their targets are actually included. A standalone Meta read therefore
-keeps an absolute default-Version metadata URL. Resources contain no duplicated
+keeps an absolute default-Version URL ending in `$doc`. Resources contain no duplicated
 default-Version attributes, Versions lose the specified validation flags and
 their dependent reason fields, and
 `shortself` is omitted. Opaque extension objects and inlined domain JSON are
@@ -151,10 +165,9 @@ returns the content type and representable scalar and map metadata headers.
 Document responses include an attachment `Content-Disposition` with the
 decoded Resource ID as the `filename`, including on a redirect.
 An explicit Version Document response includes Content-Location for that Version.
-A Resource Document response omits this optional header: the Core HTTP text
-equates it with `meta.defaultversionurl`, which identifies the Version metadata
-rather than the Document bytes. The `xRegistry-versionid` header identifies the
-selected default Version.
+A Resource Document response omits this optional header. `xRegistry-versionid`
+identifies the selected default Version. `xRegistry-self` identifies the raw
+route and `xRegistry-detailsurl` identifies the metadata route.
 Resource Document headers retain the Resource identity and its Meta and Versions
 navigation while using attributes from the selected default Version. A Version
 Document response uses the Version identity without Resource navigation headers.
@@ -176,9 +189,22 @@ when the URL or origin is not accepted and 502 when the metadata URL is missing
 or differs from the descriptor. Relative URLs and binding-specific external
 references cannot be redirected by this host.
 
-`X-Bridge-Sources`, `X-Bridge-Binding`, `X-Bridge-Revision`,
-`X-Bridge-Root-Sha256` and `X-Bridge-Consistency` carry available provenance
-outside Core entity attributes. A parent epoch is not a global capture token.
+`X-Bridge-Origins` is a JSON object separate from Core metadata. For each
+returned entity XID it gives the winning `source` label, `binding` and
+`revision` (null for an unpinned read). A Group uses its metadata source.
+For a raw Document or redirect the key is the supplying Version XID, even
+when the Core headers describe an alias. The Bridge does not disclose
+source endpoints, Registry URIs or credential stamps through this header.
+Filtered pages include only their returned members and inlined descendants.
+The Bridge checks every page's header limit before issuing a cursor and
+rechecks access before returning a retained page.
+
+`X-Bridge-Sources` lists the sources consulted, including those checked for
+conflicting sibling IDs. For Documents, `X-Bridge-Binding`, `X-Bridge-Revision`
+and `X-Bridge-Root-Sha256` describe the source that supplied the bytes or
+external descriptor. Metadata responses include these fields only for a
+single source. `X-Bridge-Consistency` describes the whole read.
+A parent epoch is not a global capture token.
 HTTP captures remain live best-effort, even if root epochs repeat. File/Git/OCI
 contexts retain exactly the pin/verification guarantees supplied by their
 bindings; multiple immutable sources are not advertised as one atomic snapshot.
@@ -237,7 +263,7 @@ the explicit mount policy. The configured mount model determines metadata
 versus Document bodies; Content-Type is not used to guess that distinction.
 
 The bounded mount profile accepts core methods and these query names:
-`binary`, `collections`, `doc`, `epoch`, `filter`, `ignore`, `inline`,
+`binary`, `collections`, `epoch`, `filter`, `ignore`, `inline`,
 `setdefaultversionid`, `sort`, `specversion`, `limit`, `offset`. Their original order,
 repetition, empty values, flag spelling and escaped query bytes are retained.
 Value semantics and Core rejections remain authoritative upstream decisions.

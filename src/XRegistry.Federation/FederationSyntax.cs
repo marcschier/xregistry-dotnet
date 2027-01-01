@@ -5,6 +5,30 @@ namespace XRegistry.Federation;
 
 internal static class FederationSyntax
 {
+    internal static void CheckRegistryIdentity(string? reported, string? expected)
+    {
+        if (expected is not null && RegistryIdentity(reported) != expected)
+        {
+            throw new FederationException(FederationErrorCode.IntegrityError,
+                "The selected Registry root did not report the expected identity.");
+        }
+    }
+
+    internal static string? RegistryIdentity(string? value)
+    {
+        if (value is not null && (value.Contains('#') || !UriSyntax.IsReference(value, out var absolute) || !absolute))
+        {
+            throw FederationJson.Invalid("Registry identity must be an absolute URI without a fragment.");
+        }
+        return value;
+    }
+
+    internal static string? RegistryIdentity(System.Text.Json.JsonElement root)
+    {
+        FederationJson.RequireObject(root);
+        return root.TryGetProperty("registryuri", out _) ? RegistryIdentity(FederationJson.String(root, "registryuri")) : null;
+    }
+
     internal static bool Id(string value) => RegistryId.IsValid(value);
 
     internal static bool Attribute(string value) => value.Length is >= 1 and <= 63 &&
@@ -76,7 +100,8 @@ internal static class FederationSyntax
         {
             return;
         }
-        if (value.Length > 4096)
+        const int maxCharacters = 4096;
+        if (value.Length > 2 * maxCharacters)
         {
             throw new FederationException(FederationErrorCode.LimitExceeded, "Storage path is too long.");
         }
@@ -86,6 +111,7 @@ internal static class FederationSyntax
         {
             throw new FederationException(FederationErrorCode.PolicyDenied, "Unsafe root-relative storage path.");
         }
+        var characters = 0;
         for (var index = 0; index < value.Length; index++)
         {
             if (char.IsSurrogate(value[index]))
@@ -95,6 +121,10 @@ internal static class FederationSyntax
                 {
                     throw FederationJson.Invalid("Unpaired surrogate in storage path.");
                 }
+            }
+            if (++characters > maxCharacters)
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded, "Storage path is too long.");
             }
         }
         foreach (var part in value.Split('/'))

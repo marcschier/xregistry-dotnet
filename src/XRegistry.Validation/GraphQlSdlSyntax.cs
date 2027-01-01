@@ -11,6 +11,7 @@ internal sealed partial class GraphQlSdlSyntax(ValidationContext context)
 {
     private readonly Dictionary<string, TypeDeclaration> _types = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _roots = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Type, string Value)> _deprecatedEnumValues = [];
     private readonly List<DefaultValue> _defaults = [];
     private readonly List<TypeDeclaration> _typeExtensions = [];
     private readonly List<Dictionary<string, string>> _schemaExtensions = [];
@@ -740,7 +741,10 @@ internal sealed partial class GraphQlSdlSyntax(ValidationContext context)
             context.Work(value.Length + 1L);
             ValidationContext.Require(values.Add(value), "$", "graphql.enum",
                 "GraphQL enum value names must be unique within an enum type.");
-            ReadDirectives(allowDeprecated: true, customLocation: "ENUM_VALUE", dependencyOwner: name);
+            if (ReadDirectives(allowDeprecated: true, customLocation: "ENUM_VALUE", dependencyOwner: name).Deprecated)
+            {
+                _deprecatedEnumValues.Add((name, value));
+            }
         }
     }
 
@@ -771,12 +775,12 @@ internal sealed partial class GraphQlSdlSyntax(ValidationContext context)
             Expect(":");
             var type = ReadType();
             var defaultValue = ReadDefault(type);
-            ReadDirectives(allowDeprecated: true, requiredInput: type.Syntax[^1] == '!' && defaultValue is null,
+            var directives = ReadDirectives(allowDeprecated: true, requiredInput: type.Syntax[^1] == '!' && defaultValue is null,
                 customLocation: "INPUT_FIELD_DEFINITION", dependencyOwner: name);
             ValidationContext.Require(!oneOf || type.Syntax[^1] != '!' && defaultValue is null,
                 "$", "graphql.oneof", "A GraphQL OneOf input field must be nullable and cannot have a default.");
             context.Work(fieldName.Length + 1L);
-            ValidationContext.Require(declaration.InputFields!.TryAdd(fieldName, new InputField(type, defaultValue)),
+            ValidationContext.Require(declaration.InputFields!.TryAdd(fieldName, new InputField(type, defaultValue, directives.Deprecated)),
                 "$", "graphql.input",
                 "GraphQL input field names must be unique within an input object.");
         }
@@ -846,10 +850,10 @@ internal sealed partial class GraphQlSdlSyntax(ValidationContext context)
                 Expect(":");
                 var argumentType = ReadType();
                 var defaultValue = ReadDefault(argumentType);
-                arguments.Add(new Argument(argumentName, argumentType, defaultValue));
-                ReadDirectives(allowDeprecated: true,
+                var argumentDirectives = ReadDirectives(allowDeprecated: true,
                     requiredInput: argumentType.Syntax[^1] == '!' && defaultValue is null,
                     customLocation: "ARGUMENT_DEFINITION");
+                arguments.Add(new Argument(argumentName, argumentType, defaultValue, argumentDirectives.Deprecated));
             }
         }
         Expect(":");
@@ -1779,14 +1783,14 @@ internal sealed partial class GraphQlSdlSyntax(ValidationContext context)
         internal bool IsRequiredSingular => Syntax[0] != '[' && Syntax[^1] == '!';
     }
 
-    private sealed record Argument(string Name, TypeReference Type, ConstantValue? DefaultValue);
+    private sealed record Argument(string Name, TypeReference Type, ConstantValue? DefaultValue, bool Deprecated = false);
     private sealed record DirectiveDefinition(Dictionary<string, Argument> Arguments, bool Repeatable, HashSet<string> Locations);
     private sealed record CustomDirectiveApplication(string Name, string Location, bool Repeated,
         Dictionary<string, ConstantValue> Arguments, string? DependencyOwner);
 
     private readonly record struct DirectiveApplications(bool Deprecated, bool OneOf, bool SpecifiedBy);
 
-    private sealed record InputField(TypeReference Type, ConstantValue? DefaultValue);
+    private sealed record InputField(TypeReference Type, ConstantValue? DefaultValue, bool Deprecated);
 
     private sealed record ConstantValue(Token? Scalar, List<ConstantValue>? Items,
         Dictionary<string, ConstantValue>? Fields);

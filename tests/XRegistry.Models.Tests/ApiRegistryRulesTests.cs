@@ -149,7 +149,7 @@ public class ApiRegistryRulesTests
     }
 
     [Test]
-    public async Task ApiBuiltInModelUsesDomainFormatComparisonWithoutCoreEquals()
+    public async Task ApiBuiltInModelRequiresMatchingGroupAndVersionFormats()
     {
         var model = BuiltInRegistryModels.Compile(RegistryModelKind.Api);
         var group = model.Groups["apigroups"];
@@ -157,14 +157,14 @@ public class ApiRegistryRulesTests
         var groupMetadata = RegistryJson.Parse("""{"format":"OpenAPI/3.1"}""");
         var versionMetadata = RegistryJson.Parse("""{"format":"openapi/3.1"}""");
 
-        await Assert.That(group.Constraints.ContainsKey("apis.format")).IsFalse();
-        await Assert.That(resource.Attributes["format"].MatchVersions).IsFalse();
+        await Assert.That(group.Constraints["apis.format"].EqualsPath.Single()).IsEqualTo("format");
+        await Assert.That(resource.Attributes["format"].MatchVersions).IsTrue();
         await Assert.That(() => RegistryDomainRules.ValidateApiVersionMetadata(
             versionMetadata.RootElement, groupMetadata.RootElement)).ThrowsNothing();
     }
 
     [Test]
-    public async Task ApiMatchVersionsUsesCoreCaseSensitiveFormatComparison()
+    public async Task ApiMatchVersionsUsesCoreCaseInsensitiveFormatComparison()
     {
         var model = BuiltInRegistryModels.Compile(RegistryModelKind.Api);
         var resource = model.Groups["apigroups"].Resources["apis"];
@@ -175,7 +175,7 @@ public class ApiRegistryRulesTests
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
             first, first)).IsTrue();
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
-            first, sameFormat)).IsFalse();
+            first, sameFormat)).IsTrue();
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
             first, differentVersion)).IsFalse();
 
@@ -184,7 +184,7 @@ public class ApiRegistryRulesTests
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
             firstDocument.RootElement, firstDocument.RootElement)).IsTrue();
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
-            firstDocument.RootElement, sameFormatDocument.RootElement)).IsFalse();
+            firstDocument.RootElement, sameFormatDocument.RootElement)).IsTrue();
     }
 
     [Test]
@@ -223,7 +223,7 @@ public class ApiRegistryRulesTests
     }
 
     [Test]
-    public async Task NonApiStringMatchVersionsRemainOrdinalAndCaseSensitive()
+    public async Task NonApiStringMatchVersionsAlsoIgnoreCase()
     {
         var model = RegistryModel.Compile(RegistryJson.Parse("""
             {"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note"}}}}}
@@ -235,18 +235,18 @@ public class ApiRegistryRulesTests
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
             exactNode, exactNode)).IsTrue();
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
-            exactNode, caseOnlyNode)).IsFalse();
+            exactNode, caseOnlyNode)).IsTrue();
 
         using var exactDocument = System.Text.Json.JsonDocument.Parse("\"OpenAPI/3.1\"");
         using var caseOnlyDocument = System.Text.Json.JsonDocument.Parse("\"openapi/3.1\"");
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
             exactDocument.RootElement, exactDocument.RootElement)).IsTrue();
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
-            exactDocument.RootElement, caseOnlyDocument.RootElement)).IsFalse();
+            exactDocument.RootElement, caseOnlyDocument.RootElement)).IsTrue();
     }
 
     [Test]
-    public async Task ApiMatchVersionsRemainCaseSensitiveForFormatAndNestedPaths()
+    public async Task ApiMatchVersionsIgnoreCaseForFormatAndNestedPaths()
     {
         var model = BuiltInRegistryModels.Compile(RegistryModelKind.Api);
         var resource = model.Groups["apigroups"].Resources["apis"];
@@ -254,19 +254,19 @@ public class ApiRegistryRulesTests
         var caseOnlyNode = JsonNode.Parse("\"openapi/3.1\"");
 
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
-            exactNode, caseOnlyNode)).IsFalse();
+            exactNode, caseOnlyNode)).IsTrue();
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["name"], RegistryValueType.String,
-            exactNode, caseOnlyNode)).IsFalse();
+            exactNode, caseOnlyNode)).IsTrue();
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["nested", "format"], RegistryValueType.String,
-            exactNode, caseOnlyNode)).IsFalse();
+            exactNode, caseOnlyNode)).IsTrue();
 
         using var exactDocument = System.Text.Json.JsonDocument.Parse("\"OpenAPI/3.1\"");
         using var caseOnlyDocument = System.Text.Json.JsonDocument.Parse("\"openapi/3.1\"");
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"], RegistryValueType.String,
-            exactDocument.RootElement, caseOnlyDocument.RootElement)).IsFalse();
+            exactDocument.RootElement, caseOnlyDocument.RootElement)).IsTrue();
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["name"], RegistryValueType.String,
-            exactDocument.RootElement, caseOnlyDocument.RootElement)).IsFalse();
+            exactDocument.RootElement, caseOnlyDocument.RootElement)).IsTrue();
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["nested", "format"], RegistryValueType.String,
-            exactDocument.RootElement, caseOnlyDocument.RootElement)).IsFalse();
+            exactDocument.RootElement, caseOnlyDocument.RootElement)).IsTrue();
     }
 }

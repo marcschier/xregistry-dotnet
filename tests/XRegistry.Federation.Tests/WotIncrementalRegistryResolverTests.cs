@@ -19,6 +19,69 @@ public class WotIncrementalRegistryResolverTests
     private static readonly byte[] Bytes = Encoding.UTF8.GetBytes(
         """{ "id": "urn:example:pump", "version": { "model": "vendor", "instance": 5 }, "value": 42 }""");
 
+    private static FederationReadBudget Trust(Source source) => new()
+    {
+        AcceptWotClaim = (context, claim) => context == source.Context && claim.Registry == context.Source &&
+            claim.WotId == Identity && claim.VersionXid.StartsWith(source.Resource + "/versions/", StringComparison.Ordinal) &&
+            claim.DocumentDigest == Digest(Bytes)
+    };
+
+    [Test]
+    [Arguments("none")]
+    [Arguments("registry")]
+    [Arguments("resource")]
+    [Arguments("digest")]
+    [Arguments("profile")]
+    [Arguments("line")]
+    [Arguments("identity")]
+    [Arguments("sticky")]
+    [Arguments("lower")]
+    public async Task OnlyAcceptedExactByteClaimsParticipateInLineSelection(string scenario)
+    {
+        var source = new Source { Sticky = scenario == "sticky", DefaultId = "10" };
+        var authorized = new WotCompatibilityClaim(WotVersionProfile.Incremental, source.Context.Source,
+            source.Resource + "/versions/10", Identity, Line, Digest(Bytes));
+        authorized = scenario switch
+        {
+            "registry" => authorized with { Registry = "urn:other" },
+            "resource" => authorized with { VersionXid = source.Collection + "/other/versions/10" },
+            "digest" => authorized with { DocumentDigest = Digest([1, 2]) },
+            "profile" => authorized with { Profile = WotVersionProfile.SemVer },
+            "line" => authorized with { CompatibilityLine = OtherLine },
+            "identity" => authorized with { WotId = "urn:other" },
+            _ => authorized with { VersionXid = source.Resource + "/versions/9" }
+        };
+        var budget = new FederationReadBudget
+        {
+            HasWotClaim = scenario is "lower" or "sticky" ? (_, xid) => xid == authorized.VersionXid : null,
+            AcceptWotClaim = scenario == "none" ? null :
+                (context, claim) => context == source.Context && claim == authorized
+        };
+        if (scenario == "lower")
+        {
+            var accepted = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request, budget);
+            await Assert.That(accepted.Version.VersionId).IsEqualTo("9");
+        }
+        else
+        {
+            var error = await Assert.That(async () => await WotRegistryResolver.ResolveAsync(source, source.Collection,
+                source.Request, budget)).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("unsatisfied");
+        }
+        var documents = source.Reads.Where(read => read.Operation == FederationOperation.Document).ToArray();
+        await Assert.That(documents.Length).IsEqualTo(scenario is "none" or "sticky" ? 0 : 1);
+        if (documents.Length != 0)
+        {
+            await Assert.That(documents[0].Target).IsEqualTo(source.Resource + "/versions/" + (scenario == "lower" ? "9" : "10"));
+        }
+        var raw = await WotRegistryResolver.ResolveAsync(source, source.Collection,
+            source.Request with { VersionIdPin = "10" }, budget);
+        await Assert.That(raw.Version.VersionId).IsEqualTo("10");
+        var invalid = await Assert.That(async () => await WotRegistryResolver.ResolveLocalAsync(raw,
+            source.Request with { IsDocumentLocal = true }, budget)).Throws<RegistryException>();
+        await Assert.That(invalid!.Diagnostic.Code).IsEqualTo("unsatisfied");
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -26,7 +89,7 @@ public class WotIncrementalRegistryResolverTests
     {
         var source = new Source(description);
         var result = await WotRegistryResolver.ResolveAsync(source, source.Collection,
-            source.Request with { MinimumVersion = "10" });
+            source.Request with { MinimumVersion = "10" }, Trust(source));
         await Assert.That(result.Version.VersionId).IsEqualTo("10");
         await Assert.That(result.Version.Profile).IsEqualTo(WotVersionProfile.Incremental);
         await Assert.That(result.Version.CompatibilityLine).IsEqualTo(Line);
@@ -72,7 +135,7 @@ public class WotIncrementalRegistryResolverTests
     public async Task RetainedLocalResolutionUsesCapturedNumberAndLineDespiteAuthoredFieldsAndForgedInputs()
     {
         var source = new Source();
-        var budget = new FederationReadBudget();
+        var budget = Trust(source);
         var acquired = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request, budget);
         var reads = source.Reads.Count;
         var chargedBytes = budget.BytesRead;
@@ -108,7 +171,7 @@ public class WotIncrementalRegistryResolverTests
     public async Task LinelessRevisionsRemainExactlyPinnableButCannotMatchAutomaticLineSelection()
     {
         var source = new Source { FirstLine = null };
-        var selected = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var selected = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request, Trust(source));
         await Assert.That(selected.Version.VersionId).IsEqualTo("10");
         var pin = await WotRegistryResolver.ResolveAsync(source, source.Collection,
             source.Request with { VersionIdPin = "9", CompatibilityLine = null });
@@ -123,8 +186,8 @@ public class WotIncrementalRegistryResolverTests
     {
         var first = new Source();
         var second = new Source { Context = new("test", "urn:example:origin-b") };
-        var a = await WotRegistryResolver.ResolveAsync(first, first.Collection, first.Request);
-        var b = await WotRegistryResolver.ResolveAsync(second, second.Collection, second.Request);
+        var a = await WotRegistryResolver.ResolveAsync(first, first.Collection, first.Request, Trust(first));
+        var b = await WotRegistryResolver.ResolveAsync(second, second.Collection, second.Request, Trust(second));
         await Assert.That(a.Version.VersionId).IsEqualTo(b.Version.VersionId);
         await Assert.That(a.Version.ContentDigest).IsEqualTo(b.Version.ContentDigest);
         await Assert.That(a.Version.Origin).IsEqualTo("urn:example:origin-a");
@@ -141,6 +204,21 @@ public class WotIncrementalRegistryResolverTests
             ?? throw new InvalidOperationException("Expected the denied candidate to prevent selection.");
         await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task OmittedProfileDoesNotBlockExactReplayButCannotRankEqualDigests()
+    {
+        var source = new Source();
+        var model = JsonNode.Parse(source.Model!.Source.RootElement.GetRawText())!.AsObject();
+        model.Remove("attributes");
+        source.Model = RegistryModel.Compile(RegistryJson.Parse(model.ToJsonString()));
+        var exact = await WotRegistryResolver.ResolveAsync(source, source.Collection,
+            source.Request with { VersionIdPin = "9" });
+        await Assert.That(exact.Version.VersionId).IsEqualTo("9");
+        await Assert.That(exact.Version.Profile).IsEqualTo(WotVersionProfile.Unknown);
+        await Error(source, source.Request, "unknown-profile");
+        await Error(source, source.Request with { DigestPin = Digest(Bytes) }, "unknown-profile");
     }
 
     [Test]

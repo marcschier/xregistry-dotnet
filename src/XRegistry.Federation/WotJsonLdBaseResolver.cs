@@ -36,18 +36,23 @@ public static partial class WotJsonLdBaseResolver
             reference, documentUri, capturedContexts, budget ?? new(), cancellationToken));
     }
 
-    internal static Uri JsonLdDocumentBase(FederationDocument document, Uri documentUri,
+    private static void ValidateDocumentUri(Uri documentUri,
         FederationReadBudget budget, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         budget.ChargeWork(1L + documentUri.OriginalString.Length);
         RequireSupportedJsonLdUri(documentUri);
-        var documentUriText = documentUri.AbsoluteUri;
+        var documentUriText = documentUri.OriginalString;
         cancellationToken.ThrowIfCancellationRequested();
         budget.ChargeWork(documentUriText.Length);
         _ = FederationJson.AbsoluteUri(documentUriText);
+    }
 
-        var baseText = document.Base ?? documentUriText;
+    internal static Uri JsonLdDocumentBase(FederationDocument document, Uri documentUri,
+        FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        ValidateDocumentUri(documentUri, budget, cancellationToken);
+        var baseText = document.Base ?? documentUri.OriginalString;
         cancellationToken.ThrowIfCancellationRequested();
         budget.ChargeWork(1L + (document.Base is null ? 1L : 2L) * baseText.Length);
         if (document.Base is not null) { RequireSupportedJsonLdUriReference(baseText); }

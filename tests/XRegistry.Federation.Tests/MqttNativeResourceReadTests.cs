@@ -44,7 +44,7 @@ public sealed class MqttNativeResourceReadTests
         var broker = new Uri("mqtts://broker.example.test:8884");
         var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",
             Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-            [new("mrpc-version", "mrpc/1.0")]);
+            [new("__protVer", "1.0")]);
         var candidate = survives ? "10.0.0" : "1.0.0";
         var request = $$"""
             {"operation":"update","target":"{{xid}}","flags":{"doc":true},
@@ -75,11 +75,11 @@ public sealed class MqttNativeResourceReadTests
         async ValueTask<JsonElement> Dispatch(string payload)
         {
             const int packetBudget = 8192;
-            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(envelope, 17, false, Encoding.UTF8.GetBytes(payload)),
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(envelope, Encoding.UTF8.GetBytes(payload)),
                 envelope.Topic, 23, 5, packetBudget, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 new NoReadSource(), static _ => throw new InvalidOperationException("The selected source is the native Resource route."),
                 CancellationToken.None, versionDeletion: configuration, metadataBroker: broker);
-            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, packetBudget, 2).Payload.Span).RootElement;
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, packetBudget, 3).Payload.Span).RootElement;
         }
     }
 
@@ -138,14 +138,14 @@ public sealed class MqttNativeResourceReadTests
         var broker = new Uri("mqtts://broker.example.test:8884");
         var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",
             Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-            [new("mrpc-version", "mrpc/1.0")]);
+            [new("__protVer", "1.0")]);
         const int maxPacket = 8192;
         async ValueTask<JsonElement> Dispatch(string target, string operation = "read", string view = "metadata", string flags = "{}")
         {
             var input = Encoding.UTF8.GetBytes($$$"""
                 {"operation":"{{{operation}}}","target":"{{{target}}}","view":"{{{view}}}","flags":{{{flags}}}}
                 """);
-            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(envelope, 17, false, input),
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(envelope, input),
                 envelope.Topic, 23, 5, maxPacket, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 new NoReadSource(), static _ => throw new InvalidOperationException("The selected source is the native Resource route."),
                 CancellationToken.None, versionDeletion: configuration, metadataBroker: broker);
@@ -178,6 +178,11 @@ public sealed class MqttNativeResourceReadTests
         await Assert.That(self.Read.AuthoredTarget).IsEqualTo(xid);
         await Assert.That(self.RequestTopic).IsEqualTo(envelope.Topic);
         var meta = MqttNavigationAddress.Parse(value.GetProperty("metaurl").GetString()!);
+        await Assert.That(value.TryGetProperty("documenturl", out var documentUrl)).IsEqualTo(hasDocument);
+        if (hasDocument)
+        {
+            await Assert.That(documentUrl.GetString()).IsEqualTo(broker.OriginalString + "/tenant/registry/document/read" + xid);
+        }
         var metadata = (await Dispatch(meta.Read.AuthoredTarget)).GetProperty("value");
         await Assert.That(metadata.GetProperty("defaultversionid").GetString()).IsEqualTo("v2");
         var defaultVersion = MqttNavigationAddress.Parse(metadata.GetProperty("defaultversionurl").GetString()!);
@@ -260,20 +265,20 @@ public sealed class MqttNativeResourceReadTests
             EnableMetadataReads = !hasDocument,
             EnableDocumentReads = hasDocument,
             EnableResourceReads = true,
-            EnableResourceProcess = true
+            EnableResourceUpsert = true
         };
         var broker = new Uri("mqtts://broker.example.test:8884");
         var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",
             Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-            [new("mrpc-version", "mrpc/1.0")]);
+            [new("__protVer", "1.0")]);
         async ValueTask<JsonElement> Dispatch(string payload, int maxPacket = 8192, bool enableProcess = true)
         {
-            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(envelope, 17, false, Encoding.UTF8.GetBytes(payload)),
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(envelope, Encoding.UTF8.GetBytes(payload)),
                 envelope.Topic, 23, 5, maxPacket, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 new NoReadSource(), static _ => throw new InvalidOperationException("The selected source is the native Resource route."),
-                CancellationToken.None, versionDeletion: configuration with { EnableResourceProcess = enableProcess },
+                CancellationToken.None, versionDeletion: configuration with { EnableResourceUpsert = enableProcess },
                 metadataBroker: broker);
-            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 2).Payload.Span).RootElement;
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 3).Payload.Span).RootElement;
         }
 
         var view = documentView ? "document" : "metadata";
@@ -281,7 +286,7 @@ public sealed class MqttNativeResourceReadTests
             """{"name":"original"}""";
         const string flags = """{"setdefaultversionid":"request","doc":true}""";
         var process = $$$"""
-            {"operation":"process","target":"{{{xid}}}","view":"{{{view}}}","flags":{{{flags}}},"body":{{{body}}}}
+            {"operation":"upsert","target":"{{{xid}}}","view":"{{{view}}}","flags":{{{flags}}},"body":{{{body}}}}
             """;
         var disabled = await Dispatch(process, enableProcess: false);
         await Assert.That(disabled.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
@@ -294,10 +299,10 @@ public sealed class MqttNativeResourceReadTests
         }
 
         var reply = await Dispatch(process);
-        var outcome = MqttNativeMutationReply.ParseResourceProcess(Encoding.UTF8.GetBytes(reply.GetRawText()),
+        var outcome = MqttNativeMutationReply.ParseResourceUpsert(Encoding.UTF8.GetBytes(reply.GetRawText()),
             RegistryPath.Parse(xid), new(), documentView, requestedVersion: documentView ? RegistryId.Parse("named") : null,
             documentProjection: true).Result;
-        await Assert.That(outcome.TryGetProperty("location", out _)).IsFalse();
+        await Assert.That(outcome.GetProperty("location").GetString()).IsEqualTo(outcome.GetProperty("contentlocation").GetString());
         var address = MqttNavigationAddress.Parse(outcome.GetProperty("contentlocation").GetString()!);
         var versionId = documentView ? "named" : "1";
         await Assert.That(address.Read.AuthoredTarget).IsEqualTo(xid + "/versions/" + versionId);
@@ -319,7 +324,7 @@ public sealed class MqttNativeResourceReadTests
             ? """{"document":{"base64":""},"metadata":{"versionid":"named","name":"updated"}}"""
             : $$"""{"versionid":"{{versionId}}","name":"updated"}""";
         var updated = (await Dispatch($$$"""
-            {"operation":"process","target":"{{{xid}}}","view":"{{{view}}}","body":{{{updateBody}}}}
+            {"operation":"upsert","target":"{{{xid}}}","view":"{{{view}}}","body":{{{updateBody}}}}
             """)).GetProperty("result");
         await Assert.That(updated.TryGetProperty("location", out _) || updated.TryGetProperty("contentlocation", out _)).IsFalse();
         var updatedValue = updated.GetProperty("value");
@@ -328,7 +333,7 @@ public sealed class MqttNativeResourceReadTests
         var options = await Dispatch($$"""{"operation":"options","target":"{{xid}}","view":"{{view}}"}""");
         await Assert.That(options.GetProperty("result").GetProperty("value").GetProperty("operations").EnumerateArray()
             .Select(static name => name.GetString()!).Order(StringComparer.Ordinal)
-            .SequenceEqual(["options", "process", "read"])).IsTrue();
+            .SequenceEqual(["options", "read", "upsert"])).IsTrue();
         using var after = await persistence.ReadSnapshotAsync();
         await Assert.That(after.GetChildren("$events").Count()).IsEqualTo(2);
     }
@@ -336,10 +341,10 @@ public sealed class MqttNativeResourceReadTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task ProcessReplyRejectsAnotherResourceOrEntityCreationLink(bool wrongParent)
+    public async Task UpsertReplyRejectsAnotherResourceOrMissingCreationLink(bool wrongParent)
     {
         var xid = wrongParent ? "/gs/g/rs/other/versions/v" : "/gs/g/rs/r/versions/v";
-        var self = "mqtts://broker.example.test/tenant%2Fregistry" + xid;
+        var self = "mqtts://broker.example.test/tenant/registry/read" + xid;
         var reply = RegistryJson.Create(writer =>
         {
             writer.WriteStartObject();
@@ -350,12 +355,12 @@ public sealed class MqttNativeResourceReadTests
             writer.WriteString("self", self);
             writer.WriteEndObject();
             writer.WriteString("contentlocation", self);
-            if (!wrongParent) { writer.WriteString("location", self); }
+            if (wrongParent) { writer.WriteString("location", self); }
             writer.WriteEndObject();
             writer.WriteEndObject();
         });
         var payload = Encoding.UTF8.GetBytes(reply.RootElement.GetRawText());
-        var rejected = await Assert.That(() => MqttNativeMutationReply.ParseResourceProcess(
+        var rejected = await Assert.That(() => MqttNativeMutationReply.ParseResourceUpsert(
             payload, RegistryPath.Parse("/gs/g/rs/r"), new(), documentView: false, requestedVersion: null))
             .Throws<RegistryException>();
         await Assert.That(rejected!.Diagnostic.Code).IsEqualTo("invalid_package");
@@ -387,16 +392,16 @@ public sealed class MqttNativeResourceReadTests
         };
         var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",
             Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-            [new("mrpc-version", "mrpc/1.0")]);
+            [new("__protVer", "1.0")]);
         var broker = new Uri("mqtts://broker.example.test:8884");
         async ValueTask<JsonElement> Dispatch(string payload, bool enabled = true, int maxPacket = 8192)
         {
-            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(envelope, 17, false, Encoding.UTF8.GetBytes(payload)),
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(envelope, Encoding.UTF8.GetBytes(payload)),
                 envelope.Topic, 23, 5, maxPacket, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 new NoReadSource(), static _ => throw new InvalidOperationException("The selected source is the native Resource route."),
                 CancellationToken.None, versionDeletion: route with { EnableResourceMutations = enabled },
                 metadataBroker: broker);
-            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 2).Payload.Span).RootElement;
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 3).Payload.Span).RootElement;
         }
 
         var create = hasDocument
@@ -475,7 +480,7 @@ public sealed class MqttNativeResourceReadTests
         string property, string wrongTarget, bool documentProjection = false)
     {
         const string xid = "/gs/g/rs/r";
-        const string prefix = "mqtts://broker.example.test/tenant%2Fregistry";
+        const string prefix = "mqtts://broker.example.test/tenant/registry/read";
         var self = documentProjection ? "#" : prefix + xid;
         var reply = Encoding.UTF8.GetBytes($$$"""
             {"result":{"value":{"xid":"{{{xid}}}","self":"{{{self}}}"},"{{{property}}}":"{{{prefix + wrongTarget}}}"}}
@@ -511,16 +516,16 @@ public sealed class MqttNativeResourceReadTests
         };
         var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",
             Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-            [new("mrpc-version", "mrpc/1.0")]);
+            [new("__protVer", "1.0")]);
         var broker = new Uri("mqtts://broker.example.test:8884");
         async ValueTask<JsonElement> Dispatch(string payload, bool enabled = true, int maxPacket = 8192)
         {
-            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(envelope, 17, false, Encoding.UTF8.GetBytes(payload)),
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(envelope, Encoding.UTF8.GetBytes(payload)),
                 envelope.Topic, 23, 5, maxPacket, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 new NoReadSource(), static _ => throw new InvalidOperationException("The selected source is the native Resource route."),
                 CancellationToken.None, versionDeletion: configuration with { EnableMetaMutations = enabled },
                 metadataBroker: broker);
-            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 2).Payload.Span).RootElement;
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 3).Payload.Span).RootElement;
         }
 
         const string create = """
@@ -537,9 +542,8 @@ public sealed class MqttNativeResourceReadTests
         }
         var created = (await Dispatch(create)).GetProperty("result");
         var meta = MqttNavigationAddress.Parse(created.GetProperty("location").GetString()!);
-        var version = MqttNavigationAddress.Parse(created.GetProperty("contentlocation").GetString()!);
+        await Assert.That(created.TryGetProperty("contentlocation", out _)).IsFalse();
         await Assert.That(meta.Read.AuthoredTarget).IsEqualTo(xid);
-        await Assert.That(version.Read.AuthoredTarget).IsEqualTo("/gs/g/rs/r/versions/1");
         var updated = (await Dispatch("""
             {"operation":"update","target":"/gs/g/rs/r/meta","body":{"labels":{"stage":"ready"}}}
             """)).GetProperty("result");
@@ -547,7 +551,8 @@ public sealed class MqttNativeResourceReadTests
         var actual = (await Dispatch($$"""{"operation":"read","target":"{{meta.Read.AuthoredTarget}}"}"""))
             .GetProperty("result").GetProperty("value");
         await Assert.That(actual.GetProperty("labels").GetProperty("stage").GetString()).IsEqualTo("ready");
-        await Assert.That(actual.GetProperty("defaultversionurl").GetString()).IsEqualTo(created.GetProperty("contentlocation").GetString());
+        var version = MqttNavigationAddress.Parse(actual.GetProperty("defaultversionurl").GetString()!);
+        await Assert.That(version.Read.AuthoredTarget).IsEqualTo("/gs/g/rs/r/versions/1");
         var followed = await Dispatch($$"""{"operation":"read","target":"{{version.Read.AuthoredTarget}}"}""");
         await Assert.That(followed.GetProperty("result").GetProperty("value").GetProperty("versionid").GetString()).IsEqualTo("1");
         var options = await Dispatch("""{"operation":"options","target":"/gs/missing/rs/absent/meta"}""");

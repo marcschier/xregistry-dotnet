@@ -72,12 +72,43 @@ public sealed partial class ProducerRegistryView
         {
             var resource = view.Resource(path);
             if (path.GroupType is null && path.Kind != RegistryPathKind.Registry ||
-                !options.DocumentView && resource?.HasDocument == true && !path.IsDetails &&
+                !options.DocumentView && resource?.HasDocument == true && !path.HasView &&
                 path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version)
             {
                 return await view.ReadBaseAsync(path, token).ConfigureAwait(false);
             }
-            return view.Result(LogicalPath(path), view.Element(await MaterializeAsync(path, token).ConfigureAwait(false)));
+            var target = LogicalPath(path);
+            var metadata = await MaterializeAsync(path, token).ConfigureAwait(false);
+            if (path.View != RegistryView.Bare) { return view.Result(target, view.Element(metadata)); }
+
+            var origins = view.MemberOrigins(target, view.Element(metadata));
+            var removed = new JsonObject();
+            foreach (var (entity, entityPath, pointer) in _entities)
+            {
+                view._budget.ChargeWork();
+                if (pointer.Length == 0)
+                {
+                    entity["self"] = view.Url(target) + (target == "/" ? "/$bare" : "$bare");
+                    foreach (var name in Collections(entityPath))
+                    {
+                        AddView(entity, name + "url", "$bare");
+                    }
+                    if (entityPath.Kind == RegistryPathKind.Meta && entity["defaultversionid"] is { } version)
+                    {
+                        entity["defaultversionurl"] = view.Url(Owner(target) + "/versions/" + version.GetValue<string>()) + "$bare";
+                    }
+                }
+                SystemAttributes.PruneBare(view._model, entityPath, entity, pointer.Length == 0 ? removed : null);
+            }
+            return view.Result(target, view.Element(metadata), origins: origins,
+                prunedMetadata: removed.Count == 0 ? default : view.Element(removed));
+        }
+
+        private static void AddView(JsonObject entity, string name, string suffix)
+        {
+            if (entity[name]?.GetValue<string>() is not { } url) { return; }
+            var query = url.IndexOf('?');
+            entity[name] = url.Insert(query < 0 ? url.Length : query, suffix);
         }
 
         internal async ValueTask<JsonObject> MaterializeAsync(RegistryPath path, CancellationToken token)
@@ -175,6 +206,7 @@ public sealed partial class ProducerRegistryView
             }
             if (path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && resource!.HasDocument)
             {
+                if (options.DocumentView) { value.Remove("documenturl"); }
                 value.Remove(resource.Singular);
                 value.Remove(resource.Singular + "base64");
                 if (inlineDomainDocuments && (!options.DocumentView || path.Kind == RegistryPathKind.Version) &&
@@ -259,7 +291,7 @@ public sealed partial class ProducerRegistryView
                 JsonValue type when type.TryGetValue<string>(out var text) => text,
                 _ => throw Invalid("The captured Version content type must be a string.")
             };
-            var format = options.Binary ? RegistryDocumentFormat.Binary :
+            var format = options.Binary || bytes.SequenceEqual("null"u8) ? RegistryDocumentFormat.Binary :
                 resource.ResolveInlineDocumentFormat(contentType);
             if (bytes.Length != 0 && format == RegistryDocumentFormat.Json)
             {
@@ -268,7 +300,7 @@ public sealed partial class ProducerRegistryView
                     using var json = RegistryJson.ParseDocument(bytes,
                         view.JsonLimits() with { MaxBytes = view._budget.Limits.MaxObjectBytes });
                     var root = json.RootElement;
-                    if (root.ValueKind != JsonValueKind.Null || bytes.SequenceEqual("null"u8))
+                    if (root.ValueKind != JsonValueKind.Null)
                     {
                         ReserveInlineJson(resource.Singular, bytes, token);
                         value[resource.Singular] = FederationJson.Materialize(root.Clone());
@@ -381,6 +413,7 @@ public sealed partial class ProducerRegistryView
                     {
                         entity[name + "url"] = Relative(collectionPointer);
                     }
+                    else { AddView(entity, name + "url", "$doc"); }
                 }
                 if (path.Kind == RegistryPathKind.Resource && entity.ContainsKey("metaurl") &&
                     _entityPointers.TryGetValue(target + "/meta", out var metaPointer))
@@ -391,7 +424,7 @@ public sealed partial class ProducerRegistryView
                 {
                     var selected = Owner(target) + "/versions/" + version;
                     entity["defaultversionurl"] = _entityPointers.TryGetValue(selected, out var versionPointer)
-                        ? Relative(versionPointer) : view.Url(selected, view.Resource(path)!.HasDocument);
+                        ? Relative(versionPointer) : view.Url(selected) + "$doc";
                 }
             }
         }

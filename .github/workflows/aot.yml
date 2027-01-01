@@ -8,6 +8,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      strict_conformance:
+        description: Run separate OPC UA and sample suites and require complete specification coverage
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -547,6 +552,30 @@ jobs:
           if ($entries.Count -ne 1 -or -not $entries[0].PSIsContainer) { throw 'Expected one downloaded native suite run directory.' }
           python eng/run_native_suites.py verify-observed-run --run $entries[0].FullName --framework '${{ matrix.framework }}' --rid '${{ matrix.rid }}' --require-complete
           if ($LASTEXITCODE -ne 0) { throw 'Downloaded native suite report verification failed.' }
+      - name: Run dedicated native binding and sample suites
+        if: inputs.strict_conformance
+        shell: pwsh
+        run: |
+          $artifacts = Join-Path $env:GITHUB_WORKSPACE 'artifacts/native-supplemental'
+          New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
+          $work = if ($IsLinux) { Join-Path $env:RUNNER_TEMP 'xregistry-suites-work' } else { $env:RUNNER_TEMP }
+          python eng/run_native_suites.py --supplemental --framework '${{ matrix.framework }}' --rid '${{ matrix.rid }}' --artifacts-root $artifacts --work-root $work
+          if ($LASTEXITCODE -ne 0) { throw 'Supplemental native suite execution failed.' }
+      - name: Retain dedicated evidence separately from generic suites
+        if: always() && inputs.strict_conformance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-supplemental-${{ matrix.rid }}-${{ matrix.framework }}
+          path: |
+            artifacts/native-supplemental/*/*.json
+            artifacts/native-supplemental/*/*/*.json
+            artifacts/native-supplemental/*/*/*.log
+            artifacts/native-supplemental/*/*/results/**
+            artifacts/native-supplemental/*/*/control-results/**
+            artifacts/native-supplemental/*/*/native/**
+            artifacts/native-supplemental/*/*/build/bin/**/XRegistry.*.Tests.dll
+          if-no-files-found: error
+          retention-days: 14
       - name: Unmount only this job's suite test data volume
         if: always() && runner.os == 'Linux'
         shell: bash
@@ -574,21 +603,44 @@ jobs:
           merge-multiple: false
           path: ${{ runner.temp }}/native-suite-matrix
           digest-mismatch: error
+      - name: Download the separate binding and sample evidence
+        if: inputs.strict_conformance
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-supplemental-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/native-supplemental-matrix
+          digest-mismatch: error
       - name: Verify native suite source and discovery across the matrix
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'native-suite-matrix'
           if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 12) { throw 'Expected exactly twelve native suite artifacts.' }
+          $strict = '${{ inputs.strict_conformance }}' -eq 'true'
+          $extra = Join-Path $env:RUNNER_TEMP 'native-supplemental-matrix'
+          if ($strict -and @(Get-ChildItem -LiteralPath $extra -Force).Count -ne 12) { throw 'Expected twelve supplemental artifacts.' }
           $cells = foreach ($framework in @('net8.0', 'net10.0', 'net11.0')) {
             foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')) {
               $entries = @(Get-ChildItem -LiteralPath (Join-Path $root "native-module-suites-$rid-$framework") -Force)
               if ($entries.Count -ne 1 -or -not $entries[0].PSIsContainer) { throw "Expected one native suite run for $rid/$framework." }
               '--cell', $framework, $rid, $entries[0].FullName
+              if ($strict) {
+                $additional = @(Get-ChildItem -LiteralPath (Join-Path $extra "native-supplemental-$rid-$framework") -Force)
+                if ($additional.Count -ne 1 -or !$additional[0].PSIsContainer) { throw "Expected one supplemental run for $rid/$framework." }
+                '--supplemental-cell', $framework, $rid, $additional[0].FullName
+              }
             }
           }
           $report = Join-Path $env:RUNNER_TEMP 'native-suite-matrix-report.json'
           python eng/run_native_suites.py verify-observed-matrix @cells --output $report
           if ($LASTEXITCODE -ne 0) { throw 'The downloaded native suite matrix failed verification.' }
+          if ($strict) {
+            $releaseCells = foreach ($argument in $cells) {
+              if ($argument -eq '--cell') { '--native-cell' } else { $argument }
+            }
+            python eng/specification/manage.py release --strict @releaseCells
+            if ($LASTEXITCODE -ne 0) { throw 'Strict specification qualification failed.' }
+          }
       - name: Retain the verified native suite matrix report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

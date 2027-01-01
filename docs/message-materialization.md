@@ -7,6 +7,12 @@ broker, fetch schemas, render application-context templates, or publish runtime
 messages. The timestamp sentinel remains a constraint, not a request to read a
 clock during definition materialization.
 
+Use `MessagePropertyBinding` after materialization to create or check concrete
+properties. Before sending through a producer Endpoint, call
+`EndpointDefinition.ValidatePublicationAsync` with the selected Message,
+the actual outer content type and the decoded payload. These operations do
+not send the message.
+
 ## Explicit source and Registry context
 
 A `MessageDefinition` contains owned `RegistryJson` metadata and the
@@ -18,7 +24,7 @@ A Message Resource type is a Resource type whose `modelcompatiblewith` is
 `https://xregistry.io/xreg/domains/message/specs/model.json`. The materializer
 resolves one such type for a definition from its `Model`, or from the built-in
 Message model when `Model` is absent. A `Path` must identify a Resource or
-Version of a Message Resource type. Any other path, including a `$details` path
+Version of a Message Resource type. Any other path, including one with a view suffix
 or a Version path with the ID `null` or `request`, fails with
 `invalid_attribute`. Without `Path`, the model must declare exactly one Message
 Resource type, and a type that other Groups import counts once. A model with no
@@ -126,7 +132,7 @@ Values that model completion adds take the authored definition. Inferred
 `specversion`, `id`, `type`, `source` and `time` declarations take the source
 of `envelope`. An inferred CloudEvents `dataschema` value takes the source of
 `dataschemauri`, and an inferred `datacontenttype` value takes the source of
-`dataschemaformat`. A pointer that completion removed has no entry.
+the Message's `datacontenttype`. A pointer that completion removed has no entry.
 
 For a complete chain, the authored definition's Message type validates the
 composed metadata once, after every overlay. No base is validated against a
@@ -147,9 +153,9 @@ is still absent or null fails with `invalid_attribute`. An optional nested null
 is omitted. An optional top-level null without a default stays in the result
 as an overlay value. A null item in a modeled array or map fails with
 `invalid_attribute`, even when the item type is `any`. A value of type `any` is
-copied unchanged, including any null inside it. An incomplete chain skips
-completion and returns the merged overlays without defaults, inference or
-validation.
+copied unchanged, including any null inside it. An incomplete chain applies
+declaration defaults to the available overlays without claiming that the
+complete definition has been validated.
 
 Model completion validates property declarations but cannot change them.
 Before validation, the materializer uses the domain rules to complete the
@@ -157,8 +163,8 @@ declaration containers that the effective selectors choose. An `envelope` of
 `CloudEvents/1.0` selects the `envelopemetadata` object. A `protocol` selects
 containers inside the `protocoloptions` object. `AMQP/1.0` selects the
 `properties`, `application-properties`, `message-annotations`,
-`delivery-annotations` and `footer` objects. `KAFKA` selects the `headers`
-object, `HTTP` and `NATS` select the `headers` array, and `MQTT/5.0` selects
+`delivery-annotations` and `footer` objects. `KAFKA`, `HTTP` and `NATS` select
+the `headers` array, `HTTP` also selects `query`, and `MQTT/5.0` selects
 the `user_properties` array. An absent or null selector takes its model
 default, and the comparison ignores case. Other values, such as `MQTT`,
 `MQTT/3.1.1` and `HTTP/1.1`, select no declarations. A selected container
@@ -167,23 +173,20 @@ with another JSON shape, including null, fails with `invalid_attribute`.
 The completed containers replace the model-completed ones before and after
 validation. A caller's model therefore applies no defaults inside a
 declaration, and an absent `value` stays absent. The domain rules supply the
-`type` and `required` defaults instead. A literal null `value` survives only
-where the domain rules accept it, such as an `any` CloudEvents extension
-attribute or an `any` KAFKA header, and it keeps its source. Any other literal
+`type` and `required` defaults instead. Only an AMQP `application-properties`
+declaration can constrain a property to literal null. Any other literal
 null `value` fails with `invalid_attribute` at its own `/value` pointer.
 Declaration errors from the domain rules surface before caller-model errors.
 The full cross-aspect checks run after model completion.
 
 Composed definitions must satisfy schema-format dependencies, schema locator
 exclusions, selected protocol rules, literal property types and same-plane
-content-type agreement. Changing a selector does not silently erase inherited
-options. Contradictory composed declarations fail rather than being repaired
-by dropping constraints. W15 in
-[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
-that Message define this merge and an explicit result for an incomplete base
-chain. The recorded design decision would reset selector-specific options when
-a selector changes. The implementation keeps inherited options until Message
-defines that reset.
+content-type agreement. A change of `protocol` discards inherited
+`protocoloptions`. A change of `envelope` discards inherited `envelopemetadata`
+and `envelopeoptions`. Neither change resets the other selector. An omitted
+selector inherits the previous value. A case-only change does not reset it.
+Core identity and management fields and the base's own `basemessage` reference
+do not become part of the derived definition.
 
 `Constraints` exposes envelope, protocol and payload views. An explicit protocol
 has precedence over the envelope's implicit bindings. Envelope-only definitions
@@ -196,36 +199,109 @@ materializer adds an empty declaration for each missing `specversion`, `id`,
 The `specversion`, `id`, `type` and `source` declarations become required. A
 `specversion` without a `value` gets `1.0`, and a `time` without a `value` gets
 the `0000-01-01T00:00:00Z` sentinel. Declaring `required: false` for
-`specversion`, `id`, `type` or `source` fails with `invalid_attribute`. The
-Message specification states this `required` rule only for `id`, `type` and
-`source`. The implementation also applies it to `specversion`, which
-CloudEvents requires in every event. W50 in
-[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
-adding `specversion` to the attributes that Message makes implicitly required.
+`specversion`, `id`, `type` or `source` fails with `invalid_attribute`.
 
-Inference never replaces an authored `value`. When it infers a value, it adds
-the declaration if that is missing. A string `dataschemauri` becomes the
-`value` of the CloudEvents `dataschema` declaration unchanged. When
-`dataschemauri` is present, an authored `value` in that declaration must equal
-it exactly, or materialization fails with `invalid_attribute`. A value that
-contains `{` is a URI template and is not compared. An inline schema in the
-top-level `dataschema` attribute has no independently established URI, so the
-materializer records a `message_schema_uri` obligation instead of inventing
-one. If the `datacontenttype` declaration has no `value` and `dataschemaformat`
-is a string, the materializer calls `PayloadContentTypeResolver` first. If the
-resolver is unset or returns null, a format that starts with `JSONSchema/`,
-ignoring case, maps to `application/json`. Any other format records a
-`message_payload_content_type` obligation. Inferred values are validated like
-authored values. W16 in
-[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
-that Message permit only deterministic inference and otherwise require an
-explicit value or report an unresolved outcome.
+Inference never replaces an authored `value`. A resolvable `dataschemauri`
+supplies the CloudEvents `dataschema` URI, preserving the fragment that
+selects the schema object. Registry-root-relative references use the declaring
+Registry. If both references are explicit, they must identify the same object.
+An inline schema or `dataschemaxid` alone does not supply a URI. An unresolved
+schema template or missing base can leave a `message_schema_uri` obligation.
+
+In binary mode the Message's `datacontenttype` describes the event data and
+can supply a missing CloudEvents content type. Neither `dataschemaformat`
+nor a structured envelope's media type supplies it. A required, unresolved
+content type leaves a `message_payload_content_type` obligation.
 
 `IsComplete` describes base-chain availability, not proof of schema identity,
 schema validity, transport support, endpoint reachability or discharged
 `Obligations`. Inspect both the completeness result and outstanding obligations
 before constructing or matching runtime messages. No Group metadata or broker
 state is implicitly acquired.
+
+## Bind one runtime message
+
+Use a CloudEvent's `type` as the Message ID when possible. Select the exact
+ID and, if necessary, the supplying Group. If the two names differ, provide
+an explicit mapping from a trusted discriminator to an ID and Group, then
+check the actual `type` against the selected declaration. For non-CloudEvents
+messages, choose a protocol discriminator such as an AMQP subject, not the
+first definition in a collection. For a breaking wire change, publish a
+new ID and type. Set the old Resource's `meta.deprecated.alternative` to the
+replacement URL rather than changing the old wire contract.
+
+```csharp
+var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse("""
+    {"usage":["producer"],"protocol":"HTTP","messages":{"order.created":{
+      "envelope":"CloudEvents/1.0","envelopeoptions":{"mode":"binary"},
+      "envelopemetadata":{"type":{"value":"order.created"},
+        "source":{"value":"https://shop.example/sites/{site}"}},
+      "protocol":"HTTP","protocoloptions":{"method":"POST",
+        "headers":[{"name":"X-Site","value":"{site}"}]},
+      "datacontenttype":"application/json"}}}
+    """));
+var message = endpoint.SelectMessage("order.created");
+var definition = await MessageDefinitionMaterializer.MaterializeAsync(
+    new MessageDefinition(message.Metadata,
+        new Uri("https://registry.example/endpoints/orders/messages/order.created")));
+var properties = MessagePropertyBinding.Create(definition,
+    values: RegistryJson.Parse("""{"/envelopemetadata/id":"order-42"}"""),
+    variables: RegistryJson.Parse("""{"site":"west/1"}"""));
+var payload = """{"order":42}"""u8.ToArray();
+await endpoint.ValidatePublicationAsync(message.MessageId, properties,
+    payload, "application/json");
+```
+
+`Values` maps a JSON Pointer to each property's concrete value. The pointer
+names the declaration itself: `/envelopemetadata/id`, not
+`/envelopemetadata/id/value`. For a list, `/protocoloptions/headers/0` names
+the first occurrence. `Constraints` retains the associated names, types
+and order. Match incoming names and occurrences to their declarations in
+the transport adapter before calling `MessagePropertyBinding.Validate`.
+Pass only declared properties and the applicable variable bindings.
+Validation does not infer variables from the wire or fill missing values.
+Literal null in AMQP application properties is distinct from absence.
+
+`Create` uses the same variable for every occurrence, encodes URI variables
+once, and substitutes text variables literally. In the example, `source`
+ends in `west%2F1` and `X-Site` contains `west/1`. CloudEvents `string`
+values are literal. An unresolved placeholder, invalid rendered HTTP status,
+incomplete base chain or missing required value fails before publication.
+Use `timeProvider` to supply a clock. All current-time declarations in one
+message use the same UTC instant. Neither operation mutates the definition.
+
+Supply HTTP query names and values as unescaped strings. `GetHttpQuery()`
+percent-encodes each component, including literal `%`, `&` and `#`, preserves
+repeated names and omits the leading `?`. `GetAmqpMessageId()` returns the
+native `ulong`, `Guid`, bytes or string selected by the declaration. Supply
+a fresh ID when the definition leaves it open. `GetAmqpUserId()` returns
+bytes, decoding Base64 for `binary` and encoding text as UTF-8. Multipart
+media types require one MIME boundary of 1 to 70 characters.
+
+When the transport selects the CloudEvents mode, pass `cloudEventsMode:
+"binary"` or `cloudEventsMode: "structured"` to `Create` or `Validate`.
+In structured mode, the outer type does not determine the event data type.
+The publication check compares the actual outer type with the Endpoint and
+Message declarations even when no HTTP header was declared.
+
+Materialize the selected candidate's `Metadata` directly, not a reparsed
+copy. The publication check ties the result to that exact candidate and
+rechecks both Group and Endpoint selectors after inheritance. A schema
+reference or inline schema requires an explicit `validatePayload` callback.
+The callback receives the binding, decoded payload and cancellation token.
+Use `binding.Definition.PropertySources` to establish the declaring context.
+For a URI, authorize acquisition, select the concrete object with
+`SchemaObjectSelector.SelectAsync` from `XRegistry.Validation` using the
+full selector and the exact acquired document reference, then validate the
+payload against the selected object. For example, a Protobuf document URL
+alone is not a message selector. A JSON Schema pointer can select an object
+that refers to another document. Authorize that dependency separately in
+`Validation.ResolveReference`; never use a different schema when the host
+denies access. Selecting a schema is not evidence that the payload matches it.
+A missing validator, negative decision or
+exception prevents acceptance. Do not change the bytes between validation
+and delivery. The host still owns transport encoding, credentials, external
+trust and any format-specific obligations.
 
 ## Unavailable sources, bounds and failures
 

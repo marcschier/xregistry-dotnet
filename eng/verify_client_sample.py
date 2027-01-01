@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from oci_fixture import current_model_overlay
 from run_native_suites import digest, native_host, verify_managed_proof, verify_process
 from specification.native_receipt import RIDS, require_native_proof
 
@@ -34,8 +35,7 @@ def run(client: Path, *arguments: str, expected_exit: int = 0) -> bytes:
     return result.stdout
 
 
-def make_capture(directory: Path, selected: dict) -> Path:
-    layout = FIXTURES / "layout"
+def make_capture(directory: Path, layout: Path, selected: dict) -> Path:
     records: list[dict] = []
     documents: dict = {}
     visited: set[str] = set()
@@ -126,8 +126,34 @@ def main() -> int:
         raise RuntimeError("The client did not compile the actual composite CloudEvents model.")
     checks.append("composite-model")
 
-    expected = json.loads((FIXTURES / "expected.json").read_text(encoding="utf-8"))
-    layout = str(FIXTURES / "layout")
+    with tempfile.TemporaryDirectory(prefix="xregistry-client-capture-") as temporary:
+        verify_oci(client, Path(temporary), checks)
+
+    if digest(client) != client_sha256 or (control_path is not None and digest(control_path) != control_sha256):
+        raise RuntimeError("The native client or its managed control changed during verification.")
+    args.report.write_text(json.dumps({
+        "schemaVersion": 1, "status": "passed", "clientSha256": client_sha256,
+        "managedControlSha256": control_sha256,
+        "rid": rid, "runtime": runtime, "managedControlRuntime": control_runtime,
+        "passed": len(checks), "failed": 0, "checks": checks,
+        "scope": "Native sample local fixtures and producer preparation, not live remote publication.",
+    }, indent=2) + "\n", encoding="utf-8")
+    print(f"Verified {len(checks)} native client-sample checks.")
+    return 0
+
+
+def verify_oci(client: Path, directory: Path, checks: list[str]) -> None:
+    overlay = current_model_overlay(FIXTURES)
+    for source in (FIXTURES / "layout").rglob("*"):
+        if not source.is_file():
+            continue
+        relative = source.relative_to(FIXTURES).as_posix()
+        path, data = overlay[relative] if relative in overlay else (relative, source.read_bytes())
+        target = directory / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    expected = json.loads(overlay["expected.json"][1])
+    layout = str(directory / "layout")
     for reference in ("offline", "linked"):
         actual = json.loads(run(client, "verify-oci-layout", layout, reference))
         selected = expected["roots"][reference]
@@ -158,30 +184,17 @@ def main() -> int:
     run(client, "read-oci-layout", layout, "nonexistent", "/", expected_exit=1)
     checks.append("missing-reference-has-no-fallback")
 
-    with tempfile.TemporaryDirectory(prefix="xregistry-client-capture-") as temporary:
-        capture = make_capture(Path(temporary), expected["roots"]["offline"])
-        result = json.loads(run(client, "verify-oci-capture", str(capture)))
-        if result["configs"] != 25 or result["documents"] != 4 or result["snapshotClass"] != "offline-complete":
-            raise RuntimeError("Producer input capture did not retain the independent records and Documents.")
-        checks.append("verified-portable-capture")
-        invalid = json.loads(capture.read_text(encoding="utf-8"))
-        first = next(iter(invalid["documents"]))
-        invalid["documents"][first]["file"] = "../outside.bin"
-        capture.write_text(json.dumps(invalid), encoding="utf-8")
-        run(client, "verify-oci-capture", str(capture), expected_exit=1)
-        checks.append("capture-document-containment")
-
-    if digest(client) != client_sha256 or (control_path is not None and digest(control_path) != control_sha256):
-        raise RuntimeError("The native client or its managed control changed during verification.")
-    args.report.write_text(json.dumps({
-        "schemaVersion": 1, "status": "passed", "clientSha256": client_sha256,
-        "managedControlSha256": control_sha256,
-        "rid": rid, "runtime": runtime, "managedControlRuntime": control_runtime,
-        "passed": len(checks), "failed": 0, "checks": checks,
-        "scope": "Native sample local fixtures and producer preparation, not live remote publication.",
-    }, indent=2) + "\n", encoding="utf-8")
-    print(f"Verified {len(checks)} native client-sample checks.")
-    return 0
+    capture = make_capture(directory, Path(layout), expected["roots"]["offline"])
+    result = json.loads(run(client, "verify-oci-capture", str(capture)))
+    if result["configs"] != 25 or result["documents"] != 4 or result["snapshotClass"] != "offline-complete":
+        raise RuntimeError("Producer input capture did not retain the independent records and Documents.")
+    checks.append("verified-portable-capture")
+    invalid = json.loads(capture.read_text(encoding="utf-8"))
+    first = next(iter(invalid["documents"]))
+    invalid["documents"][first]["file"] = "../outside.bin"
+    capture.write_text(json.dumps(invalid), encoding="utf-8")
+    run(client, "verify-oci-capture", str(capture), expected_exit=1)
+    checks.append("capture-document-containment")
 
 
 if __name__ == "__main__":

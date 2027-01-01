@@ -14,11 +14,12 @@ pwsh -NoProfile -File eng\test-specification.ps1
 unlisted files and does not need a sibling specification checkout or network.
 `check` also rejects stale generated requirement/report outputs.
 
-`test-specification.ps1` runs **two separate independent pytest invocations**:
-the frozen original corpus and the active corrected corpus. Dependencies are
+`test-specification.ps1` runs **three separate independent pytest invocations**:
+the frozen original corpus, the active corrected corpus and selected
+working-draft examples. Dependencies are
 provisioned from `eng/requirements-oracles.lock` using `--require-hashes`; the
 runner never installs packages or uses a live sibling specification checkout.
-Both runs select the seven explicit HTTP/File/Git/OCI/catalog/federation standard
+The first two runs select the seven explicit HTTP/File/Git/OCI/catalog/federation standard
 modules. The corrected run also selects active
 `tools/test_implementation_[a-z0-9_]+.py` regression files. Manifest `testIds` are
 provenance metadata, never executable selectors.
@@ -33,7 +34,16 @@ corrections, the lock/scope, manifest and existing requirement ledger are hashed
 before and verified again after execution, including failure paths. Overlay
 mutation, missing/unlisted files and links also fail the run.
 
-Mixed modules contain OPC-UA-named parameter cases, so the fixed selector is
+The `draft` run copies only files from the selected Federation revision.
+It runs seven modules for Federation, MQTT, deployment, Registry, WoT and
+Publication, without corrections. Windows runs all cases. On other systems
+the runner excludes the Windows device-name case and, on case-sensitive
+filesystems, the filename-alias case. It verifies the exact deselected node
+IDs and lists them in `platformExclusions`. Neither counts as a pass.
+The receipt identifies the commit and pinned successor inventory. Tests of OPC UA references in
+these examples do not establish companion specification conformance.
+
+The first two runs contain OPC-UA-named parameter cases, so their fixed selector is
 `-k "not opcua"`; no OPC-UA helper is imported by the module inventory. External
 pytest configuration, conftests, plugin autoload and inherited Python/pytest
 options are disabled. Every selected module must execute nonempty tests. The
@@ -119,7 +129,45 @@ newly created artifacts; cleanup failures are reported explicitly. This is not
 a multi-file crash-recovery protocol: interruption can leave unlisted artifacts,
 which verification rejects rather than silently adopting or deleting.
 
-## Working-draft model sources
+## Active sources
+
+`freeze_successors.py` selects merged `04cfc2b2` and pins the 19 open PR
+heads from December 30, 2026. Use `sources()` for the current composition.
+`historical_sources()` reproduces the previous selection. The older intake
+notes below describe those snapshots.
+
+| Documents | Selected input |
+| --- | --- |
+| Core and HTTP | #873; merged Unicode comparison rules and selected #860, #864, #865, #868–#870 and #872 clauses |
+| Model and Events | #860 with #863–#865 Group constraints |
+| Message | #866 with #867 inference and #871 native declarations |
+| Endpoint and Pagination | Merged main |
+| Schema and CloudEvents | #723, including its example corrections |
+| Federation, bindings, Publication, Registry, WoT and OpenUSD | #571, including the deployment sections in Federation and the individual bindings |
+| Descriptor, API and Media Endpoints | #796, #715 and #716 respectively |
+
+At `e1584f3b`, #571 changes the OPC UA binding, Federation specification
+and design, and Registry specification. The previous selection at `351e3fb1`
+remains the clause source for unchanged documents. At `b9a231e3`, #796
+clarifies producer-defined Descriptor property names. The model, example
+and generated schemas are unchanged from `88c92f9a`.
+
+For a `retainedFrom` entry, the freezer compares the bytes acquired at both
+commits before writing the manifest. The verifier requires the earlier file at the same
+repository path, with the same owner, kind, length and digest. Only
+review-only entries can share that file. The draft runner uses the new
+commit's inventory, not a fallback to the previous revision.
+
+The query flag proposal #827 is retained for comparison with the selected
+view indicators. The #859 schema-generation note is informative. The
+OpenUSD model in #571 uses `ximportresources`, unlike the one in #796.
+Neither the superseded sources nor the new selections confer qualification.
+When retiring a supplemental obligation, retain the previous inventory as
+`tests/Conformance/Reviews/<sha256>.semantic.json`. The generator checks its
+digest and reconstructs the obligation against the original source before
+archiving the review.
+
+## Historical working-draft model sources
 
 An unmerged draft model must not change the correction manifest: any manifest
 change invalidates requirement reviews, even when the model is outside the
@@ -198,7 +246,7 @@ different normative document requires an explicit composition change rather
 than transferring its predecessor's evidence. The newer snapshot's files are
 review-only inputs, not duplicate requirements or an implicit override.
 
-The effective successor composition is:
+The earlier successor composition was:
 
 | Documents | Selected source |
 | --- | --- |
@@ -395,7 +443,7 @@ This diagnostic uses project references and does not qualify packaged consumers.
 one applicable requirement in the selected inventory and rejects incomplete
 semantic review, missing implementation or qualification evidence, missing native cells,
 and changed or invalid execution receipts. Each applicable requirement needs
-the eight net8/net10 Windows/Linux x64/ARM64 cells.
+passing evidence in all twelve .NET 8, 10 and 11 Windows/Linux x64/Arm64 cells.
 
 `python eng\specification\manage.py status` retains the combined ledger counts
 and reports `releaseScope` separately, using the stable gate's source selection.
@@ -416,9 +464,12 @@ against a malicious release operator.
 
 The stable gate rejects even a complete set of schema 1 receipts because
 they do not bind the evidence to the release source. For local strict
-qualification, pass `--native-cell FRAMEWORK RID RUN` once per cell to
-`release --strict`. `RUN` is the retained suite directory, not a matrix
-summary. Keep these directories outside the checkout: the verifier requires
+qualification, pass `--native-cell FRAMEWORK RID RUN` and
+`--supplemental-cell FRAMEWORK RID RUN` once per cell to `release --strict`.
+The first directory contains all 13 generic suites. The second contains
+OPC UA plus Bridge and SampleHosting on the frameworks they target (.NET 10
+and 11). Each `RUN` is a retained suite directory, not a matrix summary.
+Keep these directories outside the checkout: the verifier requires
 the exact clean commit and the ledger already checked by the release gate.
 It checks the raw native and managed results,
 discovery records, and passing requirement coverage. Do not mix detached

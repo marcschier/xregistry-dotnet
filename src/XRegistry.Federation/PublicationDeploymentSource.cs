@@ -16,8 +16,8 @@ internal static class PublicationDeploymentSource
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(selectedFields);
         ArgumentNullException.ThrowIfNull(authorizeRedistribution);
-        if (sourceVersion is not { Kind: RegistryPathKind.Version, IsDetails: false } ||
-            destinationVersion is not { Kind: RegistryPathKind.Version, IsDetails: false })
+        if (sourceVersion is not { Kind: RegistryPathKind.Version, HasView: false } ||
+            destinationVersion is not { Kind: RegistryPathKind.Version, HasView: false })
         {
             throw new ArgumentException("Publication deployment requires exact source and destination Version XIDs.");
         }

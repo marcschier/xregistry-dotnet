@@ -8,7 +8,7 @@ using System.Text.Json;
 
 namespace XRegistry.Federation;
 
-internal sealed record MqttShortReadOutcome(string MrpcStatus, MqttShortReadReply? Reply);
+internal sealed record MqttShortReadOutcome(string Status, MqttShortReadReply? Reply);
 
 internal sealed partial class MqttShortReadSession
 {
@@ -18,15 +18,18 @@ internal sealed partial class MqttShortReadSession
     private readonly int _maxOutboundBytes;
     private readonly int _maxUserProperties;
     private readonly bool _deployment;
+    private readonly bool _serveRegistry;
     private MqttPublishPacket? _pending;
     private ushort _nextPacketId = 2;
     private int _busy;
     private bool _failed;
 
     internal Func<RegistryPath, string?, MqttCatalogOriginExpectation?>? CatalogOriginExpectation { private get; set; }
+    internal Func<RegistryPath, string?, string?>? ExpectedRegistryUri { private get; set; }
+    internal RegistryJsonLimits JsonLimits { private get; set; } = new();
 
     private MqttShortReadSession(Stream stream, string topic, int maxInboundBytes, MqttConnectionLimits limits,
-        int maxUserProperties, bool deployment)
+        int maxUserProperties, bool deployment, bool serveRegistry)
     {
         _stream = stream;
         _topic = topic;
@@ -34,6 +37,7 @@ internal sealed partial class MqttShortReadSession
         _maxOutboundBytes = (int)limits.MaximumPacketBytes;
         _maxUserProperties = maxUserProperties;
         _deployment = deployment;
+        _serveRegistry = serveRegistry;
         Limits = limits;
     }
 
@@ -43,9 +47,9 @@ internal sealed partial class MqttShortReadSession
     // The caller also runs this bounded exchange within the negotiated keepalive.
     internal static ValueTask<MqttShortReadSession> OpenAsync(Stream stream, string clientId, string topic,
         ushort keepAliveSeconds, int maxInboundBytes, int maxOutboundBytes, int maxUserProperties,
-        CancellationToken cancellationToken, MqttConnectCredentials? credentials = null) =>
+        CancellationToken cancellationToken, MqttConnectCredentials? credentials = null, bool serveRegistry = false) =>
         OpenCoreAsync(stream, clientId, topic, keepAliveSeconds, maxInboundBytes, maxOutboundBytes,
-            maxUserProperties, deployment: false, credentials, cancellationToken);
+            maxUserProperties, deployment: false, credentials, cancellationToken, serveRegistry);
 
     internal static ValueTask<MqttShortReadSession> OpenDeploymentAsync(Stream stream, string clientId, string topic,
         ushort keepAliveSeconds, int maxInboundBytes, int maxOutboundBytes, int maxUserProperties,
@@ -55,13 +59,14 @@ internal sealed partial class MqttShortReadSession
 
     private static async ValueTask<MqttShortReadSession> OpenCoreAsync(Stream stream, string clientId, string topic,
         ushort keepAliveSeconds, int maxInboundBytes, int maxOutboundBytes, int maxUserProperties, bool deployment,
-        MqttConnectCredentials? credentials, CancellationToken cancellationToken)
+        MqttConnectCredentials? credentials, CancellationToken cancellationToken, bool serveRegistry = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxUserProperties);
-        var subscribe = MqttSubscribePacket.Encode(topic, packetIdentifier: 1, maxOutboundBytes, retainAsPublished: deployment);
+        var subscribe = MqttSubscribePacket.Encode(topic, packetIdentifier: 1, maxOutboundBytes,
+            retainAsPublished: deployment, serveRegistry);
         var limits = await MqttConnectHandshake.OpenAsync(stream, clientId, keepAliveSeconds,
             maxInboundBytes, maxOutboundBytes, credentials, cancellationToken).ConfigureAwait(false);
-        var session = new MqttShortReadSession(stream, topic, maxInboundBytes, limits, maxUserProperties, deployment);
+        var session = new MqttShortReadSession(stream, topic, maxInboundBytes, limits, maxUserProperties, deployment, serveRegistry);
         await session.WriteAsync(subscribe, cancellationToken).ConfigureAwait(false);
         var response = await session.ReadUntilAsync(0x90, cancellationToken).ConfigureAwait(false);
         MqttSubscribePacket.RequireAcknowledgment(response, 1, maxInboundBytes, maxUserProperties);
@@ -72,7 +77,8 @@ internal sealed partial class MqttShortReadSession
         RegistryJsonLimits replyLimits, Func<string, CancellationToken, ValueTask<bool>> authorizeReply,
         IFederationReadSource source, Func<NativeRegistryContext, string> originLabel, CancellationToken cancellationToken,
         bool enableNativeModelReads = false, bool enableNativeDocumentViewCollections = false,
-        MqttVersionDeletion? versionDeletion = null, Uri? broker = null, MqttPaginationRoute? pagination = null)
+        MqttVersionDeletion? versionDeletion = null, Uri? broker = null, MqttPaginationRoute? pagination = null,
+        Func<string, NativeRegistryContext, bool>? discloseRegistryUri = null)
     {
         BeginExchange(cancellationToken);
         try
@@ -81,7 +87,7 @@ internal sealed partial class MqttShortReadSession
             var identifier = _nextPacketId;
             var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(packet, _topic, identifier, replyExpiry,
                 _maxOutboundBytes, requestLimits, replyLimits, authorizeReply, source, originLabel, cancellationToken,
-                enableNativeModelReads, enableNativeDocumentViewCollections, versionDeletion, broker, pagination)
+                enableNativeModelReads, enableNativeDocumentViewCollections, versionDeletion, broker, pagination, discloseRegistryUri)
                 .ConfigureAwait(false);
             if (exchange.Acknowledgment is { } acknowledgment)
             {
@@ -161,7 +167,29 @@ internal sealed partial class MqttShortReadSession
         ArgumentNullException.ThrowIfNull(replyLimits);
         replyLimits.Validate();
         var request = MqttShortReadRequest.Parse(payload, requestLimits);
-        return await ExchangeAsync<MqttShortReadOutcome>(requestTopic, payload, expiry, async (status, data, token) =>
+        if (request.Label is not null)
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "Apply selectors locally to a complete native collection.");
+        }
+        var nativeInput = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("operation", "read");
+            writer.WriteString("target", request.Target.EscapedPath);
+            if (request.Operation is "model" or "capabilities") { writer.WriteString("surface", request.Operation); }
+            else
+            {
+                if (request.Operation == "document") { writer.WriteString("view", "document"); }
+                writer.WriteStartObject("flags");
+                writer.WriteBoolean("doc", true);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+        }, requestLimits);
+        var descriptor = System.Text.Encoding.UTF8.GetBytes(nativeInput.RootElement.GetRawText());
+        var native = MqttNativeRequest.ParseRecord(nativeInput.RootElement, requestLimits);
+        return await ExchangeAsync<MqttShortReadOutcome>(requestTopic, descriptor, expiry, async (status, data, token) =>
         {
             if (status != "200") { return new(status, null); }
             var json = RegistryJson.Parse(data.Span, replyLimits).RootElement;
@@ -172,16 +200,30 @@ internal sealed partial class MqttShortReadSession
                 verifiedResourceType = await verifyDocumentReply(request.Target, result, token).ConfigureAwait(false);
             }
             token.ThrowIfCancellationRequested();
-            return new(status, MqttShortReadReply.Validate(json, request, verifiedResourceType));
+            if (request.Operation == "collection")
+            {
+                var collection = MqttNativeCollectionReply.Parse(data.Span, native, replyLimits);
+                return new(status, new(collection.Result, collection.Error, null));
+            }
+            var address = verifiedResourceType is null ? null :
+                new MqttNativeAddress(request.Target, verifiedResourceType, verifiedResourceType.HasDocument);
+            var read = MqttNativeReadReply.Parse(data.Span, native, replyLimits, address);
+            if (request.Operation == "document" && address is null && read.Result.ValueKind == JsonValueKind.Object)
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                    "The applicable model was not established for this MQTT document reply.");
+            }
+            return new(status, new(read.Result, read.Error, read.Document));
         }, cancellationToken).ConfigureAwait(false);
     }
 
     internal ValueTask<(string Status, MqttNativeCollectionReply? Reply)> RequestNativeCollectionAsync(
         string requestTopic, ReadOnlyMemory<byte> payload, MqttNativeRequest request, uint expiry,
-        RegistryJsonLimits limits, ulong? continuationLimit, bool sortedByDefault, CancellationToken cancellationToken) =>
+        RegistryJsonLimits limits, ulong? continuationLimit, bool sortedByDefault, MqttNativeAddress? verifiedAddress,
+        CancellationToken cancellationToken) =>
         ExchangeAsync(requestTopic, payload, expiry, (status, data, _) => ValueTask.FromResult(
             (status, status == "200" ? MqttNativeCollectionReply.Parse(data.Span, request, limits,
-                continuationLimit, sortedByDefault) : null)), cancellationToken);
+                continuationLimit, sortedByDefault, verifiedAddress) : null)), cancellationToken);
 
     internal ValueTask<(string Status, MqttNativeReadReply? Reply)> RequestNativeReadAsync(
         string requestTopic, ReadOnlyMemory<byte> payload, MqttNativeRequest request, uint expiry,
@@ -195,7 +237,11 @@ internal sealed partial class MqttShortReadSession
         RegistryJsonLimits limits, CancellationToken cancellationToken) =>
         ExchangeAsync(requestTopic, payload, expiry, (status, data, token) => ValueTask.FromResult(status == "200"
             ? MqttNativeMutationReply.ParseDelete(data.Span, limits,
-                result => MqttCatalogOriginExpectation.Validate(result, target, CatalogOriginExpectation, token))
+                result =>
+                {
+                    MqttCatalogOriginExpectation.Validate(result, target, CatalogOriginExpectation, token);
+                    MqttCatalogOriginExpectation.ValidateIdentities(result, target, ExpectedRegistryUri, false, token);
+                })
             : new MqttVersionDeletionOutcome(status, false, default)), cancellationToken, mutationTarget: target);
 
     internal ValueTask<MqttVersionMetadataMutationOutcome> RequestNativeMetadataWriteAsync(
@@ -212,12 +258,12 @@ internal sealed partial class MqttShortReadSession
             ? MqttNativeMutationReply.ParseDocumentWrite(data.Span, target, limits, documentProjection)
             : new MqttVersionDocumentMutationOutcome(status, default, default, null), static outcome => outcome.Result, target, cancellationToken);
 
-    internal ValueTask<MqttResourceProcessOutcome> RequestNativeResourceProcessAsync(
+    internal ValueTask<MqttResourceUpsertOutcome> RequestNativeResourceUpsertAsync(
         string requestTopic, ReadOnlyMemory<byte> payload, RegistryPath target, bool documentView, RegistryId? requestedVersion,
         uint expiry, RegistryJsonLimits limits, CancellationToken cancellationToken, bool documentProjection = false) =>
         ExchangeMutationAsync(requestTopic, payload, expiry, (status, data) => status == "200"
-            ? MqttNativeMutationReply.ParseResourceProcess(data.Span, target, limits, documentView, requestedVersion, documentProjection)
-            : new MqttResourceProcessOutcome(status, default, default, null), static outcome => outcome.Result, target, cancellationToken);
+            ? MqttNativeMutationReply.ParseResourceUpsert(data.Span, target, limits, documentView, requestedVersion, documentProjection)
+            : new MqttResourceUpsertOutcome(status, default, default, null), static outcome => outcome.Result, target, cancellationToken);
 
     internal ValueTask<MqttResourceMutationOutcome> RequestNativeResourceMutationAsync(
         string requestTopic, ReadOnlyMemory<byte> payload, RegistryPath target, bool documentView, bool delete,
@@ -234,10 +280,10 @@ internal sealed partial class MqttShortReadSession
             : new MqttContainerMutationOutcome(status, default, default), static outcome => outcome.Result, request.Target, cancellationToken);
 
     internal ValueTask<MqttRegistryServiceMutationOutcome> RequestNativeServiceMutationAsync(
-        string requestTopic, ReadOnlyMemory<byte> payload, RegistryPath target,
+        string requestTopic, ReadOnlyMemory<byte> payload, RegistryPath target, string surface,
         uint expiry, RegistryJsonLimits limits, CancellationToken cancellationToken) =>
         ExchangeMutationAsync(requestTopic, payload, expiry, (status, data) => status == "200"
-            ? MqttNativeMutationReply.ParseServiceMutation(data.Span, limits)
+            ? MqttNativeMutationReply.ParseServiceMutation(data.Span, surface, limits)
             : new MqttRegistryServiceMutationOutcome(status, default, default), static outcome => outcome.Result, target, cancellationToken);
 
     private ValueTask<T> ExchangeMutationAsync<T>(string requestTopic, ReadOnlyMemory<byte> payload, uint expiry,
@@ -247,6 +293,7 @@ internal sealed partial class MqttShortReadSession
         {
             var outcome = decode(status, data);
             MqttCatalogOriginExpectation.Validate(result(outcome), target, CatalogOriginExpectation, token);
+            MqttCatalogOriginExpectation.ValidateIdentities(result(outcome), target, ExpectedRegistryUri, false, token);
             return ValueTask.FromResult(outcome);
         }, cancellationToken, mutationTarget: target);
 
@@ -258,8 +305,9 @@ internal sealed partial class MqttShortReadSession
         var sent = false;
         try
         {
-            var (frame, correlation) = MqttPublishPacket.EncodeRequest(requestTopic, _topic, _nextPacketId,
-                expiry, payload.Span, _maxOutboundBytes);
+            var wire = MqttNativeRequest.Encode(requestTopic, payload.Span, JsonLimits);
+            var (frame, correlation) = MqttPublishPacket.EncodeRequest(wire.Topic, _topic, _nextPacketId,
+                expiry, wire.Payload, _maxOutboundBytes);
             sent = true;
             await WriteAsync(frame, cancellationToken).ConfigureAwait(false);
             var receipt = await ReadUntilAsync(0x40, cancellationToken).ConfigureAwait(false);
@@ -282,6 +330,7 @@ internal sealed partial class MqttShortReadSession
                 {
                     continue;
                 }
+                if (status == "200") { MqttEnvelope.ValidateTransaction(delivery, JsonLimits); }
                 return await decode(status!, delivery.Payload, cancellationToken).ConfigureAwait(false);
             }
             throw new FederationException(FederationErrorCode.LimitExceeded, "Too many MQTT deliveries arrived without a matching reply.");
@@ -371,7 +420,8 @@ internal sealed partial class MqttShortReadSession
     {
         var received = Stopwatch.GetTimestamp();
         var packet = MqttPublishPacket.Decode(frame, _maxInboundBytes, _maxUserProperties) with { ReceivedTimestamp = received };
-        if (packet.Properties.QualityOfService > 1 || !string.Equals(packet.Properties.Topic, _topic, StringComparison.Ordinal))
+        if (packet.Properties.QualityOfService > 1 || packet.Properties.Topic != _topic &&
+            !(_serveRegistry && packet.Properties.Topic.StartsWith(_topic + "/", StringComparison.Ordinal)))
         {
             throw new FederationException(FederationErrorCode.InvalidPackage, "The MQTT delivery does not match the selected subscription.");
         }

@@ -100,7 +100,7 @@ internal sealed class DeploymentPreconditions(TimeProvider clock)
     private static byte[] ScopeFingerprint(DeploymentPreconditionScope scope)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        if (scope.Target is not { Kind: RegistryPathKind.Version, IsDetails: false } ||
+        if (scope.Target is not { Kind: RegistryPathKind.Version, HasView: false } ||
             scope.Mode is not (DeploymentMode.Create or DeploymentMode.Replace))
         {
             throw new ArgumentException("Expected an exact Version target and deployment mode.", nameof(scope));

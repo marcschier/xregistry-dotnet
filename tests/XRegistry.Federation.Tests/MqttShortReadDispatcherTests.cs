@@ -10,7 +10,7 @@ public class MqttShortReadDispatcherTests
 {
     private static readonly MqttPublishProperties s_publish = new("registry/request", 1, false, "client/reply",
         Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-        [new("mrpc-version", "mrpc/1.0")]);
+        [new("__protVer", "1.0")]);
 
     [Test]
     [Arguments("retained", 0)]
@@ -59,7 +59,7 @@ public class MqttShortReadDispatcherTests
     }
 
     [Test]
-    [Arguments("""{"operation":"read","target":"invalid","body":null}""", "bad_request")]
+    [Arguments("""{"operation":"read","target":"invalid","body":null}""", "malformed_xid")]
     [Arguments("""{"operation":"read","target":"invalid"}""", "malformed_xid")]
     [Arguments("""{"operation":"read","target":"/"}""", "unsupported_operation")]
     public async Task ShortReadHostValidatesNativeBindingShapeBeforeReportingUnsupported(string json, string expected)

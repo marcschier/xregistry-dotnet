@@ -1,7 +1,6 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Reflection;
 using Opc.Ua;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -525,7 +524,8 @@ public class OpcUaSessionAdapterTests
             await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
             await Assert.That(proxy.ReadCount).IsEqualTo(before);
             await Assert.That(proxy.NextBrowseCount).IsEqualTo(0);
-            await Assert.That(proxy.ReleasedContinuations.Single()).IsEquivalentTo(new byte[] { 1 });
+            await Assert.That(proxy.ReleasedContinuations.Single())
+                .IsEquivalentTo(new byte[] { 1 }, EqualityComparer<byte>.Default);
         }
         else
         {
@@ -614,7 +614,7 @@ public class OpcUaSessionAdapterTests
         if (method == "Write")
         {
             await Assert.That(call.InputArguments[1].TryGetValue(out ByteString bytes)).IsTrue();
-            await Assert.That(bytes.ToArray()).IsEquivalentTo(new byte[] { 1, 2 });
+            await Assert.That(bytes.ToArray()).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
         }
         if (method == "SetPosition")
         {
@@ -798,7 +798,8 @@ public class OpcUaSessionAdapterTests
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(proxy.MethodCalls.Count).IsEqualTo(0);
         await Assert.That(proxy.NextBrowseCount).IsEqualTo(0);
-        await Assert.That(proxy.ReleasedContinuations.Single()).IsEquivalentTo(new byte[] { 1 });
+        await Assert.That(proxy.ReleasedContinuations.Single())
+            .IsEquivalentTo(new byte[] { 1 }, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -1091,7 +1092,7 @@ public class OpcUaSessionAdapterTests
                 break;
             case "Read":
                 var bytes = await adapter.ReadAsync(file, 7, 64, cancellationToken);
-                await Assert.That(bytes).IsEquivalentTo(new byte[] { 1, 2 });
+                await Assert.That(bytes).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
                 break;
             case "Write":
                 await adapter.WriteAsync(file, 7, [1, 2], cancellationToken);
@@ -1143,7 +1144,7 @@ public class OpcUaSessionAdapterTests
         else
         {
             var bytes = await adapter.ReadAsync(new NodeId("File", 1), 7, length, CancellationToken.None);
-            await Assert.That(bytes).IsEquivalentTo(proxy.ReadMethodBytes);
+            await Assert.That(bytes).IsEquivalentTo(proxy.ReadMethodBytes, EqualityComparer<byte>.Default);
         }
         var call = proxy.MethodCalls.Single();
         await Assert.That(call.MethodId).IsEqualTo(new NodeId("Actual.Read", 1));
@@ -1181,7 +1182,7 @@ public class OpcUaSessionAdapterTests
     [Arguments((byte)1, true, true)]
     [Arguments((byte)6, false, true)]
     [Arguments((byte)6, true, true)]
-    public async Task FileTransferMalformedOpenClosesIdentifiableHandleAndRetainsCleanupError(
+    public async Task FileTransferMalformedOpenClosesOnlyReadHandles(
         byte mode, bool closeFails, bool cancelDuringOpen)
     {
         var (adapter, proxy) = CreateAdapter();
@@ -1213,6 +1214,12 @@ public class OpcUaSessionAdapterTests
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(failure.Message).Contains("output count");
+        if (mode == 6)
+        {
+            await Assert.That(proxy.MethodCalls.Count).IsEqualTo(1);
+            await Assert.That(failure.Data.Contains("OpcUa.FileCloseFailure")).IsFalse();
+            return;
+        }
         await Assert.That(proxy.MethodCalls.Count).IsEqualTo(2);
         var close = proxy.MethodCalls[1];
         await Assert.That(close.ObjectId).IsEqualTo(file);
@@ -1406,6 +1413,9 @@ public class OpcUaSessionAdapterTests
     [Arguments("sign-only")]
     [Arguments("other-application")]
     [Arguments("decoy-only")]
+    [Arguments("old-namespace")]
+    [Arguments("subtype")]
+    [Arguments("wrong-ancestor")]
     [Arguments("session-changed")]
     [Arguments("bad-call")]
     [Arguments("qualified-good-call")]
@@ -1419,22 +1429,26 @@ public class OpcUaSessionAdapterTests
             SecurityMode = scenario == "sign-only" ? MessageSecurityMode.Sign : MessageSecurityMode.SignAndEncrypt,
             Server = new ApplicationDescription { ApplicationUri = scenario == "other-application" ? "urn:test:other" : application }
         };
-        proxy.NamespaceArray = ["http://opcfoundation.org/UA/", "urn:test:registry", OpcUaDeploymentRequest.NamespaceUri];
+        proxy.NamespaceArray = ["http://opcfoundation.org/UA/", "urn:test:registry",
+            scenario == "old-namespace" ? "urn:xregistry:federation:deployment:v1" : "http://opcfoundation.org/UA/RegistryFederation/"];
         var root = new NodeId("Registry", 1);
         var component = new NodeId("deployment", qualified);
         var type = new NodeId("deployment-type", qualified);
+        var subtype = new NodeId("vendor-deployment-type", 1);
+        var derived = scenario is "subtype" or "wrong-ancestor";
         var method = new NodeId("deployment-commit", qualified);
         proxy.BrowseResultFactory = browse =>
         {
             if (browse.NodeId == root)
             {
-                proxy.ReadValue = new Variant(new QualifiedName("FederationDeploymentType", qualified));
+                proxy.ReadValue = new Variant(derived ? new QualifiedName("VendorDeploymentType", 1)
+                    : new QualifiedName("FederationDeploymentType", qualified));
                 var match = new ReferenceDescription
                 {
                     BrowseName = new QualifiedName("Deployment", qualified),
                     NodeClass = NodeClass.Object,
                     NodeId = new ExpandedNodeId(component),
-                    TypeDefinition = new ExpandedNodeId(type)
+                    TypeDefinition = new ExpandedNodeId(derived ? subtype : type)
                 };
                 var decoy = new ReferenceDescription
                 {
@@ -1443,6 +1457,19 @@ public class OpcUaSessionAdapterTests
                     NodeId = new ExpandedNodeId(new NodeId("decoy", 1))
                 };
                 return new BrowseResult { References = scenario == "decoy-only" ? [decoy] : [decoy, match] };
+            }
+            if (browse.NodeId == subtype && browse.BrowseDirection == BrowseDirection.Inverse &&
+                browse.ReferenceTypeId == ReferenceTypeIds.HasSubtype)
+            {
+                var name = new QualifiedName("FederationDeploymentType", scenario == "subtype" ? qualified : (ushort)1);
+                proxy.ReadValue = new Variant(name);
+                return new BrowseResult
+                {
+                    References = [new ReferenceDescription
+                    {
+                        BrowseName = name, NodeClass = NodeClass.ObjectType, NodeId = new ExpandedNodeId(type)
+                    }]
+                };
             }
             if (browse.NodeId == type && browse.BrowseDirection == BrowseDirection.Inverse &&
                 browse.ReferenceTypeId == ReferenceTypeIds.HasSubtype)
@@ -1482,7 +1509,7 @@ public class OpcUaSessionAdapterTests
             if (scenario == "session-changed") { proxy.SessionId = new NodeId("replacement", 0); }
             return ValueTask.CompletedTask;
         }, CancellationToken.None);
-        if (scenario == "ok")
+        if (scenario is "ok" or "subtype")
         {
             await Assert.That(await Send() is HttpsDeploymentReply.Committed { Created: true, Epoch: 1 }).IsTrue();
         }
@@ -1496,13 +1523,14 @@ public class OpcUaSessionAdapterTests
             var failure = await Assert.That(async () => await Send()).Throws<FederationException>();
             await Assert.That(failure!.Code).IsEqualTo(scenario switch
             {
-                "decoy-only" => FederationErrorCode.NotFound,
+                "decoy-only" or "old-namespace" => FederationErrorCode.NotFound,
+                "wrong-ancestor" => FederationErrorCode.InvalidPackage,
                 "session-changed" => FederationErrorCode.Unavailable,
                 _ => FederationErrorCode.PolicyDenied
             });
         }
-        await Assert.That(recorded).IsEqualTo(scenario is "ok" or "bad-call" or "qualified-good-call" or "session-changed" ? 1 : 0);
-        if (scenario is "ok" or "bad-call" or "qualified-good-call")
+        await Assert.That(recorded).IsEqualTo(scenario is "ok" or "subtype" or "bad-call" or "qualified-good-call" or "session-changed" ? 1 : 0);
+        if (scenario is "ok" or "subtype" or "bad-call" or "qualified-good-call")
         {
             var call = proxy.MethodCalls.Single();
             await Assert.That(call.ObjectId).IsEqualTo(component);
@@ -1609,7 +1637,7 @@ public class OpcUaSessionAdapterTests
         await Assert.That(proxy.MethodCalls.Count).IsEqualTo(calls);
         await adapter.CloseAsync(file, handle, CancellationToken.None);
 
-        await Assert.That(bytes).IsEquivalentTo(new byte[] { 1, 2 });
+        await Assert.That(bytes).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
         await Assert.That(string.Join("|", proxy.MethodCalls.Select(call => call.MethodId.IdentifierAsString)))
             .IsEqualTo("Actual.Open|Actual.SetPosition|Actual.Read|Actual.Close");
         var beforeRetry = proxy.NativeOperationCount;
@@ -1771,11 +1799,9 @@ public class OpcUaSessionAdapterTests
         await adapter.CloseAsync(file, handle, CancellationToken.None);
 
         await Assert.That(proxy.NativeOperationCount).IsEqualTo(9);
-        await Assert.That(proxy.MethodCalls.Select(call => call.MethodId)).IsEquivalentTo(new NodeId[]
-        {
-            new("Actual.Open", 1), new("Actual.Close", 1), new("Actual.SetPosition", 1),
-            new("Actual.Close", 1)
-        });
+        await Assert.That(proxy.MethodCalls.Select(call => call.MethodId)).IsEquivalentTo(
+            [new("Actual.Open", 1), new("Actual.Close", 1), new("Actual.SetPosition", 1), new("Actual.Close", 1)],
+            EqualityComparer<NodeId>.Default);
     }
 
     [Test]
@@ -2295,13 +2321,11 @@ public class OpcUaSessionAdapterTests
             SoftwareVersion = "1.2.3",
             BuildNumber = "42"
         };
-        var session = DispatchProxy.Create<ISessionClient, SessionProxy>();
-        var proxy = (SessionProxy)(object)session;
+        var (adapter, proxy) = CreateAdapter();
         proxy.Extension = new ExtensionObject(value, true);
         proxy.DataTypeBrowseName = "ProductInformation";
-        var adapter = new OpcUaSessionAdapter(session, new NodeId("RegistryType", 1));
-        typeof(OpcUaSessionAdapter).GetField("namespaceUris", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(adapter, new NamespaceTable(s_namespaceUris));
+        proxy.NamespaceArray = s_namespaceUris;
+        await adapter.ReadNamespaceArrayAsync(CancellationToken.None);
         var result = await adapter.ReadJsonValueAsync(new NodeId("metadata", 1), CancellationToken.None);
 
         await Assert.That(result.BuiltInType).IsEqualTo(BuiltInType.ExtensionObject);
@@ -2317,7 +2341,7 @@ public class OpcUaSessionAdapterTests
 
         var serverArray = await adapter.ReadServerArrayAsync(CancellationToken.None);
 
-        await Assert.That(serverArray).IsEquivalentTo(s_serverUris);
+        await Assert.That(serverArray).IsEquivalentTo(s_serverUris, StringComparer.Ordinal);
         await Assert.That(serverArray[0]).IsEqualTo("urn:example:local-server");
     }
 
@@ -2394,8 +2418,10 @@ public class OpcUaSessionAdapterTests
             (StatusCodes.BadNotFound, FederationErrorCode.NotFound),
             (StatusCodes.BadUserAccessDenied, FederationErrorCode.PolicyDenied),
             (StatusCodes.BadSecurityChecksFailed, FederationErrorCode.PolicyDenied),
+            (StatusCodes.BadSecurityModeInsufficient, FederationErrorCode.PolicyDenied),
             (StatusCodes.BadInvalidArgument, FederationErrorCode.InvalidPackage),
             (StatusCodes.BadContinuationPointInvalid, FederationErrorCode.InconsistentSnapshot),
+            (StatusCodes.BadNoContinuationPoints, FederationErrorCode.LimitExceeded),
             (StatusCodes.BadTooManyOperations, FederationErrorCode.LimitExceeded),
             (StatusCodes.BadEncodingLimitsExceeded, FederationErrorCode.LimitExceeded),
             (StatusCodes.BadCommunicationError, FederationErrorCode.Unavailable),
@@ -2491,13 +2517,86 @@ public class OpcUaSessionAdapterTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
         await Assert.That(proxy.ReleasedContinuations.Count).IsEqualTo(1);
-        await Assert.That(proxy.ReleasedContinuations[0]).IsEquivalentTo(new byte[] { 7, 8, 9 });
+        await Assert.That(proxy.ReleasedContinuations[0])
+            .IsEquivalentTo(new byte[] { 7, 8, 9 }, EqualityComparer<byte>.Default);
         var releaseFailure = (FederationException)error.Data["OpcUa.ContinuationReleaseFailure"]!;
         await Assert.That(releaseFailure.Code).IsEqualTo(FederationErrorCode.Unavailable);
         await Assert.That(((ServiceResultException)releaseFailure.InnerException!).StatusCode)
             .IsEqualTo(StatusCodes.Uncertain);
         await Assert.That(((ServiceResultException)error.InnerException!).StatusCode)
             .IsEqualTo(StatusCodes.BadUserAccessDenied);
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task ChangedSessionDoesNotReceiveCleanupForAnInvalidBrowseResponse(bool next, bool denied)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        proxy.BrowseStatus = denied ? StatusCodes.BadUserAccessDenied : StatusCodes.Good;
+        proxy.BrowseContinuation = [9];
+        proxy.AfterBrowse = proxy.AfterBrowseNext = () => proxy.SessionId = new NodeId("replacement", 1);
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+        {
+            if (next) { await adapter.BrowseNextAsync([1], false, default); }
+            else { await adapter.BrowseAsync(new NodeId("collection", 1), default); }
+        });
+        await Assert.That(error!.Code).IsEqualTo(denied ? FederationErrorCode.PolicyDenied : FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(error.Data.Contains("OpcUa.ContinuationReleaseFailure")).IsTrue();
+        await Assert.That(proxy.ReleasedContinuations).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("present")]
+    [Arguments("absent")]
+    [Arguments("ambiguous")]
+    [Arguments("output")]
+    [Arguments("denied")]
+    [Arguments("insecure")]
+    public async Task NamespaceRefreshCallsOnlyTheLocalStandardMethodWithoutArguments(string scenario)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        var file = new NodeId("xml", 1);
+        ReferenceDescription Method(ushort ns, string id) => new()
+        {
+            NodeId = new ExpandedNodeId(new NodeId(id, 1)),
+            NodeClass = NodeClass.Method,
+            BrowseName = new QualifiedName("ExportNamespace", ns),
+            ReferenceTypeId = ReferenceTypeIds.HasComponent,
+            IsForward = true
+        };
+        var references = new List<ReferenceDescription> { Method(1, "vendor") };
+        if (scenario != "absent") { references.Add(Method(0, "standard")); }
+        if (scenario == "ambiguous") { references.Add(Method(0, "another")); }
+        proxy.BrowseResultFactory = _ => new BrowseResult { References = new ArrayOf<ReferenceDescription>(references.ToArray()) };
+        if (scenario == "denied") { proxy.CallStatus = StatusCodes.BadUserAccessDenied; }
+        if (scenario == "insecure") { proxy.Endpoint = new() { SecurityMode = MessageSecurityMode.Sign }; }
+        proxy.MethodOutputs = _ => scenario == "output" ? [new Variant("not a document")] : [];
+        if (scenario is "absent" or "present")
+        {
+            await Assert.That(await adapter.TryExportNamespaceAsync(file, default)).IsEqualTo(scenario == "present");
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () => await adapter.TryExportNamespaceAsync(file, default));
+            await Assert.That(failure!.Code).IsEqualTo(scenario switch
+            {
+                "ambiguous" => FederationErrorCode.Ambiguous,
+                "output" => FederationErrorCode.InvalidPackage,
+                _ => FederationErrorCode.PolicyDenied
+            });
+        }
+        await Assert.That(proxy.BrowseRequests.Single().NodeId).IsEqualTo(file);
+        if (scenario is "present" or "output" or "denied")
+        {
+            var call = proxy.MethodCalls.Single();
+            await Assert.That(call.ObjectId).IsEqualTo(file);
+            await Assert.That(call.MethodId).IsEqualTo(new NodeId("standard", 1));
+            await Assert.That(call.InputArguments.Count).IsZero();
+        }
+        else { await Assert.That(proxy.MethodCalls).IsEmpty(); }
     }
 
     [Test]
@@ -2512,7 +2611,8 @@ public class OpcUaSessionAdapterTests
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
         await Assert.That(((ServiceResultException)error.InnerException!).StatusCode)
             .IsEqualTo(StatusCodes.BadContinuationPointInvalid);
-        await Assert.That(proxy.ReleasedContinuations.Single()).IsEquivalentTo(new byte[] { 1, 2, 3 });
+        await Assert.That(proxy.ReleasedContinuations.Single())
+            .IsEquivalentTo(new byte[] { 1, 2, 3 }, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -2531,8 +2631,10 @@ public class OpcUaSessionAdapterTests
         await Assert.That(((ServiceResultException)error.InnerException!).StatusCode)
             .IsEqualTo(StatusCodes.BadUserAccessDenied);
         await Assert.That(proxy.ReleasedContinuations.Count).IsEqualTo(2);
-        await Assert.That(proxy.ReleasedContinuations[0]).IsEquivalentTo(new byte[] { 7, 8, 9 });
-        await Assert.That(proxy.ReleasedContinuations[1]).IsEquivalentTo(new byte[] { 1, 2, 3 });
+        await Assert.That(proxy.ReleasedContinuations[0])
+            .IsEquivalentTo(new byte[] { 7, 8, 9 }, EqualityComparer<byte>.Default);
+        await Assert.That(proxy.ReleasedContinuations[1])
+            .IsEquivalentTo(new byte[] { 1, 2, 3 }, EqualityComparer<byte>.Default);
         var cleanup = (AggregateException)error.Data["OpcUa.ContinuationReleaseFailure"]!;
         await Assert.That(cleanup.InnerExceptions.Count).IsEqualTo(2);
         foreach (var inner in cleanup.InnerExceptions)
@@ -2628,6 +2730,10 @@ public class OpcUaSessionAdapterTests
         var admitted = await adapter.IsRegistryNodeAsync(root, CancellationToken.None);
 
         await Assert.That(admitted).IsTrue();
+        await Assert.That(proxy.ReadRequests[^2].NodeId).IsEqualTo(root);
+        await Assert.That(proxy.ReadRequests[^2].AttributeId).IsEqualTo(Attributes.NodeClass);
+        await Assert.That(proxy.ReadRequests[^1].NodeId).IsEqualTo(depth == 0 ? registryType : new NodeId("Domain0", 1));
+        await Assert.That(proxy.ReadRequests[^1].AttributeId).IsEqualTo(Attributes.IsAbstract);
         await Assert.That(requests.Count).IsEqualTo(depth + 1);
         await Assert.That(requests[0].NodeId).IsEqualTo(root);
         await Assert.That(requests[0].ReferenceTypeId).IsEqualTo(ReferenceTypeIds.HasTypeDefinition);
@@ -2661,8 +2767,232 @@ public class OpcUaSessionAdapterTests
     }
 
     [Test]
+    [Arguments("version-namespace")]
+    [Arguments("container-namespace")]
+    [Arguments("resource-namespace")]
+    [Arguments("ambiguous")]
+    [Arguments("wrong-reference")]
+    [Arguments("wrong-type")]
+    [Arguments("changed-session")]
+    public async Task InverseVersionOwnershipRejectsUnverifiedIdentities(string scenario)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        proxy.NamespaceArray = ["http://opcfoundation.org/UA/", "urn:domain", "http://opcfoundation.org/UA/xRegistry/"];
+        await adapter.ReadNamespaceArrayAsync(default);
+        QualifiedName Name(string name, string role) =>
+            new(name, scenario == role + "-namespace" ? (ushort)1 : (ushort)2);
+        proxy.ReadValue = new Variant(Name("v1", "version"));
+        var version = new NodeId("version-node", 1);
+        var versions = new NodeId("container-node", 1);
+        var binding = new OpcUaResourceTypeBinding(new NodeId("File", 1), new NodeId("Container", 1));
+        proxy.RootNodeClass = new Variant((int)NodeClass.ObjectType);
+        proxy.BrowseResultFactory = request =>
+        {
+            if (request.ReferenceTypeId == ReferenceTypeIds.HasTypeDefinition)
+            {
+                return new BrowseResult { References = [new ReferenceDescription
+                {
+                    NodeId = new ExpandedNodeId(scenario == "wrong-type" ? new NodeId("Other", 1) : binding.ResourceType),
+                    ReferenceTypeId = ReferenceTypeIds.HasTypeDefinition,
+                    IsForward = true,
+                    NodeClass = NodeClass.ObjectType
+                }] };
+            }
+            var first = request.NodeId == version;
+            var parent = new ReferenceDescription
+            {
+                NodeId = new ExpandedNodeId(first ? versions : new NodeId("resource-node", 1)),
+                NodeClass = NodeClass.Object,
+                ReferenceTypeId = first && scenario != "wrong-reference" ? ReferenceTypeIds.Organizes : ReferenceTypeIds.HasComponent,
+                BrowseName = first ? Name("Versions", "container") : Name("item", "resource"),
+                TypeDefinition = new ExpandedNodeId(first ? binding.ResourceVersionsType : binding.ResourceType)
+            };
+            return new BrowseResult { References = scenario == "ambiguous" ? [parent, parent] : [parent] };
+        };
+        if (scenario == "changed-session") { proxy.AfterBrowse = () => proxy.SessionId = new NodeId("new", 1); }
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.ReadVersionIdentityAsync(version, binding));
+        await Assert.That(error!.Code).IsEqualTo(scenario == "changed-session"
+            ? FederationErrorCode.Unavailable : FederationErrorCode.InvalidPackage);
+        if (scenario == "version-namespace") { await Assert.That(proxy.BrowseRequests).IsEmpty(); }
+        if (scenario == "changed-session") { await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(1); }
+    }
+
+    [Test]
+    [Arguments("allowed", true)]
+    [Arguments("disabled", false)]
+    [Arguments("user-disabled", false)]
+    [Arguments("missing", false)]
+    [Arguments("duplicate", false)]
+    [Arguments("foreign", false)]
+    [Arguments("read-only", false)]
+    [Arguments("changed-session", false)]
+    public async Task MethodDiscoveryRequiresOneExecutableMethodAndCallerPermission(string scenario, bool supported)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        var owner = new NodeId("Registry", 1);
+        var method = new ReferenceDescription
+        {
+            NodeClass = NodeClass.Method, IsForward = true, ReferenceTypeId = ReferenceTypeIds.HasComponent,
+            BrowseName = new QualifiedName("CreateGroup", 1),
+            NodeId = new ExpandedNodeId(new NodeId("create", 1), null, scenario == "foreign" ? 1u : 0u)
+        };
+        proxy.BrowseResultFactory = _ => new BrowseResult
+        {
+            References = scenario switch { "missing" => [], "duplicate" => [method, method], _ => [method] }
+        };
+        proxy.AccessValue = read => new Variant(read.AttributeId switch
+        {
+            Attributes.Executable => scenario != "disabled",
+            Attributes.UserExecutable => scenario != "user-disabled",
+            _ => throw new InvalidOperationException("Unexpected discovery attribute.")
+        });
+        var caps = RegistryJson.Parse(scenario == "read-only"
+            ? """{"available":{"entities":{"mutable":false}}}""" : """{"available":{"ENTITIES":{"mutable":true}}}""");
+        var session = proxy.SessionId;
+        if (scenario == "changed-session")
+        {
+            proxy.AfterBrowse = () => proxy.SessionId = new NodeId("replacement", 1);
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await adapter.CanWriteAsync(owner, OpcUaWriteOperation.CreateGroup, caps.RootElement, session, default));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        }
+        else
+        {
+            await Assert.That(await adapter.CanWriteAsync(owner, OpcUaWriteOperation.CreateGroup, caps.RootElement,
+                session, default)).IsEqualTo(supported);
+        }
+        if (scenario == "read-only") { await Assert.That(proxy.NativeOperationCount).IsZero(); }
+        await Assert.That(proxy.MethodCalls).IsEmpty();
+        await Assert.That(proxy.WriteCount).IsZero();
+    }
+
+    [Test]
+    [Arguments("allowed", true)]
+    [Arguments("Writable", false)]
+    [Arguments("UserWritable", false)]
+    [Arguments("Open", false)]
+    [Arguments("Close", false)]
+    [Arguments("Write", false)]
+    [Arguments("SetPosition", false)]
+    [Arguments("missing-write", false)]
+    public async Task FileDiscoveryChecksBothPropertiesAndEveryReplacementMethod(string disabled, bool supported)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        var names = new[] { "Writable", "UserWritable", "Open", "Write", "SetPosition", "Close" };
+        proxy.BrowseResultFactory = _ => new BrowseResult
+        {
+            References = new ArrayOf<ReferenceDescription>(names.Where(n => disabled != "missing-write" || n != "Write")
+                .Select(n => new ReferenceDescription
+                {
+                    NodeId = new ExpandedNodeId(new NodeId(n, 1)), BrowseName = new QualifiedName(n), IsForward = true,
+                    NodeClass = n.EndsWith("Writable", StringComparison.Ordinal) ? NodeClass.Variable : NodeClass.Method,
+                    ReferenceTypeId = n.EndsWith("Writable", StringComparison.Ordinal)
+                        ? ReferenceTypeIds.HasProperty : ReferenceTypeIds.HasComponent
+                }).ToArray())
+        };
+        proxy.AccessValue = read => new Variant(read.NodeId.IdentifierAsString != disabled);
+        await Assert.That(await adapter.CanWriteAsync(new NodeId("file", 1), OpcUaWriteOperation.Document,
+            RegistryJson.Parse("{}").RootElement, proxy.SessionId, default)).IsEqualTo(supported);
+        await Assert.That(proxy.MethodCalls).IsEmpty();
+        await Assert.That(proxy.WriteCount).IsZero();
+    }
+
+    [Test]
+    [Arguments(true, true, true)]
+    [Arguments(false, true, false)]
+    [Arguments(true, false, false)]
+    public async Task PropertyDiscoveryRequiresBothWriteBitsAndTheCorrectCapability(bool general, bool user, bool supported)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        proxy.AccessValue = read => new Variant((read.AttributeId == Attributes.AccessLevel ? general : user)
+            ? AccessLevels.CurrentReadOrWrite : AccessLevels.CurrentRead);
+        var target = new NodeId("source", 1);
+        var caps = RegistryJson.Parse("""{"available":{"model":{"mutable":false},"modelsource":{"mutable":true}}}""");
+        await Assert.That(await adapter.CanWriteAsync(target, OpcUaWriteOperation.ModelSourceProperty, caps.RootElement,
+            proxy.SessionId, default)).IsEqualTo(supported);
+        await Assert.That(await adapter.CanWriteAsync(target, OpcUaWriteOperation.Property, caps.RootElement,
+            proxy.SessionId, default)).IsFalse();
+        await Assert.That(proxy.WriteCount).IsZero();
+        await Assert.That(proxy.MethodCalls).IsEmpty();
+    }
+
+    [Test]
+    public async Task RegistryTypeDiscoveryNeverContinuesOnAReplacementSession()
+    {
+        var (adapter, proxy) = CreateAdapter();
+        await adapter.ReadNamespaceArrayAsync(CancellationToken.None);
+        proxy.BrowseContinuation = [1];
+        proxy.AfterBrowse = () => proxy.SessionId = new NodeId("Replacement", 1);
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.IsRegistryNodeAsync(new NodeId("selected", 1), CancellationToken.None));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(proxy.NextBrowseCount).IsZero();
+        await Assert.That(proxy.ReleasedContinuations).IsEmpty();
+    }
+
+    [Test]
+    public async Task RegistryBrowseCapacityFailurePreservesTheNativeStatus()
+    {
+        var (adapter, proxy) = CreateAdapter();
+        proxy.BrowseStatus = StatusCodes.BadNoContinuationPoints;
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.IsRegistryNodeAsync(new NodeId("selected", 1), CancellationToken.None));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(((ServiceResultException)failure.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadNoContinuationPoints);
+        await Assert.That(proxy.NextBrowseCount).IsZero();
+    }
+
+    [Test]
+    public async Task ConcreteDeclarationsRequireObjectTypeAndBooleanFalse()
+    {
+        var (adapter, proxy) = CreateAdapter();
+        var type = new NodeId("DomainResourceType", 1);
+        proxy.RootNodeClass = new Variant((int)NodeClass.VariableType);
+        await Assert.That(await adapter.IsConcreteObjectTypeAsync(type, CancellationToken.None)).IsFalse();
+        proxy.RootNodeClass = new Variant((int)NodeClass.ObjectType);
+        proxy.TypeIsAbstract = new Variant(0);
+        await Assert.That(await adapter.IsConcreteObjectTypeAsync(type, CancellationToken.None)).IsFalse();
+        proxy.TypeIsAbstract = new Variant(true);
+        await Assert.That(await adapter.IsConcreteObjectTypeAsync(type, CancellationToken.None)).IsFalse();
+        proxy.TypeIsAbstract = new Variant(false);
+        await Assert.That(await adapter.IsConcreteObjectTypeAsync(type, CancellationToken.None)).IsTrue();
+        await Assert.That(proxy.ReadRequests[^2].AttributeId).IsEqualTo(Attributes.NodeClass);
+        await Assert.That(proxy.ReadRequests[^1].AttributeId).IsEqualTo(Attributes.IsAbstract);
+        await Assert.That(proxy.ReadRequests.All(request => request.NodeId == type)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("variable", FederationErrorCode.InvalidPackage)]
+    [Arguments("bad-class", FederationErrorCode.InvalidPackage)]
+    [Arguments("abstract", FederationErrorCode.InvalidPackage)]
+    [Arguments("bad-abstract", FederationErrorCode.InvalidPackage)]
+    [Arguments("missing", FederationErrorCode.NotFound)]
+    [Arguments("denied", FederationErrorCode.PolicyDenied)]
+    public async Task AdvertisedRootMustBeAPresentObjectOfAConcreteType(string shape, FederationErrorCode expected)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        await adapter.ReadNamespaceArrayAsync(CancellationToken.None);
+        proxy.BrowseResultFactory = _ => new BrowseResult { References = [TypeReference(new NodeId("RegistryType", 1))] };
+        switch (shape)
+        {
+            case "variable": proxy.RootNodeClass = new Variant((int)NodeClass.Variable); break;
+            case "bad-class": proxy.RootNodeClass = new Variant("Object"); break;
+            case "abstract": proxy.TypeIsAbstract = new Variant(true); break;
+            case "bad-abstract": proxy.TypeIsAbstract = new Variant(0); break;
+            case "missing": proxy.ReadStatus = StatusCodes.BadNodeIdUnknown; break;
+            case "denied": proxy.ReadStatus = StatusCodes.BadUserAccessDenied; break;
+        }
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await new OpcUaRegistryReader(adapter).VerifyRegistryRootAsync(new NodeId("selected", 1)));
+        await Assert.That(error!.Code).IsEqualTo(expected);
+        await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(shape is "abstract" or "bad-abstract" ? 1 : 0);
+    }
+
+    [Test]
     [Arguments("absent")]
     [Arguments("unrelated")]
+    [Arguments("remote-type")]
     [Arguments("competing-parents")]
     [Arguments("cycle")]
     [Arguments("non-object-parent")]
@@ -2683,6 +3013,11 @@ public class OpcUaSessionAdapterTests
                     References = shape switch
                     {
                         "absent" => [],
+                        "remote-type" => [new ReferenceDescription
+                        {
+                            NodeId = new ExpandedNodeId(new NodeId("RegistryType", 1), null, 1),
+                            NodeClass = NodeClass.ObjectType
+                        }],
                         "unmapped" => [TypeReference(new NodeId("Domain", 9))],
                         _ => [TypeReference(new NodeId("Domain0", 1))]
                     }
@@ -2707,24 +3042,17 @@ public class OpcUaSessionAdapterTests
             };
         };
 
-        if (shape is "absent" or "unrelated")
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.IsRegistryNodeAsync(root, CancellationToken.None));
+        await Assert.That(error!.Code).IsEqualTo(shape switch
         {
-            await Assert.That(await adapter.IsRegistryNodeAsync(root, CancellationToken.None)).IsFalse();
-        }
-        else
+            "unmapped" => FederationErrorCode.NotFound,
+            "depth" => FederationErrorCode.LimitExceeded,
+            _ => FederationErrorCode.InvalidPackage
+        });
+        if (shape == "depth")
         {
-            var error = await Assert.ThrowsAsync<FederationException>(async () =>
-                await adapter.IsRegistryNodeAsync(root, CancellationToken.None));
-            await Assert.That(error!.Code).IsEqualTo(shape switch
-            {
-                "unmapped" => FederationErrorCode.NotFound,
-                "depth" => FederationErrorCode.LimitExceeded,
-                _ => FederationErrorCode.InvalidPackage
-            });
-            if (shape == "depth")
-            {
-                await Assert.That(parentDepth).IsEqualTo(32);
-            }
+            await Assert.That(parentDepth).IsEqualTo(32);
         }
     }
 
@@ -2961,14 +3289,14 @@ public class OpcUaSessionAdapterTests
         await Assert.That(guidResult.IdentifierType).IsEqualTo(IdType.Guid);
         await Assert.That(guidResult.Identifier).IsEqualTo(guid);
         await Assert.That(opaqueResult.IdentifierType).IsEqualTo(IdType.Opaque);
-        await Assert.That((byte[])opaqueResult.Identifier).IsEquivalentTo(opaque);
+        await Assert.That((byte[])opaqueResult.Identifier).IsEquivalentTo(opaque, EqualityComparer<byte>.Default);
         var targetGuid = guidResult.MapToLocalNodeId("urn:Remote:Server%2fTwo", targetNamespaceUris);
         var targetOpaque = opaqueResult.MapToLocalNodeId("urn:Remote:Server%2fTwo", targetNamespaceUris);
         await Assert.That(targetGuid.NamespaceIndex).IsEqualTo((ushort)2);
         await Assert.That(targetGuid.TryGetValue(out Guid mappedGuid) && mappedGuid == guid).IsTrue();
         await Assert.That(targetOpaque.NamespaceIndex).IsEqualTo((ushort)2);
         await Assert.That(targetOpaque.TryGetValue(out ByteString mappedOpaque)).IsTrue();
-        await Assert.That(mappedOpaque.ToArray()).IsEquivalentTo(opaque);
+        await Assert.That(mappedOpaque.ToArray()).IsEquivalentTo(opaque, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -2982,9 +3310,11 @@ public class OpcUaSessionAdapterTests
         var namespaceUris = new NamespaceTable(["http://opcfoundation.org/UA/", "urn:namespace"]);
         var target = identity.MapToLocalNodeId("urn:remote:server", namespaceUris);
 
-        await Assert.That((byte[])identity.Identifier).IsEquivalentTo(new byte[] { 0x00, 0x7f, 0x80, 0xff });
+        await Assert.That((byte[])identity.Identifier)
+            .IsEquivalentTo(new byte[] { 0x00, 0x7f, 0x80, 0xff }, EqualityComparer<byte>.Default);
         await Assert.That(target.TryGetValue(out ByteString targetIdentifier)).IsTrue();
-        await Assert.That(targetIdentifier.ToArray()).IsEquivalentTo(new byte[] { 0x00, 0x7f, 0x80, 0xff });
+        await Assert.That(targetIdentifier.ToArray())
+            .IsEquivalentTo(new byte[] { 0x00, 0x7f, 0x80, 0xff }, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -3059,7 +3389,8 @@ public class OpcUaSessionAdapterTests
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(error.Message).IsEqualTo("The OPC UA Browse result exceeds the page budget.");
         await Assert.That(proxy.NextBrowseCount).IsEqualTo(limit - 1);
-        await Assert.That(proxy.ReleasedContinuations.Single()).IsEquivalentTo(new byte[] { 1 });
+        await Assert.That(proxy.ReleasedContinuations.Single())
+            .IsEquivalentTo(new byte[] { 1 }, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -3076,9 +3407,9 @@ public class OpcUaSessionAdapterTests
         proxy.NextBrowseContinuation = [1];
         proxy.ContinuedPagesRemaining = limit - 2;
 
-        var found = await adapter.IsRegistryNodeAsync(new NodeId("root", 1), CancellationToken.None);
-
-        await Assert.That(found).IsFalse();
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.IsRegistryNodeAsync(new NodeId("root", 1), CancellationToken.None));
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(proxy.NextBrowseCount).IsEqualTo(limit - 1);
         await Assert.That(proxy.ReleasedContinuations.Count).IsEqualTo(0);
     }
@@ -3114,25 +3445,24 @@ public class OpcUaSessionAdapterTests
         await Assert.That((cleanup.InnerException as ServiceResultException)!.StatusCode)
             .IsEqualTo(StatusCodes.BadUserAccessDenied);
         await Assert.That(proxy.NextBrowseCount).IsEqualTo(0);
-        await Assert.That(proxy.ReleasedContinuations.Single()).IsEquivalentTo(new byte[] { 1 });
+        await Assert.That(proxy.ReleasedContinuations.Single())
+            .IsEquivalentTo(new byte[] { 1 }, EqualityComparer<byte>.Default);
     }
 
     private static (OpcUaSessionAdapter Adapter, SessionProxy Proxy) CreateAdapter(int maxBrowsePages = 10_000)
     {
-        var session = DispatchProxy.Create<ISessionClient, SessionProxy>();
-        var proxy = (SessionProxy)(object)session;
-        proxy.ServerArray = s_serverUris;
-        proxy.NamespaceArray = s_externalNamespaceUris;
-        return (new OpcUaSessionAdapter(session, new NodeId("RegistryType", 1),
+        var proxy = new SessionProxy { ServerArray = s_serverUris, NamespaceArray = s_externalNamespaceUris };
+        return (new OpcUaSessionAdapter(proxy, new NodeId("RegistryType", 1),
             maxBrowsePages: maxBrowsePages), proxy);
     }
 
-    public class SessionProxy : DispatchProxy
+    private sealed class SessionProxy() : TestSessionClient(new NodeId("Session", 0)), IClientBase
     {
-        public EndpointDescription? Endpoint { get; set; } =
+        public new EndpointDescription? Endpoint { get; set; } =
             new() { SecurityMode = MessageSecurityMode.SignAndEncrypt };
-        public NodeId SessionId { get; set; } = new("Session", 0);
         public int EndpointReads { get; private set; }
+        public int WriteCount { get; private set; }
+        public Func<ReadValueId, Variant>? AccessValue { get; set; }
         public int NativeOperationCount { get; private set; }
         public List<CallMethodRequest> MethodCalls { get; } = [];
         public List<BrowseDescription> BrowseRequests { get; } = [];
@@ -3141,6 +3471,8 @@ public class OpcUaSessionAdapterTests
         public string[] ServerArray { get; set; } = [];
         public string[] NamespaceArray { get; set; } = [];
         public Variant? ReadValue { get; set; }
+        public Variant RootNodeClass { get; set; } = new((int)NodeClass.Object);
+        public Variant TypeIsAbstract { get; set; } = new(false);
         public Variant? DeclaredDataType { get; set; }
         public int ReadCount { get; private set; }
         public List<ReadValueId> ReadRequests { get; } = [];
@@ -3158,7 +3490,6 @@ public class OpcUaSessionAdapterTests
         public byte[] BrowseContinuation { get; set; } = [];
         public List<byte[]> ReleasedContinuations { get; } = [];
         public Exception? ServiceFailure { get; set; }
-        public bool FailAsynchronously { get; set; }
         public Func<BrowseDescription, BrowseResult>? BrowseResultFactory { get; set; }
         public int? ContinuedPagesRemaining { get; set; }
         public int NextBrowseCount { get; private set; }
@@ -3170,90 +3501,75 @@ public class OpcUaSessionAdapterTests
         public Func<CallMethodRequest, ArrayOf<Variant>>? MethodOutputs { get; set; }
         public List<CancellationToken> MethodTokens { get; } = [];
 
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        EndpointDescription IClientBase.Endpoint
         {
-            if (targetMethod?.Name == "get_Endpoint")
+            get
             {
                 EndpointReads++;
-                return Endpoint;
-            }
-            if (targetMethod?.Name == "get_SessionId")
-            {
-                return SessionId;
-            }
-            NativeOperationCount++;
-            if (ServiceFailure is not null)
-            {
-                if (FailAsynchronously)
-                {
-#pragma warning disable CA2012
-                    return targetMethod?.Name switch
-                    {
-                        "ReadAsync" => ValueTask.FromException<ReadResponse>(ServiceFailure),
-                        "BrowseAsync" => ValueTask.FromException<BrowseResponse>(ServiceFailure),
-                        "BrowseNextAsync" => ValueTask.FromException<BrowseNextResponse>(ServiceFailure),
-                        "WriteAsync" => ValueTask.FromException<WriteResponse>(ServiceFailure),
-                        "CallAsync" => ValueTask.FromException<CallResponse>(ServiceFailure),
-                        _ => throw new NotSupportedException($"Unexpected OPC UA service call: {targetMethod?.Name}.")
-                    };
-#pragma warning restore CA2012
-                }
-                throw ServiceFailure;
-            }
-            switch (targetMethod?.Name)
-            {
-                case "ReadAsync":
-#pragma warning disable CA2012
-                    return Read((ArrayOf<ReadValueId>)args![3]!);
-#pragma warning restore CA2012
-                case "BrowseAsync":
-#pragma warning disable CA2012
-                    return Browse((ArrayOf<BrowseDescription>)args![3]!);
-#pragma warning restore CA2012
-                case "BrowseNextAsync":
-#pragma warning disable CA2012
-                    return BrowseNext((bool)args![1]!, (ArrayOf<ByteString>)args[2]!);
-#pragma warning restore CA2012
-                case "WriteAsync":
-                    return new ValueTask<WriteResponse>(new WriteResponse
-                    {
-                        ResponseHeader = Header,
-                        DiagnosticInfos = Diagnostics,
-                        Results = [WriteStatus]
-                    });
-                case "CallAsync":
-                    var call = ((ArrayOf<CallMethodRequest>)args![1]!)[0];
-                    MethodCalls.Add(call);
-                    MethodTokens.Add((CancellationToken)args[2]!);
-                    AfterCall?.Invoke();
-                    return new ValueTask<CallResponse>(new CallResponse
-                    {
-                        ResponseHeader = Header,
-                        DiagnosticInfos = Diagnostics,
-                        Results = [new CallMethodResult
-                        {
-                            StatusCode = CallStatus,
-                            OutputArguments = MethodOutputs?.Invoke(call) ??
-                                (call.MethodId.IdentifierAsString switch
-                                {
-                                    "Actual.Read" => [new Variant(new ByteString(ReadMethodBytes))],
-                                    "Actual.Write" or "Actual.SetPosition" or "Actual.Close" => [],
-                                    _ => [new Variant(7u)]
-                                }),
-                            InputArgumentResults = ArgumentResults,
-                            InputArgumentDiagnosticInfos = Diagnostics
-                        }]
-                    });
-                default:
-                    throw new NotSupportedException($"Unexpected OPC UA service call: {targetMethod?.Name}.");
+                return Endpoint!;
             }
         }
 
-        private ValueTask<ReadResponse> Read(ArrayOf<ReadValueId> nodes)
+        public override ValueTask<WriteResponse> WriteAsync(RequestHeader? requestHeader,
+            ArrayOf<WriteValue> nodesToWrite, CancellationToken ct = default)
         {
+            WriteCount++;
+            NativeOperationCount++;
+            if (ServiceFailure is not null)
+            {
+                return Fail<WriteResponse>(ServiceFailure);
+            }
+            return new(new WriteResponse
+            {
+                ResponseHeader = Header,
+                DiagnosticInfos = Diagnostics,
+                Results = [WriteStatus]
+            });
+        }
+
+        public override ValueTask<CallResponse> CallAsync(RequestHeader? requestHeader,
+            ArrayOf<CallMethodRequest> methodsToCall, CancellationToken ct = default)
+        {
+            NativeOperationCount++;
+            if (ServiceFailure is not null)
+            {
+                return Fail<CallResponse>(ServiceFailure);
+            }
+            var call = methodsToCall[0];
+            MethodCalls.Add(call);
+            MethodTokens.Add(ct);
+            AfterCall?.Invoke();
+            return new(new CallResponse
+            {
+                ResponseHeader = Header,
+                DiagnosticInfos = Diagnostics,
+                Results = [new CallMethodResult
+                {
+                    StatusCode = CallStatus,
+                    OutputArguments = MethodOutputs?.Invoke(call) ??
+                        (call.MethodId.IdentifierAsString switch
+                        {
+                            "Actual.Read" => [new Variant(new ByteString(ReadMethodBytes))],
+                            "Actual.Write" or "Actual.SetPosition" or "Actual.Close" => [],
+                            _ => [new Variant(7u)]
+                        }),
+                    InputArgumentResults = ArgumentResults,
+                    InputArgumentDiagnosticInfos = Diagnostics
+                }]
+            });
+        }
+
+        public override ValueTask<ReadResponse> ReadAsync(RequestHeader? requestHeader, double maxAge,
+            TimestampsToReturn timestampsToReturn, ArrayOf<ReadValueId> nodesToRead, CancellationToken ct = default)
+        {
+            NativeOperationCount++;
+            if (ServiceFailure is not null)
+            {
+                return Fail<ReadResponse>(ServiceFailure);
+            }
             ReadCount++;
-            ReadRequests.Add(nodes[0]);
-            var node = nodes[0].NodeId;
+            ReadRequests.Add(nodesToRead[0]);
+            var node = nodesToRead[0].NodeId;
             var value = node.TryGetValue(out uint identifier) && node.NamespaceIndex == 0
                 ? identifier switch
                 {
@@ -3266,16 +3582,29 @@ public class OpcUaSessionAdapterTests
             {
                 ResponseHeader = Header,
                 DiagnosticInfos = Diagnostics,
-                Results = [new DataValue(nodes[0].AttributeId == Attributes.DataType
-                    ? DeclaredDataType ?? new Variant(new NodeId(338u)) : ReadValue ?? value, ReadStatus)]
+                Results = [new DataValue(nodesToRead[0].AttributeId switch
+                {
+                    Attributes.DataType => DeclaredDataType ?? new Variant(new NodeId(338u)),
+                    Attributes.NodeClass => RootNodeClass,
+                    Attributes.IsAbstract => TypeIsAbstract,
+                    _ when node.NamespaceIndex != 0 && AccessValue is not null => AccessValue(nodesToRead[0]),
+                    _ => ReadValue ?? value
+                }, ReadStatus)]
             };
             AfterRead?.Invoke();
             return new(response);
         }
 
-        private ValueTask<BrowseResponse> Browse(ArrayOf<BrowseDescription> nodes)
+        public override ValueTask<BrowseResponse> BrowseAsync(RequestHeader? requestHeader, ViewDescription? view,
+            uint requestedMaxReferencesPerNode, ArrayOf<BrowseDescription> nodesToBrowse, CancellationToken ct = default)
         {
-            BrowseRequests.Add(nodes[0]);
+            NativeOperationCount++;
+            if (ServiceFailure is not null)
+            {
+                return Fail<BrowseResponse>(ServiceFailure);
+            }
+            var request = nodesToBrowse[0];
+            BrowseRequests.Add(request);
             var dataType = new ReferenceDescription
             {
                 ReferenceTypeId = ReferenceTypeIds.HasEncoding,
@@ -3288,10 +3617,10 @@ public class OpcUaSessionAdapterTests
             {
                 ResponseHeader = Header,
                 DiagnosticInfos = Diagnostics,
-                Results = [BrowseResultFactory?.Invoke(nodes[0]) ?? new BrowseResult
+                Results = [BrowseResultFactory?.Invoke(request) ?? new BrowseResult
                 {
-                    References = nodes[0].BrowseDirection == BrowseDirection.Forward &&
-                        nodes[0].ReferenceTypeId == ReferenceTypeIds.HierarchicalReferences
+                    References = request.BrowseDirection == BrowseDirection.Forward &&
+                        request.ReferenceTypeId == ReferenceTypeIds.HierarchicalReferences
                         ? new ArrayOf<ReferenceDescription>(s_fileMethods
                             .Select(name => new ReferenceDescription
                             {
@@ -3308,18 +3637,24 @@ public class OpcUaSessionAdapterTests
             return new(response);
         }
 
-        private ValueTask<BrowseNextResponse> BrowseNext(bool release, ArrayOf<ByteString> continuations)
+        public override ValueTask<BrowseNextResponse> BrowseNextAsync(RequestHeader? requestHeader,
+            bool releaseContinuationPoints, ArrayOf<ByteString> continuationPoints, CancellationToken ct = default)
         {
-            if (release)
+            NativeOperationCount++;
+            if (ServiceFailure is not null)
             {
-                ReleasedContinuations.Add(continuations[0].ToArray());
+                return Fail<BrowseNextResponse>(ServiceFailure);
+            }
+            if (releaseContinuationPoints)
+            {
+                ReleasedContinuations.Add(continuationPoints[0].ToArray());
             }
             else
             {
                 NextBrowseCount++;
             }
             var continuation = NextBrowseContinuation ?? BrowseContinuation;
-            if (!release && ContinuedPagesRemaining is { } remaining)
+            if (!releaseContinuationPoints && ContinuedPagesRemaining is { } remaining)
             {
                 ContinuedPagesRemaining = remaining - 1;
                 if (remaining <= 0)
@@ -3333,9 +3668,9 @@ public class OpcUaSessionAdapterTests
                 DiagnosticInfos = Diagnostics,
                 Results = [new BrowseResult
                 {
-                    StatusCode = release ? ReleaseStatus : NextBrowseStatus ?? BrowseStatus,
-                    ContinuationPoint = release ? default : new ByteString(continuation),
-                    References = release ? default : NextBrowseReferences
+                    StatusCode = releaseContinuationPoints ? ReleaseStatus : NextBrowseStatus ?? BrowseStatus,
+                    ContinuationPoint = releaseContinuationPoints ? default : new ByteString(continuation),
+                    References = releaseContinuationPoints ? default : NextBrowseReferences
                 }]
             };
             AfterBrowseNext?.Invoke();

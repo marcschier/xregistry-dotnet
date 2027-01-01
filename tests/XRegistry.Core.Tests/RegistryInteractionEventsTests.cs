@@ -118,7 +118,8 @@ public class RegistryInteractionEventsTests
 
         await Assert.That(events.CorrelationHeaderValue).IsEqualTo("north%2Cwest");
         await Assert.That(events.CorrelationId).IsEqualTo("north,west");
-        await Assert.That(payload.GetProperty("xregcorrelationid").GetString()).IsEqualTo("north,west");
+        await Assert.That(payload.GetProperty("xregtxid").GetString()).IsEqualTo("north,west");
+        await Assert.That(payload.TryGetProperty("xregcorrelationid", out _)).IsFalse();
     }
 
     [Test]
@@ -138,7 +139,7 @@ public class RegistryInteractionEventsTests
         await Assert.That(group.GetProperty("type").GetString()).IsEqualTo("io.xregistry.group.updated");
         await Assert.That(group.GetProperty("time").GetString()).IsEqualTo("2025-09-01T12:01:02Z");
         await Assert.That(group.GetProperty("source").GetString()).IsEqualTo("https://example.com/registry");
-        await Assert.That(group.GetProperty("xregcorrelationid").GetString()).IsEqualTo("interaction-001");
+        await Assert.That(group.GetProperty("xregtxid").GetString()).IsEqualTo("interaction-001");
         await Assert.That(group.GetProperty("data").GetProperty("epoch").GetInt32()).IsEqualTo(3);
         await Assert.That(string.Join(',', group.GetProperty("data").GetProperty("changed").EnumerateArray()
             .Select(item => item.GetString()))).IsEqualTo("epoch,modifiedat,name");
@@ -234,8 +235,7 @@ public class RegistryInteractionEventsTests
     }
 
     [Test]
-    [Arguments(RegistryEventEntity.Registry, RegistryEventAction.Created, "/")]
-    [Arguments(RegistryEventEntity.Registry, RegistryEventAction.Deleted, "/")]
+    [Arguments(RegistryEventEntity.Registry, RegistryEventAction.Deprecated, "/")]
     [Arguments(RegistryEventEntity.Model, RegistryEventAction.Deprecated, "/model")]
     [Arguments(RegistryEventEntity.ModelSource, RegistryEventAction.Created, "/modelsource")]
     [Arguments(RegistryEventEntity.Capabilities, RegistryEventAction.Deleted, "/capabilities")]
@@ -243,12 +243,89 @@ public class RegistryInteractionEventsTests
     [Arguments(RegistryEventEntity.Group, RegistryEventAction.Updated, "/dirs")]
     [Arguments(RegistryEventEntity.Resource, RegistryEventAction.Updated, "/dirs/d1/files/f1/meta")]
     [Arguments(RegistryEventEntity.Resource, RegistryEventAction.Updated, "/dirs/d1/files/f1$details")]
+    [Arguments(RegistryEventEntity.Resource, RegistryEventAction.Updated, "/dirs/d1/files/f1$doc")]
     public async Task UndefinedActionAndSubjectCombinationsNeverEnterTheBatch(
         RegistryEventEntity entity, RegistryEventAction action, string subject)
     {
         var events = Create();
         await Assert.That(() => events.Record(entity, action, subject)).Throws<ArgumentException>();
         await Assert.That(events.Seal().Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("https://one.example/catalog")]
+    [Arguments("https://two.example/site/registry")]
+    public async Task ProvisioningHostRecordsBootstrapAndDescendantEventsAtItsOwnAuthority(string root)
+    {
+        const string group = "/dirs/d1";
+        const string resource = group + "/files/f1";
+        const string version = resource + "/versions/v1";
+        var create = new RegistryInteractionEvents(new Uri(root), "create", DateTimeOffset.UnixEpoch);
+        create.Record(RegistryEventEntity.Registry, RegistryEventAction.Created, "/", epoch: 1);
+        create.Record(RegistryEventEntity.ModelSource, RegistryEventAction.Updated, "/modelsource");
+        create.Record(RegistryEventEntity.Model, RegistryEventAction.Updated, "/model");
+        RecordGroup(create, RegistryEventAction.Created, group);
+        RecordResource(create, RegistryEventAction.Created, resource);
+        create.Record(RegistryEventEntity.Version, RegistryEventAction.Created, version, epoch: 1);
+        await Check(create, [
+            "registry.created:/", "modelsource.updated:/modelsource", "model.updated:/model",
+            "group.created:" + group, "resource.created:" + resource, "version.created:" + version
+        ]);
+
+        var delete = new RegistryInteractionEvents(new Uri(root), "delete", DateTimeOffset.UnixEpoch.AddSeconds(1));
+        delete.Record(RegistryEventEntity.Version, RegistryEventAction.Deleted, version);
+        RecordResource(delete, RegistryEventAction.Deleted, resource);
+        RecordGroup(delete, RegistryEventAction.Deleted, group);
+        delete.Record(RegistryEventEntity.Registry, RegistryEventAction.Deleted, "/");
+        await Check(delete, [
+            "version.deleted:" + version, "resource.deleted:" + resource, "group.deleted:" + group, "registry.deleted:/"
+        ]);
+
+        async Task Check(RegistryInteractionEvents interaction, string[] expected)
+        {
+            var batch = interaction.Seal();
+            await Assert.That(batch.Select(item => item.Type + ":" + item.Subject).Order(StringComparer.Ordinal)
+                .SequenceEqual(expected.Select(item => "io.xregistry." + item).Order(StringComparer.Ordinal))).IsTrue();
+            foreach (var item in batch)
+            {
+                await Assert.That(item.Source).IsEqualTo(root);
+                await Assert.That(item.GetPayload().GetProperty("registry").GetString()).IsEqualTo(root);
+                await Assert.That(item.GetPayload().GetProperty("txid").GetString()).IsEqualTo(interaction.CorrelationId);
+            }
+        }
+    }
+
+    [Test]
+    public async Task RegistryLifecycleCarriesOnlyItsApplicableEpoch()
+    {
+        var creation = Create();
+        creation.Record(RegistryEventEntity.Registry, RegistryEventAction.Created, "/", epoch: 0);
+        creation.Record(RegistryEventEntity.Registry, RegistryEventAction.Updated, "/", epoch: 1);
+        var created = creation.Seal().Single();
+        await Assert.That(created.Type).IsEqualTo("io.xregistry.registry.created");
+        await Assert.That(created.GetPayload().GetProperty("epoch").GetInt32()).IsEqualTo(1);
+        var deletion = Create();
+        deletion.Record(RegistryEventEntity.Registry, RegistryEventAction.Deleted, "/");
+        var deleted = deletion.Seal().Single();
+        await Assert.That(deleted.Type).IsEqualTo("io.xregistry.registry.deleted");
+        await Assert.That(deleted.GetPayload().TryGetProperty("epoch", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task CreatedThenPrunedVersionKeepsItsLastEpochAndSeparateDeletion()
+    {
+        const string subject = "/dirs/d1/files/f1/versions/v1";
+        var interaction = Create();
+        interaction.Record(RegistryEventEntity.Version, RegistryEventAction.Created, subject, epoch: 0);
+        interaction.Record(RegistryEventEntity.Version, RegistryEventAction.Updated, subject, ["name"], epoch: 9);
+        interaction.Record(RegistryEventEntity.Version, RegistryEventAction.Deleted, subject);
+        var events = interaction.Seal();
+        await Assert.That(events.Count).IsEqualTo(2);
+        await Assert.That(events[0].Type).IsEqualTo("io.xregistry.version.created");
+        await Assert.That(events[0].GetPayload().GetProperty("epoch").GetInt32()).IsEqualTo(9);
+        await Assert.That(events[1].Type).IsEqualTo("io.xregistry.version.deleted");
+        await Assert.That(events[1].GetPayload().TryGetProperty("epoch", out _)).IsFalse();
+        await Assert.That(events[1].Id).IsNotEqualTo(events[0].Id);
     }
 
     [Test]
@@ -366,7 +443,7 @@ public class RegistryInteractionEventsTests
         await Assert.That(request.Headers.GetValues("ce-id").Single()).IsEqualTo(change.Id);
         await Assert.That(request.Headers.GetValues("ce-time").Single()).IsEqualTo("2025-09-01T12:01:02Z");
         await Assert.That(request.Headers.GetValues("ce-xregtxid").Single()).IsEqualTo("tx%20%22%20%25%20%CF%80");
-        await Assert.That(request.Headers.GetValues("ce-xregcorrelationid").Single()).IsEqualTo("tx%20%22%20%25%20%CF%80");
+        await Assert.That(request.Headers.Contains("ce-xregcorrelationid")).IsFalse();
         await Assert.That(request.Content!.Headers.ContentType!.ToString()).IsEqualTo("application/json; charset=utf-8");
         var json = RegistryJson.Parse(await request.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(json.GetRawText()).IsEqualTo(change.GetPayload().GetRawText());

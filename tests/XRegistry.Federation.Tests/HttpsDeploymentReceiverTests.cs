@@ -3,6 +3,7 @@
 
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Publication;
@@ -14,6 +15,437 @@ namespace XRegistry.Federation.Tests;
 
 public sealed class HttpsDeploymentReceiverTests
 {
+    private static readonly DeploymentDescriptor EmptyDocument = new(0,
+        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", null);
+
+    [Test]
+    [Arguments("channels", "channel", false)]
+    [Arguments("snapshots", "snapshot", true)]
+    [Arguments("objects", "object", true)]
+    public async Task ImportedPublicationControlsRejectNewGrantsAndPreviouslyStagedWrites(
+        string plural, string singular, bool document)
+    {
+        var definition = $$$"""{"singular":"{{{singular}}}","hasdocument":{{{(document ? "true" : "false")}}}}""";
+        var ordinary = $$$"""{"singular":"team","resources":{"{{{plural}}}":{{{definition}}}}}""";
+        var imported = $$$"""{"singular":"team","ximportresources":["/publications/{{{plural}}}"]}""";
+        RegistryJson Model(string target) => RegistryJson.Parse($$$$"""
+            {"groups":{"publications":{"singular":"publication","resources":{"{{{{plural}}}}":{{{{definition}}}}}},
+              "teams":{{{{target}}}}}}
+            """);
+        var group = RegistryPath.Parse("/teams/team");
+        var target = RegistryPath.Parse(group.ToXid() + "/" + plural + "/item/versions/v");
+        var directory = Directory.CreateTempSubdirectory("xregistry-import-control-");
+        try
+        {
+            var store = new InMemoryRegistryPersistence();
+            var engine = new RegistryEngine(new()
+            {
+                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                Model = RegistryModel.Compile(Model(ordinary))
+            }, store, new AllowPolicy());
+            var writer = new RegistryOperationContext(Caller("alice"));
+            await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, writer);
+            using var receiver = new HttpsDeploymentReceiver(engine, new()
+            {
+                Registry = "registry", Binding = "https-deploy/1:team", StagingDirectory = directory.FullName
+            });
+            await receiver.ProvisionGrantAsync(new("alice", group, plural, ["item"], ["name"]));
+            var inspect = new DeploymentRequest.InspectTarget(target, ["name"]);
+            var original = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+            var begin = new DeploymentRequest.Begin(target, DeploymentMode.Create, document ? EmptyDocument : null);
+            var stage = (HttpsDeploymentReply.Stage)await Send(receiver, begin);
+            await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/modelsource"))
+            {
+                Metadata = Model(imported)
+            }, writer);
+            using var before = await store.ReadSnapshotAsync();
+            var rejected = await Assert.That(async () =>
+                await receiver.ProvisionGrantAsync(new("alice", group, plural, ["other"], ["name"])))
+                .Throws<RegistryException>();
+            await Assert.That(rejected!.Diagnostic.Code).IsEqualTo("invalid_request");
+            await Assert.That((await Send(receiver, inspect) as HttpsDeploymentReply.Error)?.Code).IsEqualTo("policy_denied");
+            await Assert.That((await Send(receiver, begin) as HttpsDeploymentReply.Error)?.Code).IsEqualTo("policy_denied");
+            var append = new DeploymentRequest.Append(stage.Id, 0, new byte[] { 1 });
+            await Assert.That((await Send(receiver, append) as HttpsDeploymentReply.Error)?.Code).IsEqualTo("policy_denied");
+            var commit = new DeploymentRequest.Commit(stage.Id, original.Token!, RegistryJson.Parse("{}").RootElement);
+            await Assert.That((await Send(receiver, commit, stage: stage) as HttpsDeploymentReply.Error)?.Code)
+                .IsEqualTo("policy_denied");
+            using var after = await store.ReadSnapshotAsync();
+            await Assert.That(after.Generation).IsEqualTo(before.Generation);
+            await Assert.That(after.Find(target.ToXid())).IsNull();
+            await Assert.That(await Send(receiver, new DeploymentRequest.Abort(target, stage.Id)))
+                .IsEqualTo(new HttpsDeploymentReply.Aborted(true));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EmptyAndMetadataOnlyStagesCommitWithoutAnAppend(bool document)
+    {
+        using var fixture = new ReceiverFixture(document);
+        var receiver = await fixture.StartAsync();
+        var target = ReceiverFixture.Target;
+        var inspect = new DeploymentRequest.InspectTarget(target, ["name", "contenttype"]);
+        var absent = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        var begin = new DeploymentRequest.Begin(target, DeploymentMode.Create, document ? EmptyDocument : null);
+        var mismatch = await Send(receiver, begin with { Descriptor = document ? null : EmptyDocument });
+        await Assert.That((mismatch as HttpsDeploymentReply.Error)?.Code).IsEqualTo("validation_error");
+        var stage = (HttpsDeploymentReply.Stage)await Send(receiver, begin);
+        await Assert.That(stage.NextOffset).IsEqualTo(0UL);
+        var committed = (HttpsDeploymentReply.Committed)await Send(receiver,
+            new DeploymentRequest.Commit(stage.Id, absent.Token!, RegistryJson.Parse("{}").RootElement), stage: stage);
+        await Assert.That(committed.Created).IsTrue();
+        await Assert.That(committed.Descriptor).IsEqualTo(begin.Descriptor);
+        var retained = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        await Assert.That(retained.Descriptor).IsEqualTo(begin.Descriptor);
+        await Assert.That(retained.Fields!["contenttype"].GetProperty("present").GetBoolean()).IsFalse();
+        using var snapshot = await fixture.Store.ReadSnapshotAsync();
+        await Assert.That(snapshot.Find(target.ToXid())!.HasDocument).IsEqualTo(document);
+        await Assert.That((await Send(receiver, new DeploymentRequest.InspectStage(target, stage.Id))
+            as HttpsDeploymentReply.Error)?.Code).IsEqualTo("stage_unavailable");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ModelChangeInvalidatesTheTokenBeforeRecheckingTheDescriptor(bool document)
+    {
+        using var fixture = new ReceiverFixture(document);
+        var receiver = await fixture.StartAsync();
+        var target = ReceiverFixture.Target;
+        var inspect = new DeploymentRequest.InspectTarget(target, ["name"]);
+        var absent = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        var stage = (HttpsDeploymentReply.Stage)await Send(receiver,
+            new DeploymentRequest.Begin(target, DeploymentMode.Create, document ? EmptyDocument : null));
+        await fixture.Engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/modelsource"))
+        {
+            Metadata = ReceiverFixture.Model(!document)
+        }, fixture.Context);
+        var current = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        await Assert.That(current.State).IsEqualTo(absent.State);
+        await Assert.That(current.StateMarker).IsNotEqualTo(absent.StateMarker);
+        using var before = await fixture.Store.ReadSnapshotAsync();
+        var repeated = await Send(receiver, new DeploymentRequest.Begin(target, DeploymentMode.Create, stage.Descriptor));
+        await Assert.That((repeated as HttpsDeploymentReply.Error)?.Code).IsEqualTo("validation_error");
+        var commit = new DeploymentRequest.Commit(stage.Id, absent.Token!, RegistryJson.Parse("{}").RootElement);
+        await Assert.That((await Send(receiver, commit, stage: stage) as HttpsDeploymentReply.Error)?.Code)
+            .IsEqualTo("stale_precondition");
+        await Assert.That(await Send(receiver, new DeploymentRequest.InspectStage(target, stage.Id))).IsEqualTo(stage);
+        await Assert.That((await Send(receiver, commit with { Token = current.Token! }, stage: stage)
+            as HttpsDeploymentReply.Error)?.Code).IsEqualTo("validation_error");
+        using var after = await fixture.Store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find(target.ToXid())).IsNull();
+        await Assert.That(await Send(receiver, new DeploymentRequest.InspectStage(target, stage.Id))).IsEqualTo(stage);
+    }
+
+    [Test]
+    [Arguments(false, "unsupported_operation")]
+    [Arguments(true, "limit_exceeded")]
+    public async Task AppendChecksOffsetBeforeDescriptorAndRemainingCapacity(bool document, string expected)
+    {
+        using var fixture = new ReceiverFixture(document);
+        var receiver = await fixture.StartAsync();
+        var stage = (HttpsDeploymentReply.Stage)await Send(receiver,
+            new DeploymentRequest.Begin(ReceiverFixture.Target, DeploymentMode.Create, document ? EmptyDocument : null));
+        var append = new DeploymentRequest.Append(stage.Id, 1, new byte[] { 1 });
+        await Assert.That(await Send(receiver, append)).IsEqualTo(new HttpsDeploymentReply.Error("offset_mismatch", null, null, 0));
+        await Assert.That((await Send(receiver, append with { Offset = 0 }) as HttpsDeploymentReply.Error)?.Code)
+            .IsEqualTo(expected);
+        await Assert.That(await Send(receiver, new DeploymentRequest.InspectStage(stage.Target, stage.Id))).IsEqualTo(stage);
+    }
+
+    [Test]
+    public async Task ConcurrentSameOffsetAppendsPublishOnlyTheFirstChunk()
+    {
+        using var fixture = new ReceiverFixture(true);
+        var receiver = await fixture.StartAsync();
+        var target = ReceiverFixture.Target;
+        var inspect = new DeploymentRequest.InspectTarget(target, ["name"]);
+        var absent = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        byte[] bytes = [0xff, 0, 1];
+        var descriptor = new DeploymentDescriptor(3, "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), null);
+        var stage = (HttpsDeploymentReply.Stage)await Send(receiver, new DeploymentRequest.Begin(target, DeploymentMode.Create, descriptor));
+        fixture.Store.PauseNextPrepare();
+        var first = Send(receiver, new DeploymentRequest.Append(stage.Id, 0, bytes)).AsTask();
+        Task<HttpsDeploymentReply> second;
+        try
+        {
+            await fixture.Store.Prepared.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            second = Send(receiver, new DeploymentRequest.Append(stage.Id, 0, new byte[] { 0, 1, 2 })).AsTask();
+            await Assert.That(second.IsCompleted).IsFalse();
+        }
+        finally { fixture.Store.Release.TrySetResult(); }
+        await Assert.That(await first).IsEqualTo(new HttpsDeploymentReply.Progress(3));
+        await Assert.That(await second).IsEqualTo(new HttpsDeploymentReply.Error("offset_mismatch", null, null, 3));
+        var committed = (HttpsDeploymentReply.Committed)await Send(receiver, new DeploymentRequest.Commit(stage.Id,
+            absent.Token!, RegistryJson.Parse("{}").RootElement), stage: stage with { NextOffset = 3 });
+        await Assert.That(committed.Descriptor).IsEqualTo(descriptor);
+        await Assert.That(((HttpsDeploymentReply.Inspection)await Send(receiver, inspect)).Descriptor).IsEqualTo(descriptor);
+    }
+
+    [Test]
+    [Arguments("alias")]
+    [Arguments("readonly")]
+    [Arguments("external")]
+    public async Task DeploymentCannotWriteThroughAliasesOrReplaceReadOnlyOrExternalVersions(string scenario)
+    {
+        using var fixture = new ReceiverFixture(true);
+        var receiver = await fixture.StartAsync(["name", "r", "rurl", "rbase64", "contenttype"]);
+        var target = ReceiverFixture.Target;
+        const string resource = "/gs/g/rs/r";
+        const string local = "/gs/g/rs/local";
+        var inspect = new DeploymentRequest.InspectTarget(target, ["name"]);
+        if (scenario == "alias")
+        {
+            await fixture.Engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(local + "/versions/v$details"))
+            {
+                Metadata = RegistryJson.Parse("""{"name":"original","r":"source"}""")
+            }, fixture.Context);
+            await fixture.Engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(resource + "$details"))
+            {
+                Metadata = RegistryJson.Parse("""{"meta":{"xref":"/gs/g/rs/local"}}""")
+            }, fixture.Context);
+        }
+        else
+        {
+            var absent = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+            var stage = (HttpsDeploymentReply.Stage)await Send(receiver,
+                new DeploymentRequest.Begin(target, DeploymentMode.Create, EmptyDocument));
+            await Assert.That(await Send(receiver, new DeploymentRequest.Commit(stage.Id, absent.Token!,
+                RegistryJson.Parse("""{"name":"original"}""").RootElement), stage: stage)).IsTypeOf<HttpsDeploymentReply.Committed>();
+            if (scenario == "external")
+            {
+                await fixture.Engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse(target.ToXid() + "$details"))
+                {
+                    Metadata = RegistryJson.Parse("""{"rurl":"https://proxy.example/read-only"}""")
+                }, fixture.Context);
+            }
+            else
+            {
+                using var snapshot = await fixture.Store.ReadSnapshotAsync();
+                var record = snapshot.Find(resource)!;
+                var envelope = JsonNode.Parse(record.Metadata.RootElement.GetRawText())!;
+                envelope["attributes"]!["readonly"] = true;
+                using var prepared = await fixture.Store.PrepareAsync(snapshot.Generation,
+                    [RegistryMutation.Put(resource, RegistryJson.Parse(envelope.ToJsonString()))]);
+                await prepared.CommitAsync();
+            }
+        }
+        using var before = await fixture.Store.ReadSnapshotAsync();
+        var events = (await fixture.Engine.ReadEventBatchesAsync(fixture.Context)).Count;
+        var observed = await Send(receiver, inspect);
+        if (scenario == "alias")
+        {
+            await Assert.That((observed as HttpsDeploymentReply.Error)?.Code).IsEqualTo("validation_error");
+        }
+        else
+        {
+            var locked = (HttpsDeploymentReply.Inspection)observed;
+            await Assert.That(locked.Mode).IsNull();
+            await Assert.That(locked.Token).IsNull();
+            await Assert.That(locked.ComparisonUnavailable).IsEqualTo(scenario == "external");
+        }
+        var rejected = await Send(receiver, new DeploymentRequest.Begin(target, DeploymentMode.Replace, EmptyDocument));
+        await Assert.That((rejected as HttpsDeploymentReply.Error)?.Code).IsEqualTo("validation_error");
+        using var after = await fixture.Store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await fixture.Engine.ReadEventBatchesAsync(fixture.Context)).Count).IsEqualTo(events);
+        var retained = after.Find(scenario == "alias" ? local + "/versions/v" : target.ToXid());
+        await Assert.That(retained!.Metadata.RootElement.GetProperty("attributes").GetProperty("name").GetString()).IsEqualTo("original");
+    }
+
+    [Test]
+    public async Task ServerAssignedIdsRejectExactDeploymentWithoutAllocatingAStage()
+    {
+        using var fixture = new ReceiverFixture(false, setVersionId: false);
+        var receiver = await fixture.StartAsync();
+        var target = ReceiverFixture.Target;
+        using var before = await fixture.Store.ReadSnapshotAsync();
+        var result = await Send(receiver, new DeploymentRequest.Begin(target, DeploymentMode.Create, null));
+        await Assert.That(result).IsEqualTo(new HttpsDeploymentReply.Error("validation_error", null, "versionid_not_allowed", null));
+        using var after = await fixture.Store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find(target.ToXid())).IsNull();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task BinaryReplacementPreservesOmissionsAndNewVersionsRespectStickyDefaults(bool sticky)
+    {
+        using var fixture = new ReceiverFixture(true);
+        var receiver = await fixture.StartAsync();
+        var target = ReceiverFixture.Target;
+        var next = RegistryPath.Parse("/gs/g/rs/r/versions/next");
+        var resource = RegistryPath.Parse("/gs/g/rs/r");
+        var meta = RegistryPath.Parse(resource.ToXid() + "/meta");
+        const string channel = "/publications/team/channels/stable";
+        var access = new PublicationRegistryAccess("http", "https://registry.example.test", new Dictionary<string, string>());
+        var publications = new PublicationChannelStore(fixture.Store, access);
+        var registryBytes = "{}"u8.ToArray();
+        var registry = new PublicationByteDescriptor(new(access, "/publications/team/objects/registry/versions/content"),
+            "sha256:" + Convert.ToHexString(SHA256.HashData(registryBytes)).ToLowerInvariant(), registryBytes.Length);
+        var manifest = PublicationManifest.Create("urn:example:team", "assembled", "linked", registry, []);
+        var original = await publications.PublishAsync(channel, manifest.GetExactBytes(),
+            [new PublicationStoredObject(registry, registryBytes)], 0);
+
+        async Task Publish(RegistryPath path, DeploymentMode mode, byte value, string metadata)
+        {
+            var current = (HttpsDeploymentReply.Inspection)await Send(receiver, new DeploymentRequest.InspectTarget(path, ["name"]));
+            byte[] bytes = [value, 0, 255];
+            var descriptor = new DeploymentDescriptor(3, "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+                mode == DeploymentMode.Create ? "application/octet-stream" : null);
+            var stage = (HttpsDeploymentReply.Stage)await Send(receiver, new DeploymentRequest.Begin(path, mode, descriptor));
+            var progress = (HttpsDeploymentReply.Progress)await Send(receiver, new DeploymentRequest.Append(stage.Id, 0, bytes));
+            var committed = (HttpsDeploymentReply.Committed)await Send(receiver,
+                new DeploymentRequest.Commit(stage.Id, current.Token!, RegistryJson.Parse(metadata).RootElement),
+                stage: stage with { NextOffset = progress.NextOffset });
+            await Assert.That(committed.Target.ToXid()).IsEqualTo(path.ToXid());
+            await Assert.That(committed.Descriptor).IsEqualTo(descriptor);
+        }
+        await Publish(target, DeploymentMode.Create, 1, """{"name":"retained"}""");
+        await Publish(target, DeploymentMode.Replace, 2, "{}");
+        var details = (await fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
+            RegistryPath.Parse(target.ToXid() + "$details")), fixture.Context)).Metadata!.RootElement;
+        await Assert.That(details.GetProperty("name").GetString()).IsEqualTo("retained");
+        await Assert.That(details.GetProperty("tier").GetString()).IsEqualTo("destination");
+        await Assert.That(details.TryGetProperty("contenttype", out _)).IsFalse();
+        if (sticky)
+        {
+            await fixture.Engine.ExecuteAsync(new(RegistryAction.Patch, meta)
+            {
+                Metadata = RegistryJson.Parse("""{"defaultversionid":"v"}""")
+            }, fixture.Context);
+        }
+        await Publish(next, DeploymentMode.Create, 3, """{"name":"new"}""");
+        var selected = (await fixture.Engine.ExecuteAsync(new(RegistryAction.Read, meta), fixture.Context)).Metadata!.RootElement;
+        await Assert.That(selected.GetProperty("defaultversionsticky").GetBoolean()).IsEqualTo(sticky);
+        await Assert.That(selected.GetProperty("defaultversionid").GetString()).IsEqualTo(sticky ? "v" : "next");
+        var read = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read, resource), fixture.Context);
+        using var stream = read.Document!.OpenRead();
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer);
+        await Assert.That(Convert.ToHexString(buffer.ToArray())).IsEqualTo(sticky ? "0200FF" : "0300FF");
+        var reopened = await publications.OpenChannelAsync(channel);
+        await Assert.That(reopened.GetExactBytes().SequenceEqual(original.GetExactBytes())).IsTrue();
+    }
+
+    [Test]
+    public async Task GrantedDocumentFieldsCannotOverrideAStagedReplacement()
+    {
+        using var fixture = new ReceiverFixture(true);
+        string[] fields = ["r", "rbase64", "rurl", "contenttype", "documenturl", "self", "versionid"];
+        var receiver = await fixture.StartAsync(["name", .. fields]);
+        var target = ReceiverFixture.Target;
+        var inspect = new DeploymentRequest.InspectTarget(target, ["name", .. fields]);
+        var absent = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        var create = (HttpsDeploymentReply.Stage)await Send(receiver,
+            new DeploymentRequest.Begin(target, DeploymentMode.Create, EmptyDocument));
+        await Assert.That(await Send(receiver, new DeploymentRequest.Commit(create.Id, absent.Token!,
+            RegistryJson.Parse("""{"name":"retained"}""").RootElement), stage: create)).IsTypeOf<HttpsDeploymentReply.Committed>();
+        var current = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        await Assert.That(current.WritableFields.Single()).IsEqualTo("name");
+        var replace = (HttpsDeploymentReply.Stage)await Send(receiver,
+            new DeploymentRequest.Begin(target, DeploymentMode.Replace, EmptyDocument));
+        using var before = await fixture.Store.ReadSnapshotAsync();
+        foreach (var field in fields)
+        {
+            var input = RegistryJson.Parse(new JsonObject { ["name"] = "changed", [field] = field switch
+            {
+                "rbase64" => "AQ==",
+                "contenttype" => "text/plain",
+                "versionid" => "v",
+                _ => "https://proxy.example/read-only"
+            } }.ToJsonString());
+            var result = await Send(receiver, new DeploymentRequest.Commit(replace.Id, current.Token!, input.RootElement),
+                stage: replace);
+            await Assert.That((result as HttpsDeploymentReply.Error)?.Code).IsEqualTo("validation_error").Because(field);
+        }
+        using var after = await fixture.Store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var retained = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        await Assert.That(retained.Descriptor).IsEqualTo(EmptyDocument);
+        await Assert.That(retained.Fields!["name"].GetProperty("value").GetString()).IsEqualTo("retained");
+    }
+
+    [Test]
+    public async Task MetadataOnlyResourceUrlIsWritableButSystemAndPublicationFieldsAreNot()
+    {
+        using var fixture = new ReceiverFixture(false);
+        string[] prohibited = ["versionid", "rid", "self", "xid", "epoch", "isdefault", "createdat", "modifiedat",
+            "ancestorid", "contenttype", "xref", "proxyurl", "channelid", "publication", "publicationid", "publicationurl"];
+        var receiver = await fixture.StartAsync(["rurl", .. prohibited]);
+        var target = ReceiverFixture.Target;
+        var inspect = new DeploymentRequest.InspectTarget(target, ["rurl", .. prohibited]);
+        var absent = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        await Assert.That(absent.WritableFields.Single()).IsEqualTo("rurl");
+        var stage = (HttpsDeploymentReply.Stage)await Send(receiver, new DeploymentRequest.Begin(target, DeploymentMode.Create, null));
+        var metadata = RegistryJson.Parse("""{"rurl":"https://remote.example/ordinary-metadata"}""").RootElement;
+        await Assert.That(await Send(receiver, new DeploymentRequest.Commit(stage.Id, absent.Token!, metadata), stage: stage))
+            .IsTypeOf<HttpsDeploymentReply.Committed>();
+        var present = (HttpsDeploymentReply.Inspection)await Send(receiver, inspect);
+        await Assert.That(present.Fields!["rurl"].GetProperty("value").GetString()).IsEqualTo("https://remote.example/ordinary-metadata");
+        await Assert.That(present.Mode).IsEqualTo(DeploymentMode.Replace);
+        var replacement = (HttpsDeploymentReply.Stage)await Send(receiver,
+            new DeploymentRequest.Begin(target, DeploymentMode.Replace, null));
+        using var before = await fixture.Store.ReadSnapshotAsync();
+        foreach (var field in prohibited)
+        {
+            var input = RegistryJson.Parse(new JsonObject { [field] = "untrusted" }.ToJsonString());
+            var failure = await Send(receiver, new DeploymentRequest.Commit(replacement.Id, present.Token!, input.RootElement),
+                stage: replacement);
+            await Assert.That((failure as HttpsDeploymentReply.Error)?.Code).IsEqualTo("validation_error").Because(field);
+        }
+        using var after = await fixture.Store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(await Send(receiver, new DeploymentRequest.InspectStage(target, replacement.Id))).IsEqualTo(replacement);
+    }
+
+    [Test]
+    public async Task BeginCannotAllocateAStageThatWouldEvictALiveVersion()
+    {
+        var directory = Directory.CreateTempSubdirectory("xregistry-deployment-retention-");
+        try
+        {
+            var store = new InMemoryRegistryPersistence();
+            var engine = new RegistryEngine(new RegistryEngineOptions
+            {
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
+                Model = RegistryModel.Compile(RegistryJson.Parse("""
+                    {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false,"maxversions":1}}}}}
+                    """))
+            }, store, new AllowPolicy());
+            var group = RegistryPath.Parse("/gs/g");
+            var first = RegistryPath.Parse("/gs/g/rs/r/versions/v1");
+            var next = RegistryPath.Parse("/gs/g/rs/r/versions/v2");
+            await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, new(Caller("alice")));
+            using var receiver = new HttpsDeploymentReceiver(engine, new()
+            {
+                Registry = "registry", Binding = "https-deploy/1:retention", StagingDirectory = directory.FullName
+            });
+            await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], ["name"]));
+            var absent = (HttpsDeploymentReply.Inspection)await Send(receiver, new DeploymentRequest.InspectTarget(first, ["name"]));
+            var stage = (HttpsDeploymentReply.Stage)await Send(receiver, new DeploymentRequest.Begin(first, DeploymentMode.Create, null));
+            await Assert.That(await Send(receiver, new DeploymentRequest.Commit(stage.Id, absent.Token!,
+                RegistryJson.Parse("""{"name":"live"}""").RootElement), stage: stage)).IsTypeOf<HttpsDeploymentReply.Committed>();
+            using var before = await store.ReadSnapshotAsync();
+            var files = directory.GetFiles().Select(file => file.Name).ToArray();
+            var rejected = await Send(receiver, new DeploymentRequest.Begin(next, DeploymentMode.Create, null));
+            await Assert.That((rejected as HttpsDeploymentReply.Error)?.Code).IsEqualTo("validation_error");
+            using var after = await store.ReadSnapshotAsync();
+            await Assert.That(after.Generation).IsEqualTo(before.Generation);
+            await Assert.That(after.Find(first.ToXid())!.Metadata.RootElement.GetProperty("attributes").GetProperty("name").GetString())
+                .IsEqualTo("live");
+            await Assert.That(after.Find(next.ToXid())).IsNull();
+            await Assert.That(directory.GetFiles().Select(file => file.Name).ToArray()).IsEquivalentTo(files, StringComparer.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -267,6 +699,12 @@ public sealed class HttpsDeploymentReceiverTests
                 .IsFalse();
             await Assert.That(await Dispatch(delivery, TimeSpan.FromSeconds(10))).IsFalse();
             await Assert.That(resolutions).IsEqualTo(0);
+            var limitError = new HttpsDeploymentReply.Error("limit_exceeded", null, null, null);
+            var minimum = MqttPublishPacket.EncodeDeploymentReply(delivery.Properties, topics.Request, topics.Reply,
+                2, 10, HttpsDeploymentResponse.EncodeMqtt(limitError, new()), 4096).Length;
+            var overflow = await Assert.That(async () => await Dispatch(delivery, capacity: minimum - 1)).Throws<RegistryException>();
+            await Assert.That(overflow!.Diagnostic.Code).IsEqualTo("byte_limit");
+            await Assert.That(replies).IsEmpty();
             await Assert.That(await Dispatch(delivery)).IsTrue();
             var reply = MqttPublishPacket.Decode(replies.Single(), 4096, 0);
             await Assert.That(MqttDeploymentReply.Decode(request, reply.Properties, topics.Reply, correlation, 10,
@@ -277,7 +715,7 @@ public sealed class HttpsDeploymentReceiverTests
             revoke = true;
             await Assert.That(await Dispatch(delivery)).IsFalse();
             await Assert.That(await Dispatch(delivery)).IsFalse();
-            await Assert.That(resolutions).IsEqualTo(3);
+            await Assert.That(resolutions).IsEqualTo(4);
             await Assert.That(replies.Count).IsEqualTo(1);
             using (var revoked = await restored.ReadSnapshotAsync())
             {
@@ -297,8 +735,8 @@ public sealed class HttpsDeploymentReceiverTests
                 StagingDirectory = staging,
                 TimeProvider = clock
             });
-            ValueTask<bool> Dispatch(MqttPublishPacket packet, TimeSpan queued = default) => current.DispatchMqttAsync(packet, topics.BrokerIdentity,
-                2, 4096, Resolve, (frame, _) =>
+            ValueTask<bool> Dispatch(MqttPublishPacket packet, TimeSpan queued = default, int capacity = 4096) => current.DispatchMqttAsync(packet, topics.BrokerIdentity,
+                2, capacity, Resolve, (frame, _) =>
                 {
                     replies.Add(frame.ToArray());
                     return ValueTask.CompletedTask;
@@ -359,8 +797,14 @@ public sealed class HttpsDeploymentReceiverTests
                 .MaxDocumentBytes).IsEqualTo(1UL);
             var observed = (HttpsDeploymentReply.Inspection)await SendMqtt(new DeploymentRequest.InspectTarget(target, ["name"]));
             var stage = (HttpsDeploymentReply.Stage)await SendMqtt(new DeploymentRequest.Begin(target, DeploymentMode.Create, null));
+            await Assert.That(await SendMqtt(new DeploymentRequest.Append(stage.Id, 1, new byte[] { 1 })))
+                .IsEqualTo(new HttpsDeploymentReply.Error("offset_mismatch", null, null, 0));
+            await Assert.That(await SendMqtt(new DeploymentRequest.Append(stage.Id, 0, new byte[] { 1 })))
+                .IsEqualTo(new HttpsDeploymentReply.Error("unsupported_operation", null, null, null));
             var commit = new DeploymentRequest.Commit(stage.Id, observed.Token!,
                 RegistryJson.Parse("""{"name":"bounded"}""").RootElement);
+            await Assert.That(await SendMqtt(commit with { Metadata = InvalidName() }, attempt: stage))
+                .IsEqualTo(InvalidNameReply);
             await Assert.That(await SendMqtt(commit, asGrant: other))
                 .IsEqualTo(new HttpsDeploymentReply.Error("stage_unavailable", null, null, null));
             var expectedError = new HttpsDeploymentReply.Error("limit_exceeded", null, null, null);
@@ -368,6 +812,8 @@ public sealed class HttpsDeploymentReceiverTests
                 1, 10, HttpsDeploymentResponse.EncodeMqtt(expectedError, new()), 4096).Length;
             using var before = await persistence.ReadSnapshotAsync();
 
+            var tooSmall = await Assert.That(async () => await SendMqtt(commit, errorSize - 1)).Throws<RegistryException>();
+            await Assert.That(tooSmall!.Diagnostic.Code).IsEqualTo("byte_limit");
             var rejected = await SendMqtt(commit, errorSize);
             await Assert.That(rejected).IsEqualTo(expectedError);
             using var after = await persistence.ReadSnapshotAsync();
@@ -428,14 +874,18 @@ public sealed class HttpsDeploymentReceiverTests
                 Binding = "opcua-deploy/1:test",
                 StagingDirectory = staging.FullName
             });
-            _ = await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], []));
-            var observed = (HttpsDeploymentReply.Inspection)await SendUa(new DeploymentRequest.InspectTarget(target, []));
+            _ = await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], ["name"]));
+            var observed = (HttpsDeploymentReply.Inspection)await SendUa(new DeploymentRequest.InspectTarget(target, ["name"]));
             var stage = (HttpsDeploymentReply.Stage)await SendUa(new DeploymentRequest.Begin(target, DeploymentMode.Create, null));
             var commit = new DeploymentRequest.Commit(stage.Id, observed.Token!, RegistryJson.Parse("{}").RootElement);
+            await Assert.That(await SendUa(commit with { Metadata = InvalidName() }, attempt: stage))
+                .IsEqualTo(InvalidNameReply);
             var expected = new HttpsDeploymentReply.Error("limit_exceeded", null, null, null);
             var expectedBytes = OpcUaDeploymentReply.Encode(expected, new()).Result.Length;
             using var before = await persistence.ReadSnapshotAsync();
 
+            var tooSmall = await Assert.That(async () => await SendUa(commit, expectedBytes - 1, stage)).Throws<RegistryException>();
+            await Assert.That(tooSmall!.Diagnostic.Code).IsEqualTo("byte_limit");
             var rejected = await SendUa(commit, expectedBytes, stage);
             await Assert.That(rejected).IsEqualTo(expected);
             using var after = await persistence.ReadSnapshotAsync();
@@ -534,6 +984,8 @@ public sealed class HttpsDeploymentReceiverTests
             await Assert.That(rejected.Code).IsEqualTo("invalid_request");
             var fresh = (HttpsDeploymentReply.Inspection)await Send(resumed, inspect);
             var commit = previous with { Token = fresh.Token! };
+            await Assert.That(await Send(resumed, commit with { Metadata = InvalidName() }, stage: observed with { NextOffset = 3 }))
+                .IsEqualTo(InvalidNameReply);
             var result = (HttpsDeploymentReply.Committed)await Send(resumed, commit, stage: observed with { NextOffset = 3 });
             await Assert.That(result.Created).IsTrue();
             await Assert.That(result.Descriptor).IsEqualTo(descriptor);
@@ -906,6 +1358,66 @@ public sealed class HttpsDeploymentReceiverTests
         }
     }
 
+    private sealed class ReceiverFixture : IDisposable, IRegistryDocumentReferencePolicy
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("xregistry-stage-check-");
+        private HttpsDeploymentReceiver? _receiver;
+        internal static RegistryPath Target { get; } = RegistryPath.Parse("/gs/g/rs/r/versions/v");
+        internal DeploymentPrepareBarrier Store { get; } = new(new InMemoryRegistryPersistence());
+        internal RegistryOperationContext Context { get; } = new(Caller("alice"));
+        internal RegistryEngine Engine { get; }
+
+        internal static RegistryJson Model(bool document, bool setVersionId = true)
+        {
+            var source = JsonNode.Parse("""
+                {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","attributes":{
+                    "tier":{"type":"string","required":true,"default":"destination"},
+                    "proxyurl":"uri","publication":"string","channelid":"string","publicationid":"string","publicationurl":"uri"
+                }}}}}}
+                """)!;
+            var definition = source["groups"]!["gs"]!["resources"]!["rs"]!;
+            definition["hasdocument"] = document;
+            definition["setversionid"] = setVersionId;
+            if (!document) { definition["attributes"]!["rurl"] = "uri"; }
+            return RegistryJson.Parse(source.ToJsonString());
+        }
+
+        internal ReceiverFixture(bool document, bool setVersionId = true)
+        {
+            Engine = new(new RegistryEngineOptions
+            {
+                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                Model = RegistryModel.Compile(Model(document, setVersionId)),
+                DocumentReferencePolicy = this
+            }, Store, new AllowPolicy());
+        }
+
+        internal async Task<HttpsDeploymentReceiver> StartAsync(string[]? fields = null)
+        {
+            var group = RegistryPath.Parse("/gs/g");
+            await Engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, Context);
+            _receiver = new(Engine, new()
+            {
+                Registry = "registry", Binding = "https-deploy/1:stage", StagingDirectory = _directory.FullName
+            });
+            await _receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], fields ?? ["name"])
+            {
+                AllowReplace = true, ReadableFields = fields ?? ["name", "contenttype"]
+            });
+            return _receiver;
+        }
+
+        public ValueTask AuthorizeAsync(ClaimsPrincipal caller, Uri reference, CancellationToken cancellationToken = default) =>
+            reference.AbsoluteUri == "https://proxy.example/read-only"
+                ? ValueTask.CompletedTask : throw new InvalidOperationException("Unanticipated external reference.");
+
+        public void Dispose()
+        {
+            _receiver?.Dispose();
+            _directory.Delete(recursive: true);
+        }
+    }
+
     private sealed class DeploymentPrepareBarrier(IRegistryPersistence inner) : IRegistryPersistence
     {
         private int _pause;
@@ -940,6 +1452,11 @@ public sealed class HttpsDeploymentReceiverTests
 
     private static ClaimsPrincipal Caller(string subject) =>
         new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, subject)], "test"));
+
+    private static System.Text.Json.JsonElement InvalidName() =>
+        RegistryJson.Parse("""{"name":{"private":"must not appear in a reply"}}""").RootElement;
+
+    private static HttpsDeploymentReply.Error InvalidNameReply => new("validation_error", null, "invalid_attribute", null);
 
     private static async ValueTask<HttpsDeploymentReply> Send(HttpsDeploymentReceiver receiver, DeploymentRequest request,
         string subject = "alice", HttpsDeploymentReply.Stage? stage = null)

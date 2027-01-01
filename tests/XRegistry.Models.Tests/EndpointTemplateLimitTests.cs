@@ -139,7 +139,7 @@ public class EndpointTemplateLimitTests
     public async Task DerivedSharedSubscriptionIsBoundedBeforeItCanBeReturned()
     {
         var input = RegistryJson.Parse("""
-            {"usage":["subscriber"],"protocol":"MQTT","protocoloptions":{"topicfilter":"orders/+/events","sharedsubscriptiongroup":"workers"}}
+            {"usage":["subscriber"],"protocol":"MQTT/5.0","protocoloptions":{"topicfilter":"orders/+/events","sharedsubscriptiongroup":"workers"}}
             """);
         var result = EndpointDefinition.Materialize(input, options: new EndpointTemplateOptions { MaxExpandedStringBytes = 30 });
         await Assert.That(result.MqttSubscriptionFilter).IsEqualTo("$share/workers/orders/+/events");

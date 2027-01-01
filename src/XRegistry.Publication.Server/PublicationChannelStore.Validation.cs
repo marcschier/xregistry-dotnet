@@ -61,8 +61,8 @@ public sealed partial class PublicationChannelStore
             }
             if (!string.Equals(current.Scope, scope, StringComparison.Ordinal))
             {
-                throw new PublicationException("scope_immutable", "/scope",
-                    "A channel's publication scope cannot change.");
+                throw new PublicationException("invalid_attribute", "/head",
+                    "The proposed manifest must have the channel's publication scope.");
             }
         }
         return groupExists;

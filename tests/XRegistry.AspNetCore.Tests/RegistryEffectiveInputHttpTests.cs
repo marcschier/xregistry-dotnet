@@ -92,7 +92,7 @@ public class RegistryEffectiveInputHttpTests
         await SeedDocumentAsync(host.Client);
         using var root = await host.Client.GetAsync("/registry");
         using var export = await host.Client.GetAsync("/registry/export");
-        using var explicitView = await host.Client.GetAsync("/registry?doc&inline=*,capabilities,modelsource");
+        using var explicitView = await host.Client.GetAsync("/registry/$doc?inline=*,capabilities,modelsource");
         foreach (var response in new[] { root, export, explicitView })
         {
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -392,7 +392,10 @@ public class RegistryEffectiveInputHttpTests
         await Assert.That((await GetMetadataAsync(host.Client, "/capabilities")).RootElement.GetRawText()).IsEqualTo(active);
 
         using var configured = await Write("""
-            {"capabilities":{"flags":["filter"]},"modelsource":{"description":"replacement model"}}
+            {"capabilities":{"flags":["filter"],"available":{
+              "capabilities":{"mutable":true},"entities":{"mutable":true},
+              "model":{"mutable":false},"modelsource":{"mutable":true}}},
+             "modelsource":{"description":"replacement model"}}
             """);
         var current = (await GetMetadataAsync(host.Client, "/capabilities")).RootElement;
         await Assert.That(current.GetProperty("pagination").GetBoolean()).IsEqualTo(!replace);
@@ -942,6 +945,28 @@ public class RegistryEffectiveInputHttpTests
                 await Assert.That(member.GetProperty("name").GetString()).IsEqualTo(name);
             }
         }
+    }
+
+    [Test]
+    public async Task WebpageDiscoveryEncodesTitleAndPreservesTheConfiguredRoot()
+    {
+        var link = new RegistryDiscoveryLink(new Uri("https://registry.example/catalog/%7Eteam&tools"),
+            "Schemas \"A\" <B>");
+        using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+        link.WriteTo(writer, System.Text.Encodings.Web.HtmlEncoder.Default);
+        await Assert.That(writer.ToString()).IsEqualTo(
+            """<link rel="alternative" type="application/xregistry+json" title="Schemas &quot;A&quot; &lt;B&gt;" href="https://registry.example/catalog/%7Eteam&amp;tools"/>""");
+    }
+
+    [Test]
+    [Arguments("relative/path")]
+    [Arguments("https://user@example.test/registry")]
+    [Arguments("https://example.test/registry#fragment")]
+    [Arguments("file:///registry")]
+    public async Task WebpageDiscoveryRequiresAPublicHttpRegistryRoot(string address)
+    {
+        await Assert.That(() => new RegistryDiscoveryLink(new Uri(address, UriKind.RelativeOrAbsolute), "Registry"))
+            .Throws<ArgumentException>();
     }
 
     [Test]

@@ -120,7 +120,7 @@ public static class OciSnapshotWriter
         {
             var validation = await snapshot.ValidateAsync(cancellationToken).ConfigureAwait(false);
             if (validation.Configs != records.Count) { throw OciJson.Invalid("The producer graph did not retain every input record."); }
-            return new(rootObject, objects, validation);
+            return new(rootObject, objects, validation, snapshot.Context.RegistryUri);
         }
     }
 
@@ -327,7 +327,10 @@ public static class OciSnapshotWriter
             ["size"] = descriptor.Size,
             ["annotations"] = annotations,
         };
-        if (descriptor.ArtifactType is not null) { value["artifactType"] = descriptor.ArtifactType; }
+        if (descriptor.MediaType == OciFormat.Index && descriptor.ArtifactType is not null)
+        {
+            value["artifactType"] = descriptor.ArtifactType;
+        }
         return value;
     }
 }

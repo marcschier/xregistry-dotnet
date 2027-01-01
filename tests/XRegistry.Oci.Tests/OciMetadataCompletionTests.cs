@@ -348,7 +348,7 @@ public class OciMetadataCompletionTests
         {
             resource["attributes"]!["fileurl"] = new JsonObject
             {
-                ["type"] = "url",
+                ["type"] = "uri",
                 ["required"] = true,
                 ["default"] = "https://not-acquired.invalid/default",
             };

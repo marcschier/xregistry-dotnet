@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using TUnit.Assertions;
@@ -11,10 +12,20 @@ namespace XRegistry.Core.Tests;
 
 public class WotResolutionVectorTests
 {
+    [Test]
+    public async Task GeneratedSemVerExhaustsAtTheFirstSuffixBeyondTheCoreIdLimit()
+    {
+        var exhausted = BigInteger.Pow(10, 122);
+        await Assert.That(WotVersionResolver.GeneratedVersionId(exhausted - 1)).IsEqualTo("0.0.0-" + new string('9', 122));
+        var error = await Assert.That(() => WotVersionResolver.GeneratedVersionId(exhausted)).Throws<WotVersionException>();
+        await Assert.That(error!.Code).IsEqualTo("version-exhausted");
+    }
+
     private const string Origin = "https://registry.example";
     private static string ResolutionDirectory => Path.Combine(AppContext.BaseDirectory, "Wot", "Resolution");
     private static string RegressionDirectory => Path.Combine(ResolutionDirectory, "regressions");
     private static string SharedDirectory => Path.Combine(ResolutionDirectory, "shared");
+    private static string SelectedVectors => Path.Combine(ResolutionDirectory, "selected", "vectors.json");
 
     public static IEnumerable<string> ResolutionVectorNames() =>
         Directory.EnumerateFiles(RegressionDirectory, "*.json").Select(static path => Path.GetFileName(path))
@@ -23,7 +34,7 @@ public class WotResolutionVectorTests
 
     public static IEnumerable<string> SharedVectorNames()
     {
-        using var document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(SharedDirectory, "vectors.json")));
+        using var document = JsonDocument.Parse(File.ReadAllBytes(SelectedVectors));
         return document.RootElement.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal).ToArray();
     }
 
@@ -61,15 +72,15 @@ public class WotResolutionVectorTests
     public async Task ImplementationRegressionMatchesLiteralExpectation([MethodDataSource(nameof(ResolutionVectorNames))] string name)
     {
         using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(RegressionDirectory, name)));
-        await CheckLiteralExpectation(document.RootElement);
+        await CheckLiteralExpectation(document.RootElement, historical: true);
     }
 
     [Test]
     [CombinedDataSources]
     public async Task SharedResolutionVectorMatchesLiteralExpectation([MethodDataSource(nameof(SharedVectorNames))] string name)
     {
-        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(SharedDirectory, "vectors.json")));
-        await CheckLiteralExpectation(document.RootElement.GetProperty(name));
+        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(SelectedVectors));
+        await CheckLiteralExpectation(document.RootElement.GetProperty(name), historical: false);
     }
 
     [Test]
@@ -87,7 +98,7 @@ public class WotResolutionVectorTests
         }
     }
 
-    private static async Task CheckLiteralExpectation(JsonElement root)
+    private static async Task CheckLiteralExpectation(JsonElement root, bool historical)
     {
         var resources = root.GetProperty("registry").EnumerateArray().Select(ParseResource).ToArray();
         var expect = root.GetProperty("expect");
@@ -129,6 +140,13 @@ public class WotResolutionVectorTests
             error = exception.Code;
         }
 
+        if (historical && root.TryGetProperty("document", out var referring) && referring.TryGetProperty("typeLinks", out var links) &&
+            links.GetArrayLength() > 1 && !root.TryGetProperty("pin", out _))
+        {
+            // The retained vectors predate the single type-link limit.
+            await Assert.That(error).IsEqualTo("invalid-type-link");
+            return;
+        }
         if (expect.TryGetProperty("error", out var expectedError))
         {
             await Assert.That(error).IsEqualTo(expectedError.GetString());
@@ -286,19 +304,34 @@ public class WotResolutionVectorTests
     [Arguments("td-ref")]
     public async Task TdCaretExcludesNextMajorPrereleaseEvenWithOptIn(string kind)
     {
+        var digest = "sha256:" + new string('f', 64);
         WotResourceSnapshot[] resources = [new("thing", false, "2.0.0-rc.1",
-            [new("1.2.0", "authored", "in-range"), new("2.0.0-rc.1", "authored", "next-major")])];
+            [new("1.2.0", "authored", "in-range"), new("2.0.0-rc.1", "authored", digest)])];
         var reference = new WotReferenceRequest(kind, "thing", "1.2.0");
         var selected = WotVersionResolver.Resolve(resources, reference, Origin, allowPrerelease: true);
         await Assert.That(selected.VersionId).IsEqualTo("1.2.0");
         await Assert.That(selected.ContentDigest).IsEqualTo("in-range");
         resources[0] = resources[0] with { DefaultVersionSticky = true, DefaultVersionId = "1.2.0" };
-        foreach (var pin in new[] { new WotVersionPin(VersionId: "2.0.0-rc.1"), new WotVersionPin(Digest: "next-major") })
+        foreach (var pin in new[] { new WotVersionPin(VersionId: "2.0.0-rc.1"), new WotVersionPin(Digest: digest) })
         {
             var pinned = WotVersionResolver.Resolve(resources, reference, Origin, pin: pin);
             await Assert.That(pinned.VersionId).IsEqualTo("2.0.0-rc.1");
-            await Assert.That(pinned.ContentDigest).IsEqualTo("next-major");
+            await Assert.That(pinned.ContentDigest).IsEqualTo(digest);
         }
+    }
+
+    [Test]
+    public async Task AmbiguousExactResourceMatchesPrecedePinValidation()
+    {
+        var resource = new WotResourceSnapshot("urn:example:Pump", false, "1.0.0", [new("1.0.0", "authored", "bytes")]);
+        var reference = new WotReferenceRequest("extends", resource.WotId);
+        var duplicate = await Assert.That(() => WotVersionResolver.Resolve([resource, resource], reference,
+            Origin, pin: new(VersionId: "request"))).Throws<WotVersionException>();
+        await Assert.That(duplicate!.Code).IsEqualTo("ambiguous-resource");
+        var different = resource with { WotId = "urn:example:pump" };
+        var invalid = await Assert.That(() => WotVersionResolver.Resolve([different, resource], reference,
+            Origin, pin: new(VersionId: "request"))).Throws<WotVersionException>();
+        await Assert.That(invalid!.Code).IsEqualTo("invalid-pin");
     }
 
     [Test]
@@ -308,7 +341,7 @@ public class WotResolutionVectorTests
     public async Task TdReferencesDoNotDeriveImplicitModelFloors(string kind)
     {
         WotResourceSnapshot[] resources = [new("thing", false, "2.1.0", [new("2.1.0", "authored", "selected")])];
-        var context = new WotDocumentVersionContext("not-semver", [new("model-a"), new("model-b")]);
+        var context = new WotDocumentVersionContext("not-semver", [new("model-a")]);
         var selected = WotVersionResolver.Resolve(resources, new(kind, "thing"), Origin, context);
         await Assert.That(selected).IsEqualTo(new WotResolutionResult("thing", "2.1.0", "selected", Origin));
     }

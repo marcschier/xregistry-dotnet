@@ -116,7 +116,7 @@ internal static class EndpointDefinitionMessageSet
                 evaluation.Defer("message_materialization", messagePath,
                     "Message inheritance or borrowing must be resolved explicitly before evaluating its final group and runtime contracts.");
             }
-            evaluation.AddMessage(message.Name, reference, message.Value, messagePath);
+            evaluation.AddMessage(message.Name, reference, message.Value, messagePath, sourceContract);
         }
         if (group.TryGetProperty("messagescount", out var count))
         {
@@ -141,6 +141,24 @@ internal static class EndpointDefinitionMessageSet
     private static bool NeedsMaterialization(JsonElement message) =>
         HasValue(message, "basemessage") || HasValue(message, "xref") ||
         message.TryGetProperty("meta", out var meta) && meta.ValueKind == JsonValueKind.Object && HasValue(meta, "xref");
+
+    internal static void ValidatePublication(JsonElement endpoint, EndpointDefinitionMessage selected,
+        MessagePropertyBinding binding, string? contentType, CancellationToken cancellationToken)
+    {
+        if (!ReferenceEquals(selected.Metadata, binding.Definition.Original.Metadata))
+        {
+            throw Invalid("/messages", "The bound properties must come from the selected Endpoint Message.");
+        }
+        var metadata = binding.Constraints.Metadata.RootElement;
+        if (selected.GroupContract is { } contract)
+        {
+            RegistryDomainRules.ValidateMessageGroupConstraints(metadata, MessageGroup.Value,
+                MessageGroup.Value.Resources["messages"], contract.RootElement, cancellationToken);
+        }
+        RegistryDomainRules.ValidateMessageGroupConstraints(metadata, EndpointGroup.Value,
+            EndpointGroup.Value.Resources["messages"], endpoint, cancellationToken);
+        RegistryDomainRules.ValidateRepresentationContentType(binding.Constraints, endpoint, contentType);
+    }
 
     private static bool HasValue(JsonElement value, string name) =>
         value.TryGetProperty(name, out var member) && member.ValueKind != JsonValueKind.Null;

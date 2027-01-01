@@ -35,10 +35,17 @@ public sealed partial class RegistryEngine
             }
 
             _ = next.EffectiveModel;
-            _ = WotRegistryProfiles.Read(next);
+            var nextProfile = WotRegistryProfiles.Read(next);
             CheckVersionModes(next, _capabilities);
             _ct.ThrowIfCancellationRequested();
             var previous = _model;
+            var previousProfile = WotRegistryProfiles.Read(previous);
+            var profileChanged = previousProfile != nextProfile;
+            if (profileChanged && _snapshot.Find(WotProfilePublishedKey) is not null)
+            {
+                throw ServerErrors.Create("model_compliance_error", "/model",
+                    "A WoT endpoint with published revisions cannot switch profiles in place.");
+            }
             foreach (var (name, group) in previous.Groups)
             {
                 Work();
@@ -63,10 +70,26 @@ public sealed partial class RegistryEngine
                 }
             }
 
+            if (_engine._options.ApproveModelUpdate is { } approve)
+            {
+                var approved = approve(previous, next, _ct);
+                _ct.ThrowIfCancellationRequested();
+                if (!approved)
+                {
+                    throw ServerErrors.Create("model_compliance_error", "/model",
+                        "The proposed model does not satisfy the Registry's client compatibility policy.");
+                }
+            }
+
             _model = next;
             _modelSource = source;
             _modelChanged = true;
             var root = Require("/");
+            // A fixed profile is supplied by the model, not authored Registry data.
+            if (profileChanged && previousProfile != WotVersionProfile.Unknown)
+            {
+                root.Attributes.Remove("wotversionprofile");
+            }
             foreach (var name in previous.Groups.Keys.Except(next.Groups.Keys, StringComparer.Ordinal))
             {
                 root.Attributes.Remove(name + "url");
@@ -81,7 +104,7 @@ public sealed partial class RegistryEngine
                 if (record.Key.StartsWith('$'))
                 {
                     if (record.Key.StartsWith(WotAllocationsKey + "/", StringComparison.Ordinal) &&
-                        (WotRegistryProfiles.Read(previous) != WotRegistryProfiles.Read(next) ||
+                        (profileChanged ||
                          IncrementalResourceChanged(previous, next, record.Key[WotAllocationsKey.Length..])))
                     {
                         throw ServerErrors.Create("model_compliance_error", "/model",
@@ -93,8 +116,8 @@ public sealed partial class RegistryEngine
                 var path = RegistryPath.Parse(record.Key);
                 if (path.Kind == RegistryPathKind.Version &&
                     IsWotResource(previous.Groups[path.GroupType!].Resources[path.ResourceType!]) &&
-                    (WotRegistryProfiles.Read(previous) != WotRegistryProfiles.Read(next) ||
-                     WotRegistryProfiles.Read(previous) == WotVersionProfile.Incremental &&
+                    (profileChanged ||
+                     previousProfile == WotVersionProfile.Incremental &&
                      IncrementalResourceChanged(previous, next, record.Key)))
                 {
                     throw ServerErrors.Create("model_compliance_error", "/model",
@@ -118,6 +141,18 @@ public sealed partial class RegistryEngine
 
                 if (path.Kind == RegistryPathKind.Resource)
                 {
+                    if (ServerJson.Text(entity.Attributes, "xref") is { } reference)
+                    {
+                        try
+                        {
+                            _ = CrossReferencePath(path, reference);
+                        }
+                        catch (RegistryException exception) when (exception.Diagnostic.Code == "malformed_xref")
+                        {
+                            throw new RegistryException(new("model_compliance_error", "/model",
+                                "The proposed model separates the types of an existing cross-reference."), exception);
+                        }
+                    }
                     _resources.Add(entity.Key);
                 }
                 else if (path.Kind == RegistryPathKind.Version)

@@ -3,6 +3,36 @@
 
 namespace XRegistry.Federation;
 
+/// <summary>A producer's verified, detached set of exact file bytes for a document-tree publication.</summary>
+public sealed class PreparedDirectoryMapping : IDocumentTreeReader
+{
+    private readonly Dictionary<string, byte[]> _files;
+
+    internal PreparedDirectoryMapping(Dictionary<string, byte[]> files, NativeRegistryContext context,
+        DirectoryMappingValidationResult validation)
+    {
+        _files = files;
+        Context = context;
+        Validation = validation;
+    }
+
+    /// <summary>Gets the original selected context, without asserting stronger source consistency.</summary>
+    public NativeRegistryContext Context { get; }
+    /// <summary>Gets the closure checked before any output was made available.</summary>
+    public DirectoryMappingValidationResult Validation { get; }
+    /// <summary>Gets the distinct allocated file paths in their original spelling, including registry.json.</summary>
+    public IReadOnlyCollection<string> Paths => _files.Keys;
+
+    /// <inheritdoc/>
+    public ValueTask<Stream?> OpenReadAsync(string rootRelativePath, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        DocumentTreePath.Validate(rootRelativePath);
+        return ValueTask.FromResult<Stream?>(_files.TryGetValue(rootRelativePath, out var bytes)
+            ? new MemoryStream(bytes, writable: false) : null);
+    }
+}
+
 /// <summary>Evidence from a complete traversal of a selected mapping's internal file references.</summary>
 public sealed record DirectoryMappingValidationResult
 {
@@ -26,6 +56,22 @@ public sealed record DirectoryMappingValidationResult
 
 public sealed partial class DirectoryMapping
 {
+    /// <summary>Prepares a complete document tree for publication without reopening any checked files.</summary>
+    /// <remarks>Only reachable files are included. No paths are returned on an allocation conflict or failed check.
+    /// The caller owns the input reader and publishes the returned files to an independently authorized destination.</remarks>
+    public static async ValueTask<PreparedDirectoryMapping> PreparePublicationAsync(IDocumentTreeReader reader,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        budget ??= new();
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var mapping = await OpenCoreAsync(reader, budget, files, cancellationToken).ConfigureAwait(false);
+        await using var lifetime = mapping.ConfigureAwait(false);
+        var validation = await mapping.ValidateAsync(cancellationToken).ConfigureAwait(false);
+        budget.CheckResultBytes(files.Values.Sum(static content => content.LongLength));
+        cancellationToken.ThrowIfCancellationRequested();
+        return new(files, mapping.Context, validation);
+    }
+
     /// <summary>Verifies all referenced metadata, Version state and local Document bytes without materializing a response tree.</summary>
     /// <remarks>
     /// Unreferenced files, external catalog links and links inside Documents are outside the closure.

@@ -43,15 +43,15 @@ public sealed class OpenUsdDeclaredClosureTests
     public async Task DescriptorPrimAssociationResultsShareAnInclusiveByteLimit(int delta)
     {
         var metadata = RegistryJson.Parse("""
-            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","entries":{
-              "geometry":{"class":"usdasset","url":"https://assets.example/root.usda","primpath":"/Scene","fieldmode":"byname",
+            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","usdasset":{
+              "geometry":{"url":"https://assets.example/root.usda","primpath":"/Scene","fieldmode":"byname",
                 "fieldmappings":[{"field":"/sensor","prim":"Sensor"},{"field":"/absent","prim":"Absent"}]}}}
             """);
         var data = RegistryJson.Parse("""{"sensor":1,"absent":2,"extra":3}""");
         var bytes = "geometryhttps://assets.example/root.usda/Scene/sensor/Scene/Sensor/absent/Scene/Absent/extra/Scene/extra"u8.Length;
         var budget = new FederationReadBudget(new(maxResultBytes: bytes + delta));
         DescriptorOpenUsdAssociationResult Resolve() => DescriptorOpenUsdAssociations.Resolve(metadata, data,
-            static (_, path) => path is "/Scene" or "/Scene/Sensor" or "/Scene/extra", budget: budget);
+            static (_, path) => path is "/Scene" or "/Scene/Sensor" or "/Scene/extra", "geometry", budget: budget);
         if (delta == 0)
         {
             var result = Resolve();
@@ -357,27 +357,103 @@ public sealed class OpenUsdDeclaredClosureTests
     }
 
     [Test]
+    [Arguments("valid")]
+    [Arguments("package-digest")]
+    [Arguments("member-digest")]
+    [Arguments("different-bytes")]
+    public async Task DualPublicationChecksEachDigestAndTheActualExtractedMember(string scenario)
+    {
+        var package = Package(("tex/a.png", [1, 2, 3]));
+        using var archive = package.Document.OpenRead();
+        var outer = Hex(SHA256.HashData(archive));
+        byte[] published = scenario == "different-bytes" ? [1, 2, 4] : [1, 2, 3];
+        var inner = Hex(SHA256.HashData(published));
+        package = package with { Version = package.Version with { Digest = scenario == "package-digest" ? inner : outer } };
+        var member = new OpenUsdAcquiredArtifact(Version("pkg.usdz[tex/a.png]", "image", "Texture") with
+        {
+            Digest = scenario == "member-digest" ? outer : inner
+        }, new FederationDocument(published));
+        if (scenario == "valid")
+        {
+            await OpenUsdPackageMembers.VerifyPublicationAsync(package, member);
+            var resolved = await OpenUsdDeclaredClosure.ResolveAssetAsync(member.Version.AssetIdentifier, [member, package]);
+            await Assert.That(resolved.Source.Version.Digest).IsEqualTo(outer);
+            using var extracted = resolved.Document.OpenRead();
+            await Assert.That(Hex(SHA256.HashData(extracted))).IsEqualTo(inner);
+            return;
+        }
+        var failure = await Assert.That(async () => await OpenUsdPackageMembers.VerifyPublicationAsync(package, member))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+    }
+
+    [Test]
+    [Arguments("valid")]
+    [Arguments("missing")]
+    [Arguments("group")]
+    [Arguments("manifest")]
+    [Arguments("format")]
+    [Arguments("native")]
+    public async Task RegistrationRequiresBothDefaultDocumentsFromTheSelectedPlugin(string scenario)
+    {
+        var group = await OpenUsdGroupResolution.ResolveAsync("Vendor", OpenUsdGroupKind.SchemaPlugin,
+            (_, _, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                """{"usdschemaplugingroupid":"Vendor","name":"Vendor"}"""u8.ToArray()), new(128, 512));
+        const string prefix = "/usdschemaplugingroups/Vendor/usdassets/";
+        var manifest = new OpenUsdAcquiredArtifact(new("plugInfo.json", prefix + "plugInfo.json/versions/1",
+            "SchemaPlugin", []) { Format = "USD-PlugInfo/1.0" },
+            new FederationDocument(scenario == "manifest" ? """{"Name":"Other"}"""u8 :
+                """{"Plugins":[{"Name":"Vendor","Type":"resource"}]}"""u8));
+        var schema = new OpenUsdAcquiredArtifact(new("generatedSchema.usda",
+            (scenario == "group" ? "/usdschemaplugingroups/Other/usdassets/" : prefix) + "generatedSchema.usda/versions/2",
+            "GeneratedSchema", []) { Format = scenario == "format" ? "OpenUSD/1.0" : "USD-GeneratedSchema/1.0" },
+            new FederationDocument("#usda 1.0\n"u8));
+        var checkedKinds = new List<string>();
+        OpenUsdSchemaPlugin Prepare() => OpenUsdDeclaredClosure.PrepareSchemaPlugin(group,
+            scenario == "missing" ? [manifest] : [schema, manifest], artifact =>
+            {
+                checkedKinds.Add(artifact.Version.AssetKind);
+                return scenario != "native" || artifact.Version.AssetKind != "GeneratedSchema";
+            });
+        if (scenario == "valid")
+        {
+            var pair = Prepare();
+            await Assert.That(pair.Manifest).IsEqualTo(manifest);
+            await Assert.That(pair.GeneratedSchema).IsEqualTo(schema);
+        }
+        else
+        {
+            var error = await Assert.That(Prepare).Throws<FederationException>();
+            await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(string.Join(',', checkedKinds)).IsEqualTo(scenario is "valid" or "native"
+            ? "SchemaPlugin,GeneratedSchema" : "");
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task ResolvesAnExactMemberFromItsPublishedVersionOrItsAcquiredPackage(bool published)
+    public async Task ResolvesAnExactMemberFromItsPackageUnlessThePackageIsAbsent(bool hasPackage)
     {
         var package = Package(("dir/Image.png", [1]));
         var member = new OpenUsdAcquiredArtifact(Version("pkg.usdz[dir/Image.png]", "image", "Texture"),
             new FederationDocument([2], "image/png", "https://assets.example/published.png"));
         var result = await OpenUsdDeclaredClosure.ResolveAssetAsync("./pkg.usdz[dir/Image.png]",
-            published ? [package, member] : [package]);
+            hasPackage ? [package, member] : [member]);
         await Assert.That(result.AssetIdentifier).IsEqualTo("pkg.usdz[dir/Image.png]");
-        await Assert.That(result.Source.Version.VersionXid).IsEqualTo(published ? member.Version.VersionXid : package.Version.VersionXid);
+        await Assert.That(result.Source.Version.VersionXid).IsEqualTo(hasPackage ? package.Version.VersionXid : member.Version.VersionXid);
         using var document = result.Document.OpenRead();
-        await Assert.That(document.ReadByte()).IsEqualTo(published ? 2 : 1);
-        await Assert.That(result.Document.Base).IsEqualTo(published ? "https://assets.example/published.png" : null);
+        await Assert.That(document.ReadByte()).IsEqualTo(hasPackage ? 1 : 2);
+        await Assert.That(result.Document.Base).IsEqualTo(hasPackage ? null : "https://assets.example/published.png");
     }
 
     [Test]
     public async Task RefusesUncapturedOrCaseMismatchedAssetsWithoutANameFallback()
     {
         var package = Package(("dir/Image.png", [1]));
-        var error = await Assert.That(async () => await OpenUsdDeclaredClosure.ResolveAssetAsync("pkg.usdz[dir/image.png]", [package]))
+        var standalone = new OpenUsdAcquiredArtifact(Version("pkg.usdz[dir/image.png]", "image", "Texture"),
+            new FederationDocument([2]));
+        var error = await Assert.That(async () => await OpenUsdDeclaredClosure.ResolveAssetAsync("pkg.usdz[dir/image.png]", [package, standalone]))
             .Throws<FederationException>();
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
         var unrelated = await Assert.That(async () => await OpenUsdDeclaredClosure.ResolveAssetAsync("dir/Image.png", [package]))
@@ -511,6 +587,137 @@ public sealed class OpenUsdDeclaredClosureTests
     }
 
     [Test]
+    [Arguments("absent")]
+    [Arguments("empty")]
+    [Arguments("runtime")]
+    [Arguments("inconsistent")]
+    public async Task CompositionDistinguishesAbsentAndEmptyDeclarationsAndChecksRuntimeArcs(string scenario)
+    {
+        var root = Version("root.usda", "root", "RootLayer", scenario is "absent" or "empty"
+            ? [] : ["runtime.usda"]) with { DependsOnDeclared = scenario != "absent" };
+        var child = Version("runtime.usda", "runtime", "Reference");
+        OpenUsdAcquiredArtifact[] inventory =
+        [
+            new(root, new FederationDocument("root"u8)),
+            new(child, new FederationDocument("child"u8))
+        ];
+        ValueTask<OpenUsdComposition> Prepare() => OpenUsdDeclaredClosure.PrepareCompositionAsync(null, inventory,
+            (artifact, _) => ValueTask.FromResult<IReadOnlyList<string>>(artifact.Version.AssetKind == "RootLayer"
+                ? ["search:dynamic"] : []),
+            (reference, _) => scenario == "inconsistent" ? "different.usda" : "runtime.usda");
+        if (scenario is "empty" or "inconsistent")
+        {
+            var failure = await Assert.That(async () => await Prepare()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+            return;
+        }
+        var result = await Prepare();
+        await Assert.That(result.Resolve("root.usda", "search:dynamic").Document).IsEqualTo(inventory[1].Document);
+        var denied = await Assert.That(() => result.Resolve("root.usda", "runtime.usda")).Throws<FederationException>();
+        await Assert.That(denied!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+    }
+
+    [Test]
+    [Arguments("ordered")]
+    [Arguments("reversed")]
+    [Arguments("missing")]
+    [Arguments("external")]
+    [Arguments("undeclared")]
+    public async Task NativeSublayersAreCheckedInAuthoredOrderAndConfinedToCapturedSuppliers(string scenario)
+    {
+        var python = Environment.GetEnvironmentVariable("XREGISTRY_TEST_OPENUSD_PYTHON");
+        if (string.IsNullOrEmpty(python)) { throw new SkipTestException("Set XREGISTRY_TEST_OPENUSD_PYTHON to a Python executable with pxr installed."); }
+        var rootText = scenario == "external"
+            ? "#usda 1.0\n(subLayers = [@./b.usda@, @https://outside.invalid/a.usda@])"
+            : "#usda 1.0\n(subLayers = [@./b.usda@, @./a.usda@])";
+        string[] declared = scenario switch
+        {
+            "reversed" => ["scene/a.usda", "scene/b.usda"],
+            "undeclared" => [],
+            _ => ["scene/b.usda", "scene/a.usda"]
+        };
+        var root = Version("scene/root.usda", "root", "RootLayer", declared) with
+        {
+            DependsOnDeclared = scenario != "undeclared"
+        };
+        var captured = new List<OpenUsdAcquiredArtifact>
+        {
+            new(root, new FederationDocument(Encoding.UTF8.GetBytes(rootText))),
+            new(Version("scene/a.usda", "a", "SubLayer"), new FederationDocument("#usda 1.0\n"u8)),
+            new(Version("scene/b.usda", "b", "SubLayer", "scene/nested.usda"),
+                new FederationDocument("#usda 1.0\n(subLayers = [@./nested.usda@])"u8))
+        };
+        if (scenario != "missing")
+        {
+            captured.Add(new(Version("scene/nested.usda", "nested", "SubLayer"), new FederationDocument("#usda 1.0\n"u8)));
+        }
+        var budget = new FederationReadBudget();
+        var inspected = new List<string>();
+        async ValueTask<IReadOnlyList<string>> Inspect(OpenUsdAcquiredArtifact artifact, CancellationToken token)
+        {
+            inspected.Add(artifact.Version.AssetIdentifier);
+            return await ReadFixtureArcsAsync(python, artifact.Document, token);
+        }
+        ValueTask<OpenUsdComposition> Prepare() => OpenUsdDeclaredClosure.PrepareCompositionAsync(
+            "scene/root.usda", captured, Inspect, (reference, _) => reference, budget);
+        if (scenario is "ordered" or "undeclared")
+        {
+            var composition = await Prepare();
+            await Assert.That(string.Join(',', inspected)).IsEqualTo("scene/root.usda,scene/b.usda,scene/a.usda,scene/nested.usda");
+            var child = composition.Resolve(root.AssetIdentifier, "./b.usda");
+            await Assert.That(child.Source.Version.VersionXid).IsEqualTo(captured[2].Version.VersionXid);
+            await Assert.That(composition.Resolve(child.AssetIdentifier, "./nested.usda").Document).IsEqualTo(captured[3].Document);
+            var denied = await Assert.That(() => composition.Resolve(root.AssetIdentifier, "./nested.usda")).Throws<FederationException>();
+            await Assert.That(denied!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        }
+        else
+        {
+            var error = await Assert.That(async () => await Prepare()).Throws<FederationException>();
+            await Assert.That(error!.Code).IsEqualTo(scenario == "missing"
+                ? FederationErrorCode.Unavailable : FederationErrorCode.InvalidPackage);
+            await Assert.That(inspected.Count).IsEqualTo(scenario == "missing" ? 0 : 1);
+        }
+        await Assert.That(budget.Requests).IsZero();
+    }
+
+    private static async Task<string[]> ReadFixtureArcsAsync(string python, FederationDocument document, CancellationToken token)
+    {
+        var start = new ProcessStartInfo(python)
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.ArgumentList.Add("-B");
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("""
+            import json, sys
+            from pxr import Sdf
+            layer = Sdf.Layer.CreateAnonymous('.usda')
+            layer.ImportFromString(sys.stdin.buffer.read().decode('utf-8'))
+            refs = [r.assetPath for p in layer.rootPrims for r in p.referenceList.GetAppliedItems() if r.assetPath]
+            print(json.dumps(list(layer.subLayerPaths) + refs))
+            """);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Native OpenUSD inspector did not start.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+            using var input = document.OpenRead();
+            await input.CopyToAsync(process.StandardInput.BaseStream, timeout.Token);
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(timeout.Token);
+            if (process.ExitCode != 0) { throw new InvalidOperationException("Native OpenUSD inspection failed: " + await errors); }
+            return JsonSerializer.Deserialize(await output, FederationTestJsonSerializerContext.Default.StringArray)
+                ?? throw new InvalidOperationException("Missing native sublayer inventory.");
+        }
+        finally
+        {
+            if (!process.HasExited) { process.Kill(); }
+        }
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task NativeOpenUsdCompositionResolvesAPrimFromAnAcquiredLayer(bool packaged)
@@ -552,15 +759,15 @@ public sealed class OpenUsdDeclaredClosureTests
         var package = packaged ? Package(("scene.usda", childBytes)).Document : null;
         var source = new OpenUsdSource(false, packagedChild: package, scene: (root, child));
         var descriptor = RegistryJson.Parse("""
-            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","entries":{
-              "geometry":{"class":"usdasset","url":"https://assets.example/container/root.usda","primpath":"/Scene","fieldmode":"byname",
+            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","usdasset":{
+              "geometry":{"url":"https://assets.example/container/root.usda","primpath":"/Scene","fieldmode":"byname",
                 "fieldmappings":[{"field":"/sensor","prim":"Sensor"},{"field":"/absent","prim":"Absent"}]}
             }}
             """);
         var result = await DescriptorOpenUsdAssociations.ResolveFromContainerAsync(descriptor,
             RegistryJson.Parse("""{"sensor":1,"absent":2,"Temperature":3,"temperature":4}"""),
             (_, _) => ValueTask.FromResult<FederationDocument?>(root),
-            new(source, null, [OpenUsdSource.Root, OpenUsdSource.Child]), Compose);
+            new(source, null, [OpenUsdSource.Root, OpenUsdSource.Child]), Compose, namedEntry: "geometry");
 
         await Assert.That(result.Fields.SequenceEqual(
             [new("/sensor", "/Scene/Sensor"), new("/Temperature", "/Scene/Temperature")])).IsTrue();
@@ -570,14 +777,18 @@ public sealed class OpenUsdDeclaredClosureTests
         async ValueTask<IDescriptorOpenUsdStage?> Compose(DescriptorOpenUsdAsset asset,
             IReadOnlyList<OpenUsdAcquiredArtifact> closure, CancellationToken token)
         {
+            var admitted = await OpenUsdDeclaredClosure.PrepareCompositionAsync("root.usda", closure,
+                async (item, ct) => item.Version.IsUsdz ? [] : await ReadFixtureArcsAsync(python, item.Document, ct),
+                (reference, _) => reference, cancellationToken: token);
             var scratch = Directory.CreateTempSubdirectory("xreg-openusd-native-");
             var rootPath = Path.Combine(scratch.FullName, "root.usda");
             var childName = packaged ? "pkg.usdz" : "child.usda";
             var childPath = Path.Combine(scratch.FullName, childName);
             try
             {
-                await WriteAsync(rootPath, asset.Document, token);
-                await WriteAsync(childPath, closure.Single(item => item.Version.AssetIdentifier == childName).Document, token);
+                await WriteAsync(rootPath, admitted.Root.Document, token);
+                var linked = admitted.Resolve("root.usda", packaged ? "pkg.usdz[scene.usda]" : childName);
+                await WriteAsync(childPath, linked.Source.Document, token);
                 var start = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
                 start.ArgumentList.Add("-B");
                 start.ArgumentList.Add("-c");
@@ -645,20 +856,37 @@ public sealed class OpenUsdDeclaredClosureTests
     [Arguments("base")]
     [Arguments("media-match")]
     [Arguments("media-conflict")]
+    [Arguments("trusted")]
+    [Arguments("untrusted-child")]
     public async Task ComposesOnlyWhenTheDescriptorRootMatchesTheVerifiedContainer(string scenario)
     {
         var useDefault = scenario is "default-matched" or "default-missing";
-        var matched = scenario is "matched" or "default-matched" or "media-match";
+        var matched = scenario is "matched" or "default-matched" or "media-match" or "trusted";
         var source = new OpenUsdSource(false, rootBase: "https://assets.example/container/root.usda",
             defaultVersion: scenario == "default-matched" ? "3" : null,
             rootContentType: scenario.StartsWith("media-", StringComparison.Ordinal) ? "model/vnd.usda" : null);
         var descriptor = RegistryJson.Parse("""
-            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","entries":{
-              "geometry":{"class":"usdasset","url":"https://assets.example/container/root.usda","primpath":"/Scene"}
+            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","usdasset":{
+              "geometry":{"url":"https://assets.example/container/root.usda","primpath":"/Scene"}
             }}
             """);
         var stage = new RootStage();
         var composed = 0;
+        using var publisher = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var checkedVersions = new List<string>();
+        var signatures = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            [OpenUsdSource.Root] = publisher.SignData("root"u8.ToArray(), HashAlgorithmName.SHA256),
+            [OpenUsdSource.Child] = (scenario == "untrusted-child" ? other : publisher)
+                .SignData("child"u8.ToArray(), HashAlgorithmName.SHA256)
+        };
+        ValueTask<bool> Verify(OpenUsdAcquiredArtifact artifact, CancellationToken token)
+        {
+            checkedVersions.Add(artifact.Version.VersionXid);
+            using var stream = artifact.Document.OpenRead();
+            return ValueTask.FromResult(publisher.VerifyData(stream, signatures[artifact.Version.VersionXid], HashAlgorithmName.SHA256));
+        }
         ValueTask<DescriptorOpenUsdAssociationResult> Resolve() => DescriptorOpenUsdAssociations.ResolveFromContainerAsync(
             descriptor, RegistryJson.Parse("{}"),
             (_, _) => ValueTask.FromResult<FederationDocument?>(new FederationDocument(scenario == "bytes" ? "bad!"u8 :
@@ -670,7 +898,10 @@ public sealed class OpenUsdDeclaredClosureTests
                     _ => null
                 },
                 documentBase: scenario == "base" ? "https://assets.example/other/root.usda" : null)),
-            new(source, "root.usda", [useDefault ? OpenUsdSource.RootResource : OpenUsdSource.Root, OpenUsdSource.Child]),
+            new(source, "root.usda", [useDefault ? OpenUsdSource.RootResource : OpenUsdSource.Root, OpenUsdSource.Child])
+            {
+                VerifyProvenance = scenario is "trusted" or "untrusted-child" ? Verify : null
+            },
             async (root, closure, _) =>
             {
                 composed++;
@@ -680,7 +911,7 @@ public sealed class OpenUsdDeclaredClosureTests
                 await Assert.That(closure[1].Version.VersionXid).IsEqualTo(OpenUsdSource.Child);
                 await Assert.That(closure[1].Version.Digest).IsEqualTo(Hex(SHA256.HashData("child"u8)));
                 return stage;
-            });
+            }, namedEntry: "geometry");
         if (matched)
         {
             await Assert.That((await Resolve()).AnchorPrim).IsEqualTo("/Scene");
@@ -689,8 +920,16 @@ public sealed class OpenUsdDeclaredClosureTests
         else
         {
             var failure = await Assert.That(async () => await Resolve()).Throws<FederationException>();
-            await Assert.That(failure!.Code).IsEqualTo(scenario == "default-missing"
-                ? FederationErrorCode.InvalidPackage : FederationErrorCode.IntegrityError);
+            await Assert.That(failure!.Code).IsEqualTo(scenario switch
+            {
+                "default-missing" => FederationErrorCode.InvalidPackage,
+                "untrusted-child" => FederationErrorCode.PolicyDenied,
+                _ => FederationErrorCode.IntegrityError
+            });
+        }
+        if (scenario is "trusted" or "untrusted-child")
+        {
+            await Assert.That(checkedVersions.SequenceEqual([OpenUsdSource.Root, OpenUsdSource.Child])).IsTrue();
         }
         await Assert.That(composed).IsEqualTo(matched ? 1 : 0);
     }
@@ -722,6 +961,8 @@ public sealed class OpenUsdDeclaredClosureTests
     [Arguments("local-instead-of-delegated-without-resolver")]
     [Arguments("corrupt")]
     [Arguments("wrong-size-without-origin")]
+    [Arguments("oci-verified")]
+    [Arguments("oci-corrupt")]
     [Arguments("declared-over-budget")]
     public async Task DelegatedAcquisitionRequiresExplicitPolicyAndChecksTheCapturedReferenceAndIntegrity(string scenario)
     {
@@ -729,7 +970,7 @@ public sealed class OpenUsdDeclaredClosureTests
             mismatchedReference: scenario is "mismatch" or "mismatch-without-resolver",
             useModeledUrl: scenario == "modeled-url",
             localBytesForExternal: scenario.StartsWith("local-instead-of-delegated", StringComparison.Ordinal),
-            omitExternalUrl: scenario == "undeclared-external");
+            omitExternalUrl: scenario == "undeclared-external", ociDigest: scenario is "oci-verified" or "oci-corrupt");
         var calls = 0;
         ValueTask<FederationDocument?> Resolve(string reference, string? documentBase, CancellationToken _)
         {
@@ -739,7 +980,7 @@ public sealed class OpenUsdDeclaredClosureTests
             }
             calls++;
             return ValueTask.FromResult<FederationDocument?>(new FederationDocument(
-                scenario == "wrong-size-without-origin" ? "bad"u8 : scenario == "corrupt" ? "wrong"u8 : "child"u8,
+                scenario == "wrong-size-without-origin" ? "bad"u8 : scenario is "corrupt" or "oci-corrupt" ? "wrong"u8 : "child"u8,
                 documentBase: scenario == "explicit-document-base" ? "https://assets.example/authored/child.usda" : null,
                 documentOrigin: scenario == "wrong-size-without-origin" ? null : "https://cdn.example/child.usda"));
         }
@@ -748,7 +989,7 @@ public sealed class OpenUsdDeclaredClosureTests
             budget: scenario == "declared-over-budget" ? new(new FederationReadLimits(maxResultBytes: 8)) : null,
             resolveExternal: scenario is "unapproved" or "local-instead-of-delegated-without-resolver" or "mismatch-without-resolver" or
                 "undeclared-external" ? null : Resolve);
-        if (scenario is "verified" or "modeled-url" or "explicit-document-base")
+        if (scenario is "verified" or "oci-verified" or "modeled-url" or "explicit-document-base")
         {
             var result = await Acquire();
             await Assert.That(result[1].Document.Base).IsEqualTo(scenario == "explicit-document-base" ?
@@ -763,12 +1004,12 @@ public sealed class OpenUsdDeclaredClosureTests
                 "mismatch" or "mismatch-without-resolver" or "undeclared-external" or
                     "local-instead-of-delegated" or "local-instead-of-delegated-without-resolver" =>
                     FederationErrorCode.InconsistentSnapshot,
-                "corrupt" or "wrong-size-without-origin" => FederationErrorCode.IntegrityError,
+                "corrupt" or "oci-corrupt" or "wrong-size-without-origin" => FederationErrorCode.IntegrityError,
                 "declared-over-budget" => FederationErrorCode.LimitExceeded,
                 _ => FederationErrorCode.Unavailable
             });
         }
-        await Assert.That(calls).IsEqualTo(scenario is "verified" or "modeled-url" or "corrupt" or
+        await Assert.That(calls).IsEqualTo(scenario is "verified" or "oci-verified" or "oci-corrupt" or "modeled-url" or "corrupt" or
             "wrong-size-without-origin" or "explicit-document-base" ? 1 : 0);
     }
 
@@ -1399,12 +1640,12 @@ public sealed class OpenUsdDeclaredClosureTests
     [Arguments(false)]
     public async Task PlansExactReachableVersionsIncludingDeclaredRuntimeArcsAndPackageMembers(bool declaresRoot)
     {
-        var root = Version("root.usda", "root", "RootLayer", "./sub.usda", "texture.usdz[image.png]");
+        var root = Version("root.usda", "root", "RootLayer", "sub.usda", "texture.usdz[image.png]");
         var sub = Version("sub.usda", "sub", "SubLayer", "runtime.usda", "root.usda");
         var package = Version("texture.usdz", "package", "Package");
         var runtime = Version("runtime.usda", "runtime", "SubLayer");
-        var result = OpenUsdDeclaredClosure.Plan(declaresRoot ? "./root.usda" : null,
-            [Version("unrelated.usda", "other", "SubLayer"), package, runtime, root, sub]);
+        var result = OpenUsdDeclaredClosure.Plan(declaresRoot ? "root.usda" : null,
+            [Version("texture.usdz[image.png]", "other", "Texture"), package, runtime, root, sub]);
         await Assert.That(string.Join(",", result.Select(static item => item.VersionXid)))
             .IsEqualTo(string.Join(",", new[] { root, sub, package, runtime }.Select(static item => item.VersionXid)));
     }
@@ -1434,7 +1675,7 @@ public sealed class OpenUsdDeclaredClosureTests
     [Test]
     public async Task AcquiredClosureRetainsTheDependenciesItActuallyPlanned()
     {
-        string[] dependencies = ["./z.usda", "a.usda", "z.usda", "./a.usda"];
+        string[] dependencies = ["z.usda", "a.usda", "z.usda", "a.usda"];
         var root = Version("root.usda", "root", "RootLayer", dependencies);
         var first = Version("z.usda", "first", "SubLayer");
         var second = Version("a.usda", "second", "SubLayer");
@@ -1449,7 +1690,7 @@ public sealed class OpenUsdDeclaredClosureTests
             return ValueTask.FromResult<FederationDocument?>(new("layer"u8));
         });
 
-        string[] authored = ["./z.usda", "a.usda", "z.usda", "./a.usda"];
+        string[] authored = ["z.usda", "a.usda", "z.usda", "a.usda"];
         await Assert.That(plan[0].DependsOn.SequenceEqual(authored)).IsTrue();
         await Assert.That(closure[0].Version.DependsOn.SequenceEqual(authored)).IsTrue();
         await Assert.That(reads.SequenceEqual([root.VersionXid, first.VersionXid, second.VersionXid])).IsTrue();
@@ -1488,6 +1729,18 @@ public sealed class OpenUsdDeclaredClosureTests
     }
 
     [Test]
+    public async Task DeclaredRootMustIdentifyTheSoleCapturedRootLayer()
+    {
+        var root = Version("root.usda", "root", "RootLayer");
+        var alternate = Version("alternate.usda", "alternate", "Texture");
+        await Assert.That(OpenUsdDeclaredClosure.Plan(null, [root, alternate]).Single().VersionXid).IsEqualTo(root.VersionXid);
+        var failure = await Assert.That(() => OpenUsdDeclaredClosure.Plan("alternate.usda", [root, alternate]))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Message).Contains("rootlayer");
+    }
+
+    [Test]
     public async Task ADeclaredRootCannotDisambiguateMultipleCapturedRootLayers()
     {
         var root = Version("root.usda", "root", "RootLayer");
@@ -1515,7 +1768,7 @@ public sealed class OpenUsdDeclaredClosureTests
         var root = Version("root.usda", "root", "RootLayer", "texture.usdz[image.png]");
         OpenUsdArtifactVersion[] inventory = nonPackage ? [root, Version("texture.usdz", "not-a-package", "Texture")] : [root];
         var error = await Assert.That(() => OpenUsdDeclaredClosure.Plan("root.usda", inventory)).Throws<FederationException>();
-        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(error!.Code).IsEqualTo(nonPackage ? FederationErrorCode.InvalidPackage : FederationErrorCode.Unavailable);
     }
 
     [Test]
@@ -1643,7 +1896,8 @@ public sealed class OpenUsdDeclaredClosureTests
         (FederationDocument Root, FederationDocument Child)? scene = null, string? rootIdentifier = null,
         string? defaultVersion = null, string? metaFault = null, bool useModeledUrl = false,
         string? rootContentType = null, bool localBytesForExternal = false, bool omitExternalUrl = false,
-        bool changeChildMetadata = false, bool immutable = false, string? externalDescriptorFault = null) : IFederationReadSource
+        bool changeChildMetadata = false, bool immutable = false, string? externalDescriptorFault = null,
+        bool ociDigest = false) : IFederationReadSource
     {
         internal const string RootResource = "/usdassetgroups/site/usdassets/root";
         internal const string Root = RootResource + "/versions/1";
@@ -1703,7 +1957,7 @@ public sealed class OpenUsdDeclaredClosureTests
                 (FederationOperation.Entity, Root) when packagedChild is not null =>
                     FederationReadResult.FromMetadata(Root, Context, RegistryJson.Parse("""
                         {"xid":"/usdassetgroups/site/usdassets/root/versions/1","versionid":"1","assetidentifier":"root.usda",
-                          "assetkind":"RootLayer","dependson":["pkg.usdz[scene.usda]"]}
+                          "assetkind":"RootLayer","dependson":["pkg.usdz"]}
                         """).RootElement),
                 (FederationOperation.Entity, Child) when packagedChild is not null =>
                     FederationReadResult.FromMetadata(Child, Context, RegistryJson.Parse($$"""
@@ -1752,7 +2006,9 @@ public sealed class OpenUsdDeclaredClosureTests
                         writer.WriteNumber("size", 5);
                         if (externalDescriptorFault != "size-without-digest")
                         {
-                            writer.WriteString("sha256", Hex(SHA256.HashData("child"u8)));
+                            var hash = Hex(SHA256.HashData("child"u8));
+                            if (ociDigest) { writer.WriteString("digest", "sha256:" + hash); }
+                            else { writer.WriteString("sha256", hash); }
                         }
                         writer.WriteEndObject();
                     }).RootElement),

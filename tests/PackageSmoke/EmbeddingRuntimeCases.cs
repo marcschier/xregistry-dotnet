@@ -23,8 +23,8 @@ namespace EmbeddingConsumer;
 internal static class EmbeddingRuntimeCases
 {
     private const string BinaryHex = "00FF0D0A0180007B2278223A317DFE";
-    private const string Offline = "sha256:c937f902c54ca9c63e510bab3b4ec07ec3775ad338ac030ac93d916a736efba6";
-    private const string Linked = "sha256:dff871378d2678ee851fb7d97bae5a6b69b05c3d668f224a2f97127e8e8dee88";
+    private const string Offline = "sha256:e614a981e2c52d9e4cb40b7765ee5c59333b3efa34094911dd08ec0bf76aa118";
+    private const string Linked = "sha256:dde0a57e2af30a9cb7d068e0053b7f7ac4f713b1cc98772a5dbcc5e704a13eb4";
 
     internal static async Task RunAsync(EmbeddingReport report, string fixtures, string work, RegistryModel model)
     {
@@ -266,7 +266,7 @@ internal static class EmbeddingRuntimeCases
         const string thingId = "urn:example:pump";
         const string family = "example.pump.pressure";
         const string endpoint = "https://views.example.test";
-        var view = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:pump","title":"Pump","events":{"pressure":{"data":{"type":"number"}}}}"""u8.ToArray();
+        var view = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:pump","version":{"instance":"1.0.0"},"title":"Pump","events":{"pressure":{"data":{"type":"number"}}}}"""u8.ToArray();
         var contract = RegistryJson.Parse("""{"envelope":"number","meaning":"pump pressure"}""");
         var closure = "sha256:" + new string('a', 64);
         var model = WotRegistryProfiles.Compile(WotVersionProfile.SemVer);
@@ -315,15 +315,22 @@ internal static class EmbeddingRuntimeCases
         var query = WotCloudEventSourceQuery.ParseSource(
             WotCloudEventSourceQuery.EncodeSource("urn:example:events", thingId, version.VersionId!.Value));
         var resolved = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, collection, query).ConfigureAwait(false);
+        const string describedBy = endpoint + "/descriptorgroups/devices/descriptors/pump/versions/1";
+        var documentUrl = endpoint + version.ToXid();
+        var descriptor = new FederationDocument(Encoding.UTF8.GetBytes($$$$"""
+            {"thingdescription":{"pump":{"url":"{{{{documentUrl}}}}","affordanceselector":"/events/pressure"}}}
+            """), "application/json");
         var envelope = await WotRegistryResolver.PrepareStructuredCloudEventAsync(
-            resolved, "urn:example:events", "#/events/pressure", "event-1", assignment.Type, RegistryJson.Parse("42")).ConfigureAwait(false);
+            resolved, "urn:example:events", "pressure", "event-1", assignment.Type, describedBy, RegistryJson.Parse("42")).ConfigureAwait(false);
         var wireEvent = RegistryJson.Parse(envelope.RootElement.GetRawText());
         var wire = wireEvent.RootElement;
-        var selected = await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(source, collection, wireEvent)
-            .ConfigureAwait(false);
+        var selected = await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(wireEvent,
+            (uri, _) => ValueTask.FromResult<FederationDocument?>(uri.OriginalString == describedBy ? descriptor :
+                uri.OriginalString == documentUrl ? resolved.Document : null)).ConfigureAwait(false);
         Program.Require(wire.GetProperty("type").GetString() == family + ".v1" &&
-            selected.ContainingDocument.Version.VersionId == version.VersionId.Value &&
-            selected.Value.GetProperty("data").GetProperty("type").GetString() == "number",
+            wire.GetProperty("describedby").GetString() == describedBy && selected.DescriptorUrl.AbsoluteUri == describedBy &&
+            resolved.Version.VersionId == version.VersionId.Value &&
+            selected.Affordance!.Value.GetProperty("data").GetProperty("type").GetString() == "number",
             "structured event selected the retained WoT Version and affordance");
         report.RuntimeEvidence["wotRetainedContractRevision"] = assignment.Revision;
         report.RuntimeEvidence["wotRetainedViewBytes"] = buffer.Length;
@@ -354,7 +361,10 @@ internal static class EmbeddingRuntimeCases
                 "properties":{"reading":{"@type":"js:NumberSchema","minimum":{{{{minimum}}}}}}}
                 """);
             using var input = new MemoryStream(body, writable: false);
-            await engine.ExecuteAsync(new(RegistryAction.Replace, path) { Document = input, ContentType = "application/json" },
+            await engine.ExecuteAsync(new(RegistryAction.Replace, path)
+            {
+                Document = input, ContentType = "application/tm+json", Metadata = RegistryJson.Parse("""{"wotid":"urn:example:meter"}""")
+            },
                 writer).ConfigureAwait(false);
             documents.Add(path.ToXid(), new(body, documentBase: endpoint + path.EscapedPath));
         }
@@ -631,7 +641,7 @@ internal static class EmbeddingRuntimeCases
             }
             var start = host.HttpRequests;
             var budget = ReadBudget();
-            var endpoint = new Uri(host.Origin, "/registry/");
+            var endpoint = new Uri(host.Origin, "/registry");
             var description = CatalogDescription.Parse(System.Text.Encoding.UTF8.GetBytes(RegistryJson.Create(json =>
             {
                 json.WriteStartObject();
@@ -685,7 +695,7 @@ internal static class EmbeddingRuntimeCases
             report.RuntimeEvidence["federationHttpRequests"] = host.HttpRequests - start;
             report.RuntimeEvidence["federationDocumentBytes"] = result.Document.Length;
             var beforeRejected = host.HttpRequests;
-            await ExpectFederationAsync(() => HttpFederationReadSource.OpenAsync(new Uri(host.Origin, "/registry/"),
+            await ExpectFederationAsync(() => HttpFederationReadSource.OpenAsync(endpoint,
                 host.TransportOptions("reader"), new HttpFederationReadOptions { RequireImmutableSnapshot = true }).AsTask(),
                 FederationErrorCode.UnsupportedOperation).ConfigureAwait(false);
             Program.Require(host.HttpRequests == beforeRejected, "immutable live-HTTP requirements fail before dispatch");
@@ -725,7 +735,7 @@ internal static class EmbeddingRuntimeCases
                 Program.Require(version.StatusCode == HttpStatusCode.Created && input.CanRead, "escaped explicit Version creation");
             }
             var before = host.HttpRequests;
-            using var source = await HttpFederationReadSource.OpenAsync(new Uri(host.Origin, "/registry/"),
+            using var source = await HttpFederationReadSource.OpenAsync(new Uri(host.Origin, "/registry"),
                 host.TransportOptions("reader"), new HttpFederationReadOptions
                 {
                     Limits = ReadBudget().Limits, Timeout = TimeSpan.FromSeconds(30)

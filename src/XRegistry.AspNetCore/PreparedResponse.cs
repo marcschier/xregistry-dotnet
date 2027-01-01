@@ -34,8 +34,8 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
     }
 
     internal static async ValueTask<PreparedResponse> CreateAsync(RegistryResult result, IRegistryHostBackend engine,
-        Uri publicRoot, CancellationToken cancellationToken, Uri? publicationContextUri = null, bool documentView = false,
-        bool restrictDocumentWrites = false, DescriptorBundleNegotiation? descriptor = null, string? interactionId = null,
+        Uri publicRoot, RegistryAction action, CancellationToken cancellationToken, Uri? publicationContextUri = null, bool documentView = false,
+        bool restrictDocumentWrites = false, DescriptorBundleNegotiation? descriptor = null,
         bool descriptorAliasRead = false, HttpRequest? documentValidatorRequest = null)
     {
         var headers = RootHeaders(publicRoot);
@@ -43,6 +43,9 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         {
             RegistryResultKind.Success => StatusCodes.Status200OK,
             RegistryResultKind.Created => StatusCodes.Status201Created,
+            // Retention can remove the written Version before it acquires a response representation.
+            RegistryResultKind.NoContent when result.Path.Kind == RegistryPathKind.Version &&
+                action is RegistryAction.Replace or RegistryAction.Patch or RegistryAction.Post => StatusCodes.Status200OK,
             RegistryResultKind.NoContent => StatusCodes.Status204NoContent,
             RegistryResultKind.SeeOther => StatusCodes.Status303SeeOther,
             _ => throw new InvalidOperationException("The engine returned an unknown result kind.")
@@ -78,6 +81,10 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         if (result.IsDocument)
         {
             HeaderMetadata.Encode(result, headers, engine.Limits.MaxHeaderBytes);
+            if (result.ResourceDefinition?.HasDocument == true && headers.TryGetValue("xRegistry-self", out var self))
+            {
+                headers["xRegistry-detailsurl"] = self + "$details";
+            }
             headers["Content-Disposition"] = new ContentDispositionHeaderValue("attachment")
             {
                 FileName = result.Path.ResourceId!.Value
@@ -104,6 +111,11 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
                 body = new byte[document.Length];
                 using var input = document.OpenRead();
                 await input.ReadExactlyAsync(body, cancellationToken).ConfigureAwait(false);
+                if (result.WotRevisions is [var revision] && result.DocumentVersion?.ToXid() == revision.VersionXid)
+                {
+                    var digest = Convert.FromHexString(revision.DocumentDigest["sha256:".Length..]);
+                    headers["Content-Digest"] = "sha-256=:" + Convert.ToBase64String(digest) + ":";
+                }
                 if (documentValidatorRequest is not null && status == StatusCodes.Status200OK)
                 {
                     ApplyDocumentValidator(documentValidatorRequest, result.Path, headers, body, cancellationToken);
@@ -112,6 +124,19 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         }
         else if (result.Metadata is { } metadata)
         {
+            if (result.PrunedMetadata is { } pruned)
+            {
+                foreach (var member in pruned.RootElement.EnumerateObject())
+                {
+                    var text = member.Value.ValueKind == JsonValueKind.String ? member.Value.GetString()! : member.Value.GetRawText();
+                    if (!RegistryHeaderEncoding.TryEncode(text, engine.Limits.MaxHeaderBytes, out var encoded))
+                    {
+                        throw RegistryEndpointRouteBuilderExtensions.Error("too_large", result.Path.EscapedPath,
+                            "A pruned attribute exceeds the response header byte budget.");
+                    }
+                    headers.Add("xRegistry-" + member.Name, encoded);
+                }
+            }
             headers["Content-Type"] = "application/json; charset=utf-8";
             if (descriptorAliasRead) { headers["Cache-Control"] = "private, no-store"; }
             if (descriptor is { Authorize: not null } && !descriptorRead && DescriptorBundle.IsDescriptorMetadata(result))
@@ -209,7 +234,6 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
             }
 
             headers[name] = value;
-            headers["xRegistry-xregcorrelationid"] = value;
         }
 
         if (result.Page is { } page)
@@ -265,12 +289,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
             }
         }
 
-        var headerBytes = ValidateHeaders(headers, engine.Limits.MaxHeaderBytes);
-        if (result.CorrelationId is null && interactionId is not null &&
-            headerBytes + TransactionHeader.Length + interactionId.Length + 4 <= engine.Limits.MaxHeaderBytes)
-        {
-            headers[TransactionHeader] = interactionId;
-        }
+        ValidateHeaders(headers, engine.Limits.MaxHeaderBytes);
         cancellationToken.ThrowIfCancellationRequested();
         return new(status, headers, body)
         {
@@ -324,7 +343,8 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
             "byte_limit" or "node_limit" or "depth_limit" or "number_limit" or "event_limit" => "too_large",
             "malformed_path" => "bad_request",
             "version-mismatch" => "mismatched_id",
-            "invalid-version" or "invalid-line" => "invalid_attribute",
+            "invalid-version" or "invalid-line" or "invalid-floor" or "inconsistent-publication" or
+                "version-exhausted" => "invalid_attribute",
             _ => diagnostic.Code
         };
         if (!ProblemDisclosure.ValidCode(code))
@@ -337,7 +357,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         {
             "not_found" or "api_not_found" => StatusCodes.Status404NotFound,
             "cursor_expired" => StatusCodes.Status410Gone,
-            "action_not_supported" or "details_required" => StatusCodes.Status405MethodNotAllowed,
+            "action_not_supported" or "view_required" => StatusCodes.Status405MethodNotAllowed,
             "unauthorized" => StatusCodes.Status401Unauthorized,
             "forbidden" => StatusCodes.Status403Forbidden,
             "not_acceptable" => StatusCodes.Status406NotAcceptable,
@@ -384,7 +404,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         var required = definition is null ? [] : ProblemCatalog.ArgumentNames(definition);
         if (required.Contains("error_detail", StringComparer.Ordinal))
         {
-            substitutions.TryAdd("error_detail", ProblemDisclosure.Detail(diagnostic.Message));
+            substitutions.TryAdd("error_detail", diagnostic.Message);
         }
 
         var used = substitutions.Where(pair => required.Contains(pair.Key, StringComparer.Ordinal))
@@ -528,7 +548,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
 
     private static Dictionary<string, string> RootHeaders(Uri root) => new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Link"] = "<" + root.AbsoluteUri.TrimEnd('/') + ">;rel=xregistry-root"
+        ["Link"] = "<" + (root.AbsolutePath == "/" ? root.AbsoluteUri : root.AbsoluteUri.TrimEnd('/')) + ">;rel=xregistry-root"
     };
 
     private static byte[] Encode(string json, int maximum)

@@ -20,9 +20,10 @@ public class RegistryCapabilityTests
             new KeyValuePair<string, string?>("inline", "capabilities"))).Metadata!.RootElement;
 
         await Assert.That(standalone.EnumerateObject().Select(static item => item.Name))
-            .IsEquivalentTo(["available", "compatibilities", "flags", "formats", "ignores", "mutable",
+            .IsEquivalentTo(["available", "compatibilities", "events", "flags", "formats", "ignores", "mutable",
                 "pagination", "shortself", "specversions", "versionmodes"], StringComparer.Ordinal);
         await Assert.That(standalone.GetProperty("compatibilities").EnumerateObject()).IsEmpty();
+        await Assert.That(standalone.GetProperty("events").EnumerateObject()).IsEmpty();
         await Assert.That(standalone.GetProperty("formats").EnumerateArray()).IsEmpty();
         await Assert.That(standalone.GetProperty("mutable").EnumerateArray()).IsEmpty();
         await Assert.That(standalone.GetProperty("pagination").GetBoolean()).IsFalse();
@@ -127,6 +128,41 @@ public class RegistryCapabilityTests
     }
 
     [Test]
+    [Arguments("{}")]
+    [Arguments("""{"formats":[]}""")]
+    public async Task ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog(string body)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "replacement",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(Model)),
+            AllowCapabilityUpdates = true,
+            ResourceValidator = new BuiltInRegistryResourceValidator()
+        };
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        var before = (await Send(engine, RegistryAction.Read, "/capabilities")).Metadata!.RootElement;
+        await Assert.That(before.GetProperty("formats").GetArrayLength()).IsGreaterThan(0);
+        await Send(engine, RegistryAction.Replace, "/capabilities", body);
+        var reopened = new RegistryEngine(options, store, new PermitPolicy());
+        var caps = (await Send(reopened, RegistryAction.Read, "/capabilities")).Metadata!.RootElement;
+        var available = caps.GetProperty("available");
+        await Assert.That(available.EnumerateObject().Select(p => p.Name))
+            .IsEquivalentTo(["capabilities", "entities", "model"], StringComparer.Ordinal);
+        await Assert.That(available.GetProperty("capabilities").GetProperty("mutable").GetBoolean()).IsFalse();
+        await Assert.That(available.GetProperty("entities").GetProperty("mutable").GetBoolean()).IsTrue();
+        await Assert.That(available.GetProperty("model").GetProperty("mutable").GetBoolean()).IsFalse();
+        foreach (var name in new[] { "flags", "formats", "ignores" })
+        {
+            await Assert.That(caps.GetProperty(name).GetArrayLength()).IsEqualTo(0);
+        }
+        await Assert.That(caps.GetProperty("compatibilities").EnumerateObject()).IsEmpty();
+        await ExpectCode(() => Send(reopened, RegistryAction.Patch, "/capabilities", "{}"), "readonly");
+        await ExpectCode(() => Send(reopened, RegistryAction.Read, "/modelsource"), "not_available");
+    }
+
+    [Test]
     public async Task CapabilityPatchReplacesWholeMembersAndPutResetsOmittedDefaults()
     {
         var engine = MutableEngine();
@@ -139,7 +175,7 @@ public class RegistryCapabilityTests
         await Assert.That(caps.GetProperty("specversions").EnumerateArray().Select(static item => item.GetString()!))
             .IsEquivalentTo(["1.0-rc4"], StringComparer.Ordinal);
         await Assert.That(caps.GetProperty("flags").EnumerateArray().Select(static item => item.GetString()!))
-            .IsEquivalentTo(["binary", "collections", "doc", "epoch", "filter", "ignore", "inline",
+            .IsEquivalentTo(["binary", "collections", "epoch", "filter", "ignore", "inline",
                 "setdefaultversionid", "sort", "specversion"], StringComparer.Ordinal);
     }
 
@@ -208,8 +244,15 @@ public class RegistryCapabilityTests
     [Test]
     [Arguments("""{"flags":["filter","*"]}""", "capability_wildcard")]
     [Arguments("""{"flags":["invented"]}""", "capability_value")]
+    [Arguments("""{"formats":["unoffered/1"]}""", "capability_error")]
+    [Arguments("""{"formats":[2]}""", "capability_value")]
     [Arguments("""{"flags":["filter","FILTER"]}""", "capability_value")]
+    [Arguments("""{"flags":["ſort"]}""", "capability_value")]
+    [Arguments("""{"versionmodes":["manual","ſemver"]}""", "capability_value")]
+    [Arguments("""{"ignores":["defaultversionsticKy"]}""", "capability_value")]
     [Arguments("""{"pagination":"false"}""", "capability_value")]
+    [Arguments("""{"events":true}""", "capability_value")]
+    [Arguments("""{"events":{"delivery":"http"}}""", "capability_value")]
     [Arguments("""{"available":{"entities":{"mutable":true},"model":{"mutable":false}}}""", "capability_missing_value")]
     [Arguments("""{"available":{"capabilities":{"mutable":true},"model":{"mutable":false}}}""", "capability_missing_value")]
     [Arguments("""{"available":{"capabilities":{"mutable":true},"entities":{"mutable":true}}}""", "capability_missing_value")]
@@ -240,7 +283,7 @@ public class RegistryCapabilityTests
         var events = (await engine.ReadEventBatchesAsync(Writer())).Single().Events.RootElement.EnumerateArray().ToArray();
         await Assert.That(events.Count(static item => item.GetProperty("type").GetString() == "io.xregistry.capabilities.updated")).IsEqualTo(1);
         await Assert.That(events.Count(static item => item.GetProperty("type").GetString() == "io.xregistry.registry.updated")).IsEqualTo(1);
-        await Assert.That(events.All(item => item.GetProperty("xregcorrelationid").GetString() == accepted.CorrelationId)).IsTrue();
+        await Assert.That(events.All(item => item.GetProperty("xregtxid").GetString() == accepted.CorrelationId)).IsTrue();
         await Assert.That(events.Single(static item => item.GetProperty("type").GetString() == "io.xregistry.capabilities.updated")
             .GetProperty("data").GetProperty("changed").EnumerateArray().Select(static item => item.GetString()!).ToArray())
             .IsEquivalentTo(["flags", "pagination"], StringComparer.Ordinal);
@@ -287,6 +330,8 @@ public class RegistryCapabilityTests
             .IsEquivalentTo(enabled.EnumerateObject().Select(static member => member.Name), StringComparer.Ordinal);
         await Assert.That(offered.GetProperty("shortself").GetRawText())
             .IsEqualTo("""{"type":"boolean","enum":[false]}""");
+        await Assert.That(offered.GetProperty("events").GetRawText())
+            .IsEqualTo("""{"type":"object","attributes":{}}""");
         await Assert.That(offered.GetProperty("specversions").GetRawText())
             .IsEqualTo("""{"type":"array","item":{"type":"string"},"enum":["1.0-rc4"]}""");
         await Assert.That(offered.GetProperty("compatibilities").GetRawText()).IsEqualTo(
@@ -309,9 +354,10 @@ public class RegistryCapabilityTests
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/capabilities", """
             {"available":{"capabilities":{"mutable":true},"entities":{"mutable":true},"model":{"mutable":true}}}
             """), "capability_error");
-        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/capabilities", """
+        await Send(engine, RegistryAction.Patch, "/capabilities", """
             {"available":{"capabilities":{"mutable":false},"entities":{"mutable":true},"model":{"mutable":false}}}
-            """), "capability_error");
+            """);
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/capabilities", "{}"), "readonly");
     }
 
     [Test]
@@ -552,6 +598,7 @@ public class RegistryCapabilityTests
     [Arguments("""{"compatibilities":{"z*":["backward"]}}""")]
     [Arguments("""{"compatibilities":{"a?c":["forward"]}}""")]
     [Arguments("""{"compatibilities":{"abc":["full"]}}""")]
+    [Arguments("""{"compatibilities":{"abc":["bacKward"]}}""")]
     [Arguments("""{"compatibilities":{"xyz":["backward"]}}""")]
     public async Task UnsupportedOfferedCompatibilityCombinationsRejectWithoutChangingTheProfile(string body)
     {

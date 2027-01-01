@@ -108,23 +108,23 @@ public sealed class RegistryQuerySelection
             var prefix = "";
             if (collection.Kind == RegistryPathKind.GroupCollection)
             {
-                clauses.Add(_model.Groups[entity.GroupType!].Singular + "id=" + entity.GroupId!.Value);
+                clauses.Add(_model.Groups[entity.GroupType!].Singular + "id=" + IdLiteral(entity.GroupId!.Value));
                 prefix = entity.ResourceType + ".";
             }
 
             if (entity.ResourceId is not null && collection.Kind != RegistryPathKind.VersionCollection)
             {
                 var definition = _model.Groups[entity.GroupType!].Resources[entity.ResourceType!];
-                clauses.Add(prefix + definition.Singular + "id=" + entity.ResourceId.Value);
+                clauses.Add(prefix + definition.Singular + "id=" + IdLiteral(entity.ResourceId.Value));
                 prefix += "versions.";
             }
 
             if (entity.VersionId is not null)
             {
-                clauses.Add(prefix + "versionid=" + entity.VersionId.Value);
+                clauses.Add(prefix + "versionid=" + IdLiteral(entity.VersionId.Value));
             }
 
-            var filter = "filter=" + Uri.EscapeDataString(string.Join(',', clauses));
+            var filter = "filter=" + string.Join(',', clauses.Select(Uri.EscapeDataString));
             characters = checked(characters + filter.Length + (filters.Count == 0 ? 0 : 1));
             if (characters > _budget.Limits.MaxQueryCharacters)
             {
@@ -140,6 +140,9 @@ public sealed class RegistryQuerySelection
         }
 
         return url + "?" + string.Join('&', filters.Distinct(StringComparer.Ordinal));
+
+        // String comparisons fold case, but only lowercase null denotes an absent attribute.
+        static string IdLiteral(string id) => id == "null" ? "NULL" : id;
     }
 
     internal static bool Matches(string key, HashSet<string>? leaves, RegistryQueryBudget budget)

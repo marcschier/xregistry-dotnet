@@ -73,7 +73,7 @@ internal static class MqttDeploymentRequest
         DeploymentRequest.RequireOnly(envelope, "profile", "operation", "arguments");
         if (DeploymentRequest.Text(envelope, "profile") != Profile)
         {
-            throw new RegistryException(new("unsupported_operation", "/profile", "The deployment profile is not xreg-deploy/1."));
+            throw new RegistryException(new("invalid_request", "/profile", "The deployment profile is not xreg-deploy/1."));
         }
         var operation = DeploymentRequest.Text(envelope, "operation");
         var arguments = DeploymentRequest.Required(envelope, "arguments");
@@ -102,5 +102,6 @@ internal static class MqttDeploymentRequest
         requestTopic != replyTopic && CatalogBindingSyntax.IsMqttTopicName(requestTopic) &&
         CatalogBindingSyntax.IsMqttTopicName(replyTopic) && request.Topic == requestTopic && request.ResponseTopic == replyTopic &&
         request.QualityOfService == 1 && !request.Retain && request.CorrelationData.Length == 16 &&
-        request.MessageExpiryInterval is > 0 && request.ContentType == "application/json" && request.PayloadFormatIndicator == 1;
+        request.MessageExpiryInterval is > 0 && request.ContentType == "application/json" && request.PayloadFormatIndicator == 1 &&
+        !request.UserProperties.Any(static property => property.Key is "__protVer" or "__stat" or "xregtxid");
 }

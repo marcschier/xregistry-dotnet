@@ -87,19 +87,25 @@ public sealed partial class FileDocumentTreeReader
 
     internal static void VerifyWindowsName(SafeFileHandle handle, string path)
     {
-        if (!WindowsNameMatches(handle, path))
-        {
-            throw FileRegistryLocation.Denied("A short-name or case alias cannot select a different canonical File path.");
-        }
-    }
-
-    internal static bool WindowsNameMatches(SafeFileHandle handle, string path)
-    {
         var actual = CanonicalWindowsName(handle);
         var expected = Path.TrimEndingDirectorySeparator(path);
-        return actual.Length == expected.Length && actual.AsSpan(2).SequenceEqual(expected.AsSpan(2)) &&
-            actual.AsSpan(0, 2).Equals(expected.AsSpan(0, 2), StringComparison.OrdinalIgnoreCase);
+        if (WindowsNameMatches(actual, expected)) { return; }
+        // Normalization classifies a rejected spelling; it never selects a path.
+        if (actual.AsSpan(0, 2).Equals(expected.AsSpan(0, 2), StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(actual[2..].Normalize(), expected[2..].Normalize(), StringComparison.Ordinal))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The opened File object's directory entry does not match the stored Unicode spelling.");
+        }
+        throw FileRegistryLocation.Denied("A short-name or case alias cannot select a different canonical File path.");
     }
+
+    internal static bool WindowsNameMatches(SafeFileHandle handle, string path) =>
+        WindowsNameMatches(CanonicalWindowsName(handle), Path.TrimEndingDirectorySeparator(path));
+
+    private static bool WindowsNameMatches(string actual, string expected) =>
+        actual.Length == expected.Length && actual.AsSpan(2).SequenceEqual(expected.AsSpan(2)) &&
+        actual.AsSpan(0, 2).Equals(expected.AsSpan(0, 2), StringComparison.OrdinalIgnoreCase);
 
     internal static unsafe string CanonicalWindowsName(SafeFileHandle handle)
     {

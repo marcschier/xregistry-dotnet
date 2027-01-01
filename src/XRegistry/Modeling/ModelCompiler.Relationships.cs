@@ -225,6 +225,11 @@ internal static partial class ModelCompiler
                     accepted.Add(value);
                 }
                 values = accepted.ToArray();
+                if (definition.Strict && definition.EnumValues.Count > 0 &&
+                    definition.EnumValues.All(value => ConstraintContains(values, value, chargeWork, cancellationToken)))
+                {
+                    throw Diagnostics.Error("model_error", at + "/enum", "A constraint must narrow the strict attribute enumeration.");
+                }
             }
 
             var effectiveDefault = HasValue(defaultValue) ? defaultValue : definition.DefaultValue;

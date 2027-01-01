@@ -79,6 +79,42 @@ public sealed class HttpsDeploymentClientTests
         new("stage", s_target, DeploymentMode.Create, null, 0, 64, DateTimeOffset.UnixEpoch);
 
     [Test]
+    [Arguments("http://example.test/deployment")]
+    [Arguments("https://user@example.test/deployment")]
+    [Arguments("https://@example.test/deployment")]
+    [Arguments("https://example.test/deployment?")]
+    [Arguments("https://example.test/deployment#")]
+    public async Task ConfiguredDeploymentBaseRejectsInvalidComponentsBeforeDispatch(string endpoint)
+    {
+        var handler = new ScriptedHandler();
+        using var http = new HttpClient(handler);
+        await Assert.That(() => new HttpsDeploymentClient(new Uri(endpoint), null, new(), 128, TimeSpan.FromSeconds(10), http))
+            .Throws<ArgumentException>();
+        await Assert.That(handler.Requests).IsEmpty();
+    }
+
+    [Test]
+    public async Task TransientInspectionIsRetryableWithoutBeginningAnUpload()
+    {
+        var directory = Directory.CreateTempSubdirectory("deployment-retryable-");
+        try
+        {
+            var handler = new ScriptedHandler(_ => Reply(HttpStatusCode.OK, LimitsJson),
+                _ => Reply(HttpStatusCode.ServiceUnavailable, """{"error":{"code":"unavailable"}}"""));
+            using var runner = new HttpsDeploymentSender(() => Client(handler), directory.FullName, "grant",
+                static (_, _, _) => false);
+            var mapping = HttpsDeploymentMapping.FromCapturedVersion("one", s_target, s_target,
+                new Dictionary<string, System.Text.Json.JsonElement>(), null, null, _ => ValueTask.FromResult(true), true, true);
+            var item = (await runner.RunAsync([mapping])).Items.Single();
+            await Assert.That(item.Status).IsEqualTo(HttpsDeploymentSyncStatus.Retryable);
+            await Assert.That(item.RejectionCode).IsEqualTo("unavailable");
+            await Assert.That(item.Write).IsNull();
+            await Assert.That(handler.Requests.Count).IsEqualTo(2);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Test]
     public async Task NativeCommitRechecksSourceAtDispatchBeforeRetainingAttempt()
     {
         var allowed = true;
@@ -443,7 +479,10 @@ public sealed class HttpsDeploymentClientTests
     }
 
     [Test]
-    public async Task IndeterminateCommitCannotBeDispatchedAgainUsingTheSameCompletedUpload()
+    [Arguments(null)]
+    [Arguments("integrity_error")]
+    [Arguments("validation_error")]
+    public async Task FailedCommitCannotBeDispatchedAgainUsingTheSameCompletedUpload(string? definitiveError)
     {
         var handler = new ScriptedHandler(
             _ => Reply(HttpStatusCode.OK, LimitsJson),
@@ -451,7 +490,8 @@ public sealed class HttpsDeploymentClientTests
                 {"target":"{{Target}}","state":"version_absent","mode":"create","readableFields":[],"writableFields":[],
                  "token":"fresh","expires":"2026-11-26T14:00:00Z","stateMarker":"m"}
                 """),
-            _ => throw new HttpRequestException("Commit response lost."));
+            _ => definitiveError is null ? throw new HttpRequestException("Commit response lost.") :
+                Reply(HttpStatusCode.UnprocessableEntity, $$$"""{"error":{"code":"{{{definitiveError}}}"}}"""));
         using var client = Client(handler);
         await client.SendAsync(new DeploymentRequest.Limits());
         var upload = (HttpsDeploymentUpload.Complete)await client.UploadAsync(s_stage, document: null);
@@ -466,7 +506,15 @@ public sealed class HttpsDeploymentClientTests
                 return ValueTask.CompletedTask;
             });
 
-        await Assert.That(async () => await Commit()).Throws<DeploymentCommitIndeterminateException>();
+        if (definitiveError is null)
+        {
+            await Assert.That(async () => await Commit()).Throws<DeploymentCommitIndeterminateException>();
+        }
+        else
+        {
+            var sent = (HttpsDeploymentCommit.Sent)await Commit();
+            await Assert.That((sent.Reply as HttpsDeploymentReply.Error)?.Code).IsEqualTo(definitiveError);
+        }
         var retry = await Assert.That(async () => await Commit()).Throws<RegistryException>();
         await Assert.That(retry!.Diagnostic.Code).IsEqualTo("invalid_deployment_exchange");
         await Assert.That(attempts).IsEqualTo(1);

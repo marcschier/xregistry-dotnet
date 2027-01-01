@@ -82,7 +82,8 @@ public static class ApiRegistryDocumentAcquirer
         budget ??= new();
         var reads = new CapturedFederationReadScope(source, budget, cancellationToken);
         RequireApi(reads, request);
-        return await AcquireVersionAsync(reads, request, budget, resolveExternal, cancellationToken).ConfigureAwait(false);
+        var acquired = await AcquireVersionAsync(reads, request, budget, resolveExternal, cancellationToken).ConfigureAwait(false);
+        return Admit(acquired, reads, budget, cancellationToken);
     }
 
     /// <summary>Captures a Resource's Core default and acquires that exact Version from the same source.</summary>
@@ -144,7 +145,23 @@ public static class ApiRegistryDocumentAcquirer
                     "The API alias target changed during acquisition.");
             }
         }
+        return Admit(acquired, reads, budget, cancellationToken);
+    }
+
+    private static ApiAcquiredDocument Admit(ApiAcquiredDocument acquired, CapturedFederationReadScope reads,
+        FederationReadBudget budget, CancellationToken cancellationToken)
+    {
         reads.Check();
+        if (budget.AcceptApiDocument is { } accept)
+        {
+            var accepted = accept(acquired, cancellationToken);
+            reads.Check();
+            if (!accepted)
+            {
+                throw new FederationException(FederationErrorCode.PolicyDenied,
+                    "The consumer did not approve the acquired API description.");
+            }
+        }
         return acquired;
     }
 

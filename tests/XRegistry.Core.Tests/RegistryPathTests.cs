@@ -69,19 +69,42 @@ public class RegistryPathTests
     }
 
     [Test]
-    [Arguments("/$details", "bad_details")]
+    [Arguments("/$details$bare", "bad_request")]
+    [Arguments("/groups$doc/G", "bad_request")]
+    [Arguments("/groups/G$unknown", "bad_view")]
     [Arguments("/groups/G/resources/R%24details", "malformed_id")]
     [Arguments("/groups/G/resources/R%24details$details", "malformed_id")]
-    [Arguments("/model$details", "bad_details")]
-    [Arguments("/capabilitiesoffered$details", "bad_details")]
-    [Arguments("/groups/G$details", "bad_details")]
-    [Arguments("/groups$details", "bad_details")]
-    [Arguments("/groups/G/resources$details", "bad_details")]
-    [Arguments("/groups/G/resources/R/meta$details", "bad_details")]
-    [Arguments("/groups/G/resources/R/versions$details", "bad_details")]
+    [Arguments("/model$details", "bad_view")]
+    [Arguments("/capabilitiesoffered$details", "bad_view")]
     public async Task SeparatesDetailsSyntaxFromEncodedDollar(string path, string code)
     {
         await Assert.That(TestErrors.Capture(() => RegistryPath.Parse(path)).Code).IsEqualTo(code);
+    }
+
+    [Test]
+    public async Task DocumentLocatorCannotCollideWithDerivedExternalLocator()
+    {
+        var model = RegistryJson.Parse("""{"groups":{"sets":{"singular":"set","resources":{"documents":{"singular":"document"}}}}}""");
+        await Assert.That(TestErrors.Capture(() => RegistryModel.Compile(model)).Code).IsEqualTo("model_error");
+    }
+
+    [Test]
+    [Arguments("/", "$doc", RegistryView.Document)]
+    [Arguments("/groups", "$details", RegistryView.Details)]
+    [Arguments("/groups/G%3aid", "$bare", RegistryView.Bare)]
+    [Arguments("/groups/G/resources/R/meta", "$doc", RegistryView.Document)]
+    [Arguments("/groups/G/resources/R/versions", "$bare", RegistryView.Bare)]
+    [Arguments("/groups/G/resources/R/versions/V", "$details", RegistryView.Details)]
+    public async Task ViewSuffixIsSeparateFromEscapedIdentity(string target, string suffix, RegistryView expected)
+    {
+        var path = RegistryPath.Parse(target + suffix);
+        await Assert.That(path.View).IsEqualTo(expected);
+        await Assert.That(path.PathWithoutView).IsEqualTo(target);
+        await Assert.That(path.EscapedPath).IsEqualTo(target + suffix);
+        if (path.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.VersionCollection))
+        {
+            await Assert.That(path.ToXid()).IsEqualTo(target);
+        }
     }
 
     [Test]

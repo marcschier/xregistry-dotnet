@@ -88,7 +88,8 @@ public sealed class ProducerRegistryResult
 {
     internal ProducerRegistryResult(string selectedXid, JsonElement metadata, FederationDocument? document,
         JsonElement external, IEnumerable<FederationViewOrigin> origins, IEnumerable<FederationViewDependency> dependencies,
-        FederationViewDocumentSelection? documentSelection)
+        FederationViewDocumentSelection? documentSelection,
+        IReadOnlyDictionary<string, FederationViewOrigin> memberOrigins, JsonElement prunedMetadata = default)
     {
         SelectedXid = selectedXid;
         Metadata = metadata.ValueKind == JsonValueKind.Undefined ? default : metadata.Clone();
@@ -97,12 +98,16 @@ public sealed class ProducerRegistryResult
         Origins = Array.AsReadOnly(origins.ToArray());
         Dependencies = Array.AsReadOnly(dependencies.ToArray());
         DocumentSelection = documentSelection;
+        MemberOrigins = memberOrigins;
+        PrunedMetadata = prunedMetadata;
     }
 
     /// <summary>The selected logical entity or Version, not a mutable fallback selector.</summary>
     public string SelectedXid { get; }
     /// <summary>The Core HTTP metadata representation, without a binding envelope or provenance attributes.</summary>
     public JsonElement Metadata { get; }
+    /// <summary>Scalar attributes removed from the outermost Bare View entity, for binding headers.</summary>
+    public JsonElement PrunedMetadata { get; }
     /// <summary>Present exact bytes, including an empty Document.</summary>
     public FederationDocument? Document { get; }
     /// <summary>An unfetched descriptor, never interchangeable with empty Document bytes.</summary>
@@ -115,11 +120,15 @@ public sealed class ProducerRegistryResult
     public ReadOnlyCollection<FederationViewDependency> Dependencies { get; }
     /// <summary>The immediate source and its exact Version for acquired bytes or an external descriptor, if any.</summary>
     public FederationViewDocumentSelection? DocumentSelection { get; }
+    /// <summary>The winning metadata source for each returned entity XID, including nested collection members.</summary>
+    public IReadOnlyDictionary<string, FederationViewOrigin> MemberOrigins { get; }
 }
 
 /// <summary>Bounded request-scoped producer materialization over ordered, caller-authorized sources.</summary>
 /// <remarks>
 /// Ordinary Registry/Group metadata is first-source-wins; complete membership is composed.
+/// Each eligible source supplies at most one candidate per typed XID. The supported mapping
+/// preserves collection keys and identifiers; it does not remap multiple paths onto one path.
 /// Resources, Meta and every Version/Document remain one source unit. There is no catalog discovery,
 /// shared cache, immutable HTTP claim, native-view fallback, or concurrent reuse of a source session.
 /// Core API/document views and one-hop source-local aliases are materialized without changing origin meaning.
@@ -130,12 +139,13 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
     private static readonly RegistryJson s_capabilities = RegistryJson.Parse("""
         {"available":{"entities":{"mutable":false},"model":{"mutable":false},
         "modelsource":{"mutable":false},"capabilities":{"mutable":false}},
-        "flags":["binary","collections","doc","filter","inline","sort"],"pagination":false,"shortself":false,"specversions":["1.0-rc4"],
+        "flags":["binary","collections","filter","inline","sort"],"pagination":false,"shortself":false,"specversions":["1.0-rc4"],
         "federation":{"resolution":"producer"}}
         """);
     private readonly RegistryModel _model;
     private readonly string _publicRoot;
     private readonly string _registryId;
+    private readonly string? _registryUri;
     private readonly FederationReadBudget _budget;
     private readonly JsonElement _capabilities;
     private readonly Slot[] _slots;
@@ -150,7 +160,8 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
 
     /// <summary>Creates a finite operation; authorization must precede constructing its eligible source list.</summary>
     public ProducerRegistryView(RegistryModel model, Uri publicRoot, string registryId,
-        IReadOnlyList<FederationSourceRegistration> sources, FederationReadBudget? budget = null, JsonElement? capabilities = null)
+        IReadOnlyList<FederationSourceRegistration> sources, FederationReadBudget? budget = null, JsonElement? capabilities = null,
+        string? registryUri = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(publicRoot);
@@ -163,6 +174,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         _model = model;
         _publicRoot = rootIdentity.TrimEnd('/');
         _registryId = RegistryId.Parse(registryId).Value;
+        _registryUri = FederationSyntax.RegistryIdentity(registryUri);
         _budget = budget ?? new();
         _capabilities = capabilities?.Clone() ?? Capabilities;
         if (FederationCapabilities.GetResolutionOwner(_capabilities) != FederationResolutionOwner.Producer)
@@ -222,7 +234,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             Resource(path);
             var captured = options.Capture(_model, path);
             CheckCaptures(cancellationToken);
-            var result = captured.IsDefault && path.Kind != RegistryPathKind.Registry
+            var result = captured.IsDefault && path.Kind != RegistryPathKind.Registry && path.View != RegistryView.Bare
                 ? await ReadBaseAsync(path, cancellationToken).ConfigureAwait(false)
                 : await new Presentation(this, captured).ReadAsync(path, cancellationToken).ConfigureAwait(false);
             CheckCaptures(cancellationToken);
@@ -247,7 +259,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             }
             var target = LogicalPath(path);
             var collection = path.Kind is RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection;
-            var document = resource?.HasDocument == true && !path.IsDetails &&
+            var document = resource?.HasDocument == true && !path.HasView &&
                 path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version;
             var first = await _slots[0].GetAsync(cancellationToken).ConfigureAwait(false);
             if (collection) { await EnsureCollectionOwnerAsync(path, cancellationToken).ConfigureAwait(false); }
@@ -483,7 +495,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             if (parts.Length == 3)
             {
                 try { await source.ReadAsync(new(FederationOperation.Entity, "/" + parts[0] + "/" + parts[1]), token).ConfigureAwait(false); }
-                catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound) { continue; }
+                catch (FederationException exception) when (exception.IsTargetMiss) { continue; }
             }
             var result = await source.ReadAsync(new(FederationOperation.Collection, target), token).ConfigureAwait(false);
             foreach (var item in Complete(source, target, result))
@@ -494,7 +506,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
                     throw new FederationException(FederationErrorCode.Ambiguous, "The visible collection contains case-colliding identities.");
                 }
                 spellings[item.Key] = item.Key;
-                if (values.TryAdd(item.Key, item.Value) && parts.Length == 3)
+                if (values.TryAdd(item.Key, item.Value))
                 {
                     _owners.TryAdd(target + "/" + item.Key, source);
                 }
@@ -539,27 +551,41 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         foreach (var candidate in _slots)
         {
             var source = await candidate.GetAsync(token).ConfigureAwait(false);
+            FederationReadResult found;
             try
             {
-                var found = await source.ReadAsync(new(FederationOperation.Entity, owner), token).ConfigureAwait(false);
-                var entity = Entity(found);
-                CheckEntityIdentity(entity, PathFor(owner));
-                _owners.Add(owner, source);
-                return source;
+                found = await source.ReadAsync(new(FederationOperation.Entity, owner), token).ConfigureAwait(false);
             }
-            catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound) { }
+            catch (FederationException exception) when (exception.IsTargetMiss) { continue; }
+            CheckEntityIdentity(Entity(found), PathFor(owner));
+            await CheckSiblingsAsync(owner, source, token).ConfigureAwait(false);
+            _owners.Add(owner, source);
+            return source;
         }
+        await CheckSiblingsAsync(owner, null, token).ConfigureAwait(false);
         throw NotFound();
+    }
+
+    private async ValueTask CheckSiblingsAsync(string target, Slot? winner, CancellationToken token)
+    {
+        if (_slots.Length == 1 || _slots[0].Owner == FederationResolutionOwner.Producer) { return; }
+        await ResourceFederationResolver.CheckSiblingsAsync(FederationSyntax.Xid(target), winner, _slots, _budget,
+            (source, path) => source.ReadAsync(new(FederationOperation.Collection, path), token), token).ConfigureAwait(false);
     }
 
     private async ValueTask<Slot> SelectGroupAsync(string target, CancellationToken token)
     {
+        if (_owners.TryGetValue(target, out var selected)) { return selected; }
         foreach (var candidate in _slots)
         {
             var source = await candidate.GetAsync(token).ConfigureAwait(false);
-            try { await source.ReadAsync(new(FederationOperation.Entity, target), token).ConfigureAwait(false); return source; }
-            catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound) { }
+            try { await source.ReadAsync(new(FederationOperation.Entity, target), token).ConfigureAwait(false); }
+            catch (FederationException exception) when (exception.IsTargetMiss) { continue; }
+            await CheckSiblingsAsync(target, source, token).ConfigureAwait(false);
+            _owners.Add(target, source);
+            return source;
         }
+        await CheckSiblingsAsync(target, null, token).ConfigureAwait(false);
         throw NotFound();
     }
 
@@ -604,10 +630,16 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         }
         entity.Remove("shortself");
         entity["self"] = Url(target, resource?.HasDocument == true && path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version);
+        if (resource?.HasDocument == true && path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version)
+        {
+            entity["documenturl"] = entity[resource.Singular + "url"]?.DeepClone() ?? Url(target);
+        }
         if (path.Kind == RegistryPathKind.Registry)
         {
             if (RequiredString(entity, "specversion") != "1.0-rc4") { throw Invalid("The producer requires Core 1.0-rc4."); }
             entity["registryid"] = _registryId;
+            if (_registryUri is null) { entity.Remove("registryuri"); }
+            else { entity["registryuri"] = _registryUri; }
             entity["modelsource"] = JsonObject.Create(_model.Source.RootElement);
             entity["model"] = JsonObject.Create(_model.EffectiveModel.RootElement);
             entity["capabilities"] = JsonObject.Create(_capabilities);
@@ -735,10 +767,57 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
     private JsonElement Element(JsonObject value) => EncodeMetadata(value).RootElement;
 
     private ProducerRegistryResult Result(string xid, JsonElement metadata, FederationDocument? document = null,
-        JsonElement external = default, FederationViewDocumentSelection? documentSelection = null) =>
+        JsonElement external = default, FederationViewDocumentSelection? documentSelection = null,
+        JsonElement prunedMetadata = default, IReadOnlyDictionary<string, FederationViewOrigin>? origins = null) =>
         new(xid, metadata, document, external, _origins.Values.OrderBy(origin => origin.Name, StringComparer.Ordinal),
             _dependencies.Values.OrderBy(dependency => dependency.Source, StringComparer.Ordinal)
-                .ThenBy(dependency => dependency.Path.EscapedPath, StringComparer.Ordinal), documentSelection);
+                .ThenBy(dependency => dependency.Path.EscapedPath, StringComparer.Ordinal), documentSelection,
+            origins ?? MemberOrigins(xid, metadata), prunedMetadata);
+
+    private ReadOnlyDictionary<string, FederationViewOrigin> MemberOrigins(string target, JsonElement metadata)
+    {
+        var origins = new Dictionary<string, FederationViewOrigin>(StringComparer.Ordinal);
+        if (metadata.ValueKind == JsonValueKind.Object && _origins.Count != 0)
+        {
+            var path = PathFor(target);
+            if (path.Kind is RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection)
+            {
+                AddMembers(metadata);
+            }
+            else { AddEntity(metadata); }
+        }
+        return new ReadOnlyDictionary<string, FederationViewOrigin>(origins);
+
+        void AddMembers(JsonElement members)
+        {
+            foreach (var member in members.EnumerateObject()) { AddEntity(member.Value); }
+        }
+
+        void AddEntity(JsonElement entity)
+        {
+            if (!entity.TryGetProperty("xid", out var xid)) { return; }
+            var path = PathFor(xid.GetString()!);
+            var logical = LogicalPath(path);
+            var owner = path.ResourceId is null ? logical : Owner(logical);
+            if (path.GroupId is not null &&
+                (_owners.TryGetValue(owner, out var slot) || _slots[0].Owner == FederationResolutionOwner.Producer))
+            {
+                origins[logical] = _origins[(slot ?? _slots[0]).Name];
+            }
+            if (path.Kind == RegistryPathKind.Resource && entity.TryGetProperty("meta", out var meta)) { AddEntity(meta); }
+            IEnumerable<string> children = path.Kind switch
+            {
+                RegistryPathKind.Registry => _model.Groups.Keys,
+                RegistryPathKind.Group => _model.Groups[path.GroupType!].Resources.Keys,
+                RegistryPathKind.Resource => ["versions"],
+                _ => []
+            };
+            foreach (var name in children)
+            {
+                if (entity.TryGetProperty(name, out var members)) { AddMembers(members); }
+            }
+        }
+    }
 
     private ProducerRegistryResult DocumentResult(Slot source, FederationReadResult read, JsonElement metadata,
         CancellationToken token, string? selectedXid = null)
@@ -953,7 +1032,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
                  !FederationJson.EqualBounded(_model.EffectiveModel.RootElement, view._model.EffectiveModel.RootElement,
                      view._budget, token, maxBytes: Math.Max(view._budget.Limits.MaxObjectBytes, s_compiledModelBytes))))
             {
-                throw Invalid("The source model/import identity is incompatible with the configured view model.");
+                throw Unsupported("The source model/import identity is incompatible with the configured view model.");
             }
             Owner = FederationCapabilities.GetResolutionOwner(_lease.Source.Capabilities);
             _captureReady = true;
@@ -981,8 +1060,18 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
                 return existing;
             }
             view._budget.ChargeRequest();
-            var result = await _lease!.Source.ReadAsync(
-                new(request.Operation, request.Target, representation: registration.Representation), cancellationToken).ConfigureAwait(false);
+            FederationReadResult result;
+            try
+            {
+                result = await _lease!.Source.ReadAsync(
+                    new(request.Operation, request.Target, representation: registration.Representation), cancellationToken).ConfigureAwait(false);
+            }
+            catch (FederationException exception) when (exception.IsTargetMiss)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Check();
+                throw;
+            }
             Check();
             if (result.Context != Context) { throw Invalid("The read returned a different source context."); }
             view._origins.TryAdd(Name, new(Name, Context, _lease.CredentialStamp));

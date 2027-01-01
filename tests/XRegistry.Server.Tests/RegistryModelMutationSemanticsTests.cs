@@ -17,6 +17,125 @@ public class RegistryModelMutationSemanticsTests
         """;
 
     [Test]
+    [Arguments("""{"attributes":{"name":{"immutable":true}}}""")]
+    [Arguments("""{"attributes":{"name":{"readonly":true,"immutable":true}}}""")]
+    [Arguments("""{"attributes":{"createdat":{"immutable":true}}}""")]
+    [Arguments("""{"attributes":{"epoch":{"immutable":true}}}""")]
+    [Arguments("""{"attributes":{"custom":{"type":"string","readonly":true,"immutable":true}}}""")]
+    [Arguments("""{"constraints":{"rs.color":{"enum":["blue","red"]}}}""")]
+    public async Task InvalidOverlaysCannotReplaceEitherModelView(string overlay)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(ModelSource, store);
+        await Send(engine, RegistryAction.Replace, "/gs/g", """{"name":"original"}""");
+        var source = (await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText();
+        var effective = (await Send(engine, RegistryAction.Read, "/model")).Metadata!.RootElement.GetRawText();
+        var proposed = JsonNode.Parse(ModelSource)!;
+        foreach (var field in JsonNode.Parse(overlay)!.AsObject())
+        {
+            proposed["groups"]!["gs"]![field.Key] = field.Value!.DeepClone();
+        }
+        using var before = await store.ReadSnapshotAsync();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", proposed.ToJsonString()), "model_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var reopened = Create(ModelSource, store);
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        await Assert.That((await Send(reopened, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText()).IsEqualTo(source);
+        await Assert.That((await Send(reopened, RegistryAction.Read, "/model")).Metadata!.RootElement.GetRawText()).IsEqualTo(effective);
+        await Assert.That((await Send(reopened, RegistryAction.Read, "/gs/g")).Metadata!.RootElement.GetProperty("name").GetString())
+            .IsEqualTo("original");
+    }
+
+    [Test]
+    public async Task DisabledExtensionDefaultsCannotEnterThroughStartupOrModelReplacement()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "test",
+            PublicRoot = new("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(ModelSource)),
+            IsExtensionDisabled = static (_, pointer) => pointer == "/feature"
+        };
+        var startup = await Assert.That(() => new RegistryEngine(options with
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"attributes":{"feature":{"type":"string","required":true,"default":"enabled"}}}
+                """))
+        }, store, new PermitPolicy())).Throws<RegistryException>();
+        await Assert.That(startup!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(startup.Diagnostic.Path).IsEqualTo("/feature");
+
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        await Send(engine, RegistryAction.Replace, "/gs/g", "{}");
+        var proposed = JsonNode.Parse(ModelSource)!;
+        proposed["groups"]!["gs"]!["attributes"] = JsonNode.Parse("""
+            {"feature":{"type":"string","required":true,"default":"enabled"}}
+            """);
+        using var before = await store.ReadSnapshotAsync();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", proposed.ToJsonString()), "model_compliance_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        var group = (await Send(engine, RegistryAction.Read, "/gs/g")).Metadata!.RootElement;
+        await Assert.That(group.TryGetProperty("feature", out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("registry")]
+    [Arguments("group")]
+    [Arguments("meta")]
+    [Arguments("historical")]
+    public async Task ReplacementRejectsIncompatibleStoredPlanesBeforePublishingEitherModel(string plane)
+    {
+        const string initial = """
+            {"attributes":{"site":{"type":"string"}},"groups":{"gs":{"singular":"g",
+              "attributes":{"site":{"type":"string"}},"resources":{"rs":{"singular":"r","hasdocument":false,
+              "metaattributes":{"site":{"type":"string"}},"attributes":{"site":{"type":"string"}}}}}}}
+            """;
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(initial, store);
+        await Send(engine, RegistryAction.Replace, "/", """
+            {"site":"original","gs":{"g":{"site":"original","rs":{"r":{"meta":{"site":"original","defaultversionid":"new","defaultversionsticky":true},
+             "versions":{"old":{"site":"original"},"new":{"site":"permitted"}}}}}}}
+            """);
+        var source = JsonNode.Parse(initial)!;
+        var group = source["groups"]!["gs"]!;
+        var resource = group["resources"]!["rs"]!;
+        var attributes = plane switch
+        {
+            "registry" => source["attributes"],
+            "group" => group["attributes"],
+            "meta" => resource["metaattributes"],
+            _ => resource["attributes"]
+        };
+        attributes!["site"]!["enum"] = new JsonArray("permitted");
+        var paths = new[] { "/modelsource", "/model", "/", "/gs/g", "/gs/g/rs/r/meta", "/gs/g/rs/r/versions" };
+        var original = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            original[path] = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText();
+        }
+        await Assert.That(RegistryJson.Parse(original["/gs/g/rs/r/meta"]).RootElement.GetProperty("defaultversionid").GetString())
+            .IsEqualTo("new");
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", source.ToJsonString()), "model_compliance_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var reopened = Create(initial, store);
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        foreach (var path in paths)
+        {
+            var retained = (await Send(reopened, RegistryAction.Read, path)).Metadata!.RootElement;
+            await Assert.That(retained.GetRawText()).IsEqualTo(original[path]);
+        }
+    }
+
+    [Test]
     [Arguments("modelsource", false)]
     [Arguments("modelsource", true)]
     [Arguments("capabilities", false)]
@@ -87,7 +206,7 @@ public class RegistryModelMutationSemanticsTests
                 : new[] { "epoch", "modifiedat", "capabilities" };
             await Assert.That(changed).IsEquivalentTo(expectedChanges, StringComparer.Ordinal);
             await Assert.That(events.All(item =>
-                item.GetProperty("xregcorrelationid").GetString() == result.CorrelationId)).IsTrue();
+                item.GetProperty("xregtxid").GetString() == result.CorrelationId)).IsTrue();
         }
 
         var restarted = Clocked(store, clock);
@@ -195,7 +314,7 @@ public class RegistryModelMutationSemanticsTests
         await Assert.That(changed).Contains("capabilities", StringComparer.Ordinal);
         await Assert.That(changed).Contains("model", StringComparer.Ordinal);
         await Assert.That(changed).Contains("gs", StringComparer.Ordinal);
-        await Assert.That(events.All(item => item.GetProperty("xregcorrelationid").GetString() == result.CorrelationId)).IsTrue();
+        await Assert.That(events.All(item => item.GetProperty("xregtxid").GetString() == result.CorrelationId)).IsTrue();
     }
 
     [Test]
@@ -446,6 +565,44 @@ public class RegistryModelMutationSemanticsTests
         var retained = (await Send(engine, RegistryAction.Read, "/model")).Metadata!.RootElement.GetProperty("groups").GetProperty("gs");
         await Assert.That((resource ? retained.GetProperty("resources").GetProperty("rs") : retained)
             .GetProperty("singular").GetString()).IsEqualTo(resource ? "r" : "g");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ClientCompatibilityPolicyProtectsUnusedCollectionsAcrossRestart(bool embedded)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "test",
+            PublicRoot = new("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse("{}")),
+            AllowAnonymousReads = true,
+            ApproveModelUpdate = static (current, proposed, _) => current.Groups.All(group =>
+                proposed.Groups.TryGetValue(group.Key, out var next) &&
+                group.Value.Resources.Keys.All(next.Resources.ContainsKey))
+        };
+        var initial = new RegistryEngine(options, store, new PermitPolicy());
+        await Send(initial, RegistryAction.Replace, "/modelsource", ModelSource);
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        var source = (await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var before = await store.ReadSnapshotAsync();
+        const string removal = """{"groups":{"gs":{"singular":"g"}}}""";
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, embedded ? "/" : "/modelsource",
+            embedded ? """{"name":"rejected","modelsource":""" + removal + "}" : removal), "model_compliance_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        await Assert.That((await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(source);
+
+        await Send(engine, RegistryAction.Replace, "/gs/g/rs/r", """{"color":"red"}""");
+        var narrowed = ModelSource.Replace("""["red","blue"]""", """["blue"]""", StringComparison.Ordinal);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", narrowed), "model_compliance_error");
+        await Assert.That((await Send(engine, RegistryAction.Read, "/gs/g/rs/r")).Metadata!.RootElement
+            .GetProperty("color").GetString()).IsEqualTo("red");
     }
 
     [Test]

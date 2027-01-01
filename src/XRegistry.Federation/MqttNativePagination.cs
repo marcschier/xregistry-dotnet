@@ -47,7 +47,7 @@ internal sealed class MqttNativePagination(RegistryEngine engine, bool retainSin
         {
             throw Error("policy_denied", "The Core-backed MQTT collection route requires an authenticated caller.");
         }
-        if (MqttEnvelope.ValidateRequest(envelope, envelope.Topic) != MqttEnvelopeDisposition.Admitted)
+        if (MqttEnvelope.ValidateRequest(envelope, envelope.Topic, envelope.ContentType is null) != MqttEnvelopeDisposition.Admitted)
         {
             throw new ArgumentException("Expected an authorized MQTT request envelope.", nameof(envelope));
         }
@@ -65,8 +65,11 @@ internal sealed class MqttNativePagination(RegistryEngine engine, bool retainSin
         byte[]? frame = null;
         var context = new RegistryOperationContext(caller)
         {
+            Base64InlineNullBytes = true,
             EncodeReadNavigation = nativeBroker is null ? null :
-                path => MqttNavigationAddress.EncodeMetadataRead(nativeBroker, envelope.Topic, path),
+                path => MqttNavigationAddress.EncodeMetadataRead(nativeBroker, request.TopicBase ?? envelope.Topic, path),
+            EncodeDocumentNavigation = nativeBroker is null ? null :
+                path => MqttNavigationAddress.EncodeRead(nativeBroker, request.TopicBase ?? envelope.Topic, path.PathWithoutView, null, true),
             PrepareResponseAsync = (result, token) =>
             {
                 var encoded = Render(scope, result, request.Page is not null, limits with { MaxBytes = maximum }, token);

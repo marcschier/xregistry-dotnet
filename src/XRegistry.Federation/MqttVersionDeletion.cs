@@ -33,8 +33,8 @@ public sealed record MqttVersionDeletion(RegistryEngine Engine,
     /// <summary>Also serves unflagged Resource, Resource Meta, and Version collection reads for enabled Version read types.</summary>
     public bool EnableResourceReads { get; init; }
 
-    /// <summary>Also serves native process at Resource addresses, creating or updating a Version. Requires Resource reads.</summary>
-    public bool EnableResourceProcess { get; init; }
+    /// <summary>Also serves upsert at Resource addresses, creating or updating a Version. Requires Resource reads.</summary>
+    public bool EnableResourceUpsert { get; init; }
 
     /// <summary>Also serves native Resource replace, update, and delete. Requires Resource reads.</summary>
     /// <remarks>Only replace uses the Document address. Update and delete address Resource metadata.</remarks>
@@ -50,13 +50,13 @@ public sealed record MqttVersionDeletion(RegistryEngine Engine,
     /// <summary>Also serves native Registry-root and export reads. Requires Group reads for navigable links.</summary>
     public bool EnableRegistryReads { get; init; }
 
-    /// <summary>Also serves Group replace, update, process and delete. Requires Group reads.</summary>
+    /// <summary>Also serves Group replace, update, upsert and delete. Requires Group reads.</summary>
     public bool EnableGroupMutations { get; init; }
 
-    /// <summary>Also serves Registry-root replace, update and process. Requires Registry-root reads.</summary>
+    /// <summary>Also serves Registry-root replace, update and upsert. Requires Registry-root reads.</summary>
     public bool EnableRegistryMutations { get; init; }
 
-    /// <summary>Also serves process, update, and delete on Group, Resource, and Version collections.</summary>
+    /// <summary>Also serves upsert, update, and delete on Group, Resource, and Version collections.</summary>
     /// <remarks>Requires Group reads so the affected entities and collections have native addresses.</remarks>
     public bool EnableCollectionMutations { get; init; }
 

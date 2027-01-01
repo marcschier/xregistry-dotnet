@@ -154,11 +154,11 @@ public class BridgeHostTests
             BridgeFixture.Options with { MaxResponseBytes = 1536 });
         using var client = BridgeFixture.Client(app);
 
-        using var tooLarge = await client.GetAsync("/registry?doc&inline=dirs.files.versions.file");
+        using var tooLarge = await client.GetAsync("/registry/$doc?inline=dirs.files.versions.file");
         await Assert.That(tooLarge.StatusCode).IsEqualTo(HttpStatusCode.RequestEntityTooLarge);
         await Assert.That((await BridgeFixture.Json(tooLarge)).GetProperty("code").GetString()).IsEqualTo("too_large");
 
-        using var individualCollection = await client.GetAsync("/registry/dirs/g/files/shared/versions?doc&inline=file");
+        using var individualCollection = await client.GetAsync("/registry/dirs/g/files/shared/versions$doc?inline=file");
         await Assert.That(individualCollection.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await BridgeFixture.Json(individualCollection)).GetProperty("v1").GetProperty("filebase64").GetString())
             .IsEqualTo(Convert.ToBase64String(payload));

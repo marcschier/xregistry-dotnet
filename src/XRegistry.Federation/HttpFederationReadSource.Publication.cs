@@ -104,7 +104,7 @@ public sealed partial class HttpFederationReadSource
                 if (association is not null) { CheckAssociationPolicy(); }
                 return;
             }
-            if (hasJson && hasBase64 ||
+            if (hasJson && (hasBase64 || json.ValueKind == JsonValueKind.Null) ||
                 hasBase64 && encoded.ValueKind != JsonValueKind.String ||
                 external)
             {

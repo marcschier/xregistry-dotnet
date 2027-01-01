@@ -147,7 +147,7 @@ public static class RegistryEndpointRouteBuilderExtensions
             using var timeout = new CancellationTokenSource(options.RequestTimeout, options.RequestTimeProvider);
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, timeout.Token);
             var cancellationToken = lifetime.Token;
-            string? interactionId = options.ReserveResponseTransactionIds ? null : Guid.NewGuid().ToString("N");
+            string? interactionId = null;
             var reservationAttempted = false;
             RegistryRouteDescription? route = null;
             RegistryPath? path = null;
@@ -240,10 +240,12 @@ public static class RegistryEndpointRouteBuilderExtensions
                     ? options.DeploymentPrincipalMapper!(caller) : null;
                 if (deploymentRead) { http.Response.Headers.CacheControl = "private, no-store"; }
                 string? descriptorBundlePin = null;
+                RegistryResult? preparedMutation = null;
                 var context = new RegistryOperationContext(caller)
                 {
                     RequestScope = requestScope,
                     RequireAbsoluteDocumentRedirect = true,
+                    Base64InlineNullBytes = true,
                     CaptureInlineDocumentDigests = options.CheckPublicationRead is not null &&
                         action is (RegistryAction.Read or RegistryAction.Head),
                     CaptureNestedDescriptorMetadata = options.AuthorizeDescriptorResponse is not null &&
@@ -259,14 +261,18 @@ public static class RegistryEndpointRouteBuilderExtensions
                                 options.AdvertiseDescriptorBundleUrls, descriptorBundlePin, options.AuthorizeDescriptorResponse) : null;
                         var publicationContext = requestPath == "/" && action is (RegistryAction.Read or RegistryAction.Head)
                             ? options.PublicationContextUri : null;
-                        var candidate = await PreparedResponse.CreateAsync(result, backend, publicRoot, ct,
-                            publicationContext, documentView, restrictDocumentWrites, descriptor, interactionId,
+                        var candidate = await PreparedResponse.CreateAsync(result, backend, publicRoot, action, ct,
+                            publicationContext, documentView, restrictDocumentWrites, descriptor,
                             descriptorAliasRead: action is (RegistryAction.Read or RegistryAction.Head) &&
                                 result.Path.Kind == RegistryPathKind.Resource && DescriptorBundle.AppliesTo(result),
                             documentValidatorRequest: options.EnableDocumentIfMatch &&
                                 action is (RegistryAction.Read or RegistryAction.Head) ? http.Request : null).ConfigureAwait(false);
                         EnsurePublicRoot();
                         prepared = candidate;
+                        if (action is RegistryAction.Replace or RegistryAction.Patch or RegistryAction.Post or RegistryAction.Delete)
+                        {
+                            preparedMutation = result;
+                        }
                     }
                 };
                 EnsurePublicRoot();
@@ -356,12 +362,17 @@ public static class RegistryEndpointRouteBuilderExtensions
                 {
                     path = await backend.ResolvePathAsync(action, requestPath, context, cancellationToken).ConfigureAwait(false);
                 }
-                catch (RegistryException exception) when (exception.Diagnostic.Code is "malformed_path" or "malformed_id" or "bad_details")
+                catch (RegistryException exception) when (exception.Diagnostic.Code is "malformed_path" or "malformed_id" or "bad_view")
                 {
                     LogHandledCleanupFailures(http, exception);
+                    if (exception.Diagnostic.Code == "bad_view")
+                    {
+                        throw Error("bad_view", requestPath, exception.Diagnostic.Message,
+                            ("view", requestPath[(requestPath.LastIndexOf('$') + 1)..]));
+                    }
                     if (exception.Diagnostic.Code == "malformed_id")
                     {
-                        var parts = (requestPath.EndsWith("$details", StringComparison.Ordinal) ? requestPath[..^8] : requestPath).Split('/');
+                        var parts = requestPath.Split('$', 2)[0].Split('/');
                         for (var index = 2; index < parts.Length; index += 2)
                         {
                             try
@@ -376,16 +387,16 @@ public static class RegistryEndpointRouteBuilderExtensions
                         }
                     }
 
-                    throw Error(exception.Diagnostic.Code == "bad_details" ? "bad_details" : "bad_request", requestPath,
-                        exception.Diagnostic.Message);
+                    throw Error("bad_request", requestPath, exception.Diagnostic.Message);
                 }
 
                 CheckHeaders(http.Request.Headers, backend.Limits.MaxHeaderBytes, requestPath);
-                var parameters = ParseQuery(queryAt < 0 ? "" : raw[(queryAt + 1)..], backend.Limits.MaxQueryCharacters, requestPath);
+                var parameters = ParseQuery(queryAt < 0 ? "" : raw[(queryAt + 1)..], backend.Limits.MaxQueryCharacters,
+                    requestPath, out var filterGroups);
                 if (options.AdvertiseDescriptorBundleUrls && parameters.Any(static pair => pair.Key == DescriptorBundle.DirectFlag))
                 {
                     if (parameters.Count != 1 || !DescriptorBundle.IsPin(parameters[0].Value) ||
-                        path.Kind != RegistryPathKind.Version || path.IsDetails ||
+                        path.Kind != RegistryPathKind.Version || path.HasView ||
                         action is not (RegistryAction.Read or RegistryAction.Head))
                     {
                         throw Error("bad_flag", requestPath, "A direct Descriptor bundle requires one valid pin on a Version read.",
@@ -398,7 +409,7 @@ public static class RegistryEndpointRouteBuilderExtensions
                 route = await backend.DescribeAsync(action, path, context, parameters, cancellationToken).ConfigureAwait(false);
                 EnsurePublicRoot();
                 documentView = route.ResourceDefinition?.HasDocument == true &&
-                    path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && !path.IsDetails;
+                    path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && !path.HasView;
                 restrictDocumentWrites = documentView && backend is not IDocumentMetadataRegistryHostBackend;
                 if (documentView)
                 {
@@ -410,9 +421,12 @@ public static class RegistryEndpointRouteBuilderExtensions
                 }
                 if (!knownAction || !route.AllowedActions.Contains(action))
                 {
-                    var detailsRequired = action == RegistryAction.Patch && documentView;
-                    throw Error(detailsRequired ? "details_required" : "action_not_supported", requestPath,
-                        detailsRequired ? "PATCH requires the metadata view for document-bearing entities." :
+                    if (action == RegistryAction.Patch && documentView)
+                    {
+                        var resource = RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!);
+                        throw Error("view_required", resource.ToXid(), "PATCH requires a metadata view for document-bearing entities.");
+                    }
+                    throw Error("action_not_supported", requestPath,
                         restrictDocumentWrites && action is (RegistryAction.Replace or RegistryAction.Post)
                             ? "The selected backend does not support Document metadata headers."
                             : "The HTTP method is not supported.",
@@ -424,7 +438,7 @@ public static class RegistryEndpointRouteBuilderExtensions
                 Stream? document = null;
                 var write = action is RegistryAction.Replace or RegistryAction.Patch or RegistryAction.Post;
                 var documentInput = write && path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
-                    route.ResourceDefinition!.HasDocument && !path.IsDetails;
+                    route.ResourceDefinition!.HasDocument && !path.HasView;
                 if (documentInput)
                 {
                     if (http.Request.ContentLength > backend.Limits.MaxDocumentBytes)
@@ -489,15 +503,28 @@ public static class RegistryEndpointRouteBuilderExtensions
                 }
 
                 EnsurePublicRoot();
-                var result = await backend.ExecuteAsync(new(action, path)
+                var operation = new RegistryOperation(action, path)
                 {
                     Metadata = metadata,
                     MetadataHeaders = metadataHeaders,
                     Document = document,
                     ContentType = http.Request.ContentType,
-                    Parameters = parameters,
+                    Parameters = filterGroups.Count == 0 ? parameters : parameters.Where(static pair => pair.Key != "filter").ToArray(),
+                    FilterGroups = filterGroups,
                     ExpectedModelRevision = route.ModelRevision
-                }, context, cancellationToken).ConfigureAwait(false);
+                };
+                RegistryResult result;
+                try
+                {
+                    result = await backend.ExecuteAsync(operation, context, cancellationToken).ConfigureAwait(false);
+                }
+                catch (RegistryCommittedCleanupException exception) when (preparedMutation is not null)
+                {
+                    // The persistence receipt confirms publication. Cleanup cannot invalidate the prepared response.
+                    executed = true;
+                    LogFailure(http, exception);
+                    result = preparedMutation;
+                }
                 executed = true;
                 if (result.Notices.Count != 0)
                 {
@@ -521,7 +548,8 @@ public static class RegistryEndpointRouteBuilderExtensions
                 }
                 if (action is (RegistryAction.Read or RegistryAction.Head) &&
                     CheckPublicationRead(result, prepared, options.CheckPublicationRead is not null &&
-                        path.Kind == RegistryPathKind.Registry && IsExplicitExportQuery(parameters), cancellationToken)
+                        path.Kind == RegistryPathKind.Registry && path.View == RegistryView.Document &&
+                        IsExplicitExportQuery(parameters), cancellationToken)
                         is { } publicationFailure)
                 {
                     await WriteProblemAsync(http, publicationFailure, route).ConfigureAwait(false);
@@ -545,8 +573,15 @@ public static class RegistryEndpointRouteBuilderExtensions
                     return;
                 }
 
-                var diagnostic = exception.Diagnostic.Path.Length == 0
-                    ? exception.Diagnostic with { Path = requestPath } : exception.Diagnostic;
+                var diagnostic = exception.Diagnostic;
+                if (diagnostic.Code is "malformed_id" or "malformed_xid" or "malformed_xref")
+                {
+                    diagnostic = diagnostic with { Path = publicRoot.AbsoluteUri.TrimEnd('/') + (requestPath == "/" ? "" : requestPath) };
+                }
+                else if (diagnostic.Path.Length == 0)
+                {
+                    diagnostic = diagnostic with { Path = requestPath };
+                }
                 await WriteProblemAsync(http, diagnostic, route, exception.Data["xregistry.args"] as IReadOnlyDictionary<string, string>)
                     .ConfigureAwait(false);
             }
@@ -583,9 +618,10 @@ public static class RegistryEndpointRouteBuilderExtensions
                 }
 
                 http.Response.Headers["xRegistry-commit-outcome"] = "unknown";
-                await WriteProblemAsync(http, new("commit_outcome_unknown", path?.EscapedPath ?? "/",
+                // The prepared ID may not be reserved, and a new ID could disagree with committed events.
+                await WriteInteractionProblemAsync(http, new("commit_outcome_unknown", path?.EscapedPath ?? "/",
                     "The commit outcome is unknown. Do not automatically retry this mutation."), route,
-                    transactionId: prepared?.TransactionId).ConfigureAwait(false);
+                    arguments: null, transactionId: null, interactionId: null, extensionAllow).ConfigureAwait(false);
             }
             catch (RegistryCommittedCleanupException exception)
             {
@@ -921,8 +957,8 @@ public static class RegistryEndpointRouteBuilderExtensions
     }
 
     private static bool MatchesRequestedDocument(RegistryPath? requested, RegistryPath projected) =>
-        requested is { Kind: RegistryPathKind.Resource or RegistryPathKind.Version, IsDetails: false } &&
-        !projected.IsDetails && MatchesRequestedEntity(requested, projected);
+        requested is { Kind: RegistryPathKind.Resource or RegistryPathKind.Version, HasView: false } &&
+        !projected.HasView && MatchesRequestedEntity(requested, projected);
 
     private static bool MatchesRequestedEntity(RegistryPath? requested, RegistryPath projected) =>
         requested is not null && projected.Kind == requested.Kind &&
@@ -932,18 +968,17 @@ public static class RegistryEndpointRouteBuilderExtensions
 
     private static bool IsExplicitExportQuery(List<KeyValuePair<string, string?>> parameters)
     {
-        var doc = false;
         var inline = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (name, value) in parameters)
         {
-            if (name == "doc" && !doc) { doc = true; }
-            else if (name == "inline") { inline.UnionWith(string.IsNullOrEmpty(value) ? ["*"] : value.Split(',')); }
+            if (name == "inline") { inline.UnionWith(string.IsNullOrEmpty(value) ? ["*"] : value.Split(',')); }
             else { return false; }
         }
-        return doc && inline.SetEquals(["*", "capabilities", "modelsource"]);
+        return inline.SetEquals(["*", "capabilities", "modelsource"]);
     }
 
-    private static List<KeyValuePair<string, string?>> ParseQuery(string query, int limit, string path)
+    private static List<KeyValuePair<string, string?>> ParseQuery(string query, int limit, string path,
+        out List<IReadOnlyList<string>> filterGroups)
     {
         if (query.Length > limit)
         {
@@ -951,13 +986,31 @@ public static class RegistryEndpointRouteBuilderExtensions
         }
 
         var result = new List<KeyValuePair<string, string?>>();
+        filterGroups = [];
         foreach (var field in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             var equals = field.IndexOf('=');
             var rawName = equals < 0 ? field : field[..equals];
             try
             {
-                result.Add(new(DecodeQuery(rawName), equals < 0 ? null : DecodeQuery(field[(equals + 1)..])));
+                var name = DecodeQuery(rawName);
+                if (name is "doc" or "bare")
+                {
+                    // Views are path suffixes in HTTP, not binding-specific operation flags.
+                    if (equals >= 0) { _ = DecodeQuery(field[(equals + 1)..]); }
+                    continue;
+                }
+                if (name == "filter")
+                {
+                    // A literal comma joins expressions. An escaped comma belongs to one expression.
+                    var expressions = equals < 0 ? [""] : field[(equals + 1)..].Split(',').Select(DecodeQuery).ToArray();
+                    filterGroups.Add(expressions);
+                    result.Add(new(name, string.Join(',', expressions)));
+                }
+                else
+                {
+                    result.Add(new(name, equals < 0 ? null : DecodeQuery(field[(equals + 1)..])));
+                }
             }
             catch (RegistryException exception)
             {

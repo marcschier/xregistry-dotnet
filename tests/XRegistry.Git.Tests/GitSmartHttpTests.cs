@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
@@ -13,11 +14,106 @@ using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.Git;
 using XRegistry.Bindings.Git.Objects;
+using XRegistry.Federation;
+using XRegistry.Federation.Tests;
 
 namespace XRegistry.Git.Tests;
 
 public class GitSmartHttpTests
 {
+    private sealed class TracedTree(GitDocumentTreeReader reader) : IDocumentTreeReader
+    {
+        public NativeRegistryContext Context => reader.Context;
+        internal List<string> Documents { get; } = [];
+
+        public ValueTask<Stream?> OpenReadAsync(string rootRelativePath, CancellationToken cancellationToken = default)
+        {
+            if (rootRelativePath.StartsWith("documents/", StringComparison.Ordinal)) { Documents.Add(rootRelativePath); }
+            return reader.OpenReadAsync(rootRelativePath, cancellationToken);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PinnedReadsOpenOnlyTheSelectedPayloadAfterExplicitPackAcquisition(bool complete)
+    {
+        const GitHashAlgorithm algorithm = GitHashAlgorithm.Sha256;
+        const string item = "/documents/main/assets/item";
+        var files = MappingUriFixture.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Mapping"));
+        var (objects, tag) = BinaryTestData.MappingObjects(algorithm, files, "xregistry", annotatedTag: true);
+        var unrelated = BinaryTestData.Id(algorithm, "blob", files["documents/n0.bin"]);
+        var transferred = objects.Objects.Where(value => complete || !value.Id.Equals(unrelated)).ToArray();
+        var pack = EncodePack(algorithm, transferred);
+        var requests = new List<string>();
+        GitSnapshot snapshot;
+        await using (var server = await StartAsync(
+            Packets("version 2\n", "ls-refs\n", "fetch\n", "object-format=sha256\n"), body =>
+            {
+                requests.Add(body);
+                return V2Pack(pack);
+            }))
+        {
+            snapshot = await GitSmartHttpClient.FetchAsync(new Uri(new Uri(server.Urls.Single()), "/repo.git"),
+                tag.ToString(), new() { AllowLoopbackHttp = true });
+        }
+        await Assert.That(requests.Single()).Contains("want " + tag + "\n");
+        await Assert.That(snapshot.CommitId.Equals(tag)).IsFalse();
+        using var received = new MemoryStream(pack);
+        var inventory = GitObjectReader.ReadPack(received, algorithm);
+        await Assert.That(inventory.Objects.Any(value => value.Id.Equals(unrelated))).IsEqualTo(complete);
+
+        var tree = new TracedTree(new GitDocumentTreeReader(snapshot, new Uri("https://git.example/repo.git")));
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var label = await mapping.ReadAsync(new(FederationOperation.Collection, item + "/versions", new("stage", "development")));
+        await Assert.That(label.SelectedXid).IsEqualTo(item + "/versions/v2");
+        await Assert.That(tree.Documents).IsEmpty();
+        var exact = await mapping.ReadAsync(new(FederationOperation.Document, item + "/versions/v2"));
+        await Assert.That(exact.Document!.Length).IsEqualTo(0L);
+        await Assert.That(tree.Documents.Single()).IsEqualTo("documents/n2.bin");
+        var current = await mapping.ReadAsync(new(FederationOperation.Document, item));
+        await Assert.That(current.SelectedXid).IsEqualTo(item + "/versions/v1");
+        await Assert.That(current.Context.Revision).IsEqualTo(snapshot.CommitId.ToString());
+        await Assert.That(tree.Documents.SequenceEqual(["documents/n2.bin", "documents/n1.bin"], StringComparer.Ordinal)).IsTrue();
+    }
+
+    [Test]
+    public async Task OwnedGitHttpsEnforcesAddressCertificateAndRepositoryPolicy()
+    {
+        var revision = Fixtures.Id(GitHashAlgorithm.Sha256, "commit");
+        var denied = await Assert.That(async () => await GitSmartHttpClient.FetchAsync(
+            new Uri("https://127.0.0.1/repo.git"), revision, new() { AllowPrivateOrigin = true }))
+            .Throws<HttpRequestException>();
+        await Assert.That(denied!.Message).Contains("unauthorized destination");
+
+        if (Environment.GetEnvironmentVariable("XREGISTRY_TEST_REPOSITORY_PORT") is not { } port) { return; }
+        var repository = new Uri($"https://10.47.83.1:{port}/repo.git");
+        var other = new Uri($"https://10.47.83.1:{Environment.GetEnvironmentVariable("XREGISTRY_TEST_UNTRUSTED_PORT")}/repo.git");
+        var options = new GitFetchOptions { AllowPrivateOrigin = true, RootPath = "" };
+        var tls = await Assert.That(async () => await GitSmartHttpClient.FetchAsync(other, revision, options))
+            .Throws<HttpRequestException>();
+        await Assert.That(tls!.HttpRequestError).IsEqualTo(HttpRequestError.SecureConnectionError);
+        var anonymous = await Assert.That(async () => await GitSmartHttpClient.FetchAsync(repository, revision, options))
+            .Throws<GitDataException>();
+        await Assert.That(anonymous!.Failure).IsEqualTo(GitFailure.PolicyDenied);
+        var destinations = new List<string>();
+        var snapshot = await GitSmartHttpClient.FetchAsync(repository, revision, options with
+        {
+            AuthorizationProvider = (uri, _) =>
+            {
+                if (uri.Authority != repository.Authority || !uri.AbsolutePath.StartsWith("/repo.git/", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("Git credentials requested outside the selected repository.");
+                }
+                destinations.Add(uri.PathAndQuery);
+                return ValueTask.FromResult<AuthenticationHeaderValue?>(new("Bearer", "git-fixture"));
+            }
+        });
+        await Assert.That(snapshot.CommitId.ToString()).IsEqualTo(revision);
+        await Assert.That(destinations.SequenceEqual(
+            ["/repo.git/info/refs?service=git-upload-pack", "/repo.git/git-upload-pack"], StringComparer.Ordinal)).IsTrue();
+    }
+
     [Test]
     public async Task V2NegotiationSelectsExactRefAndVerifiesTheIndependentSnapshotPack()
     {
@@ -128,16 +224,16 @@ public class GitSmartHttpTests
     }
 
     [Test]
-    [Arguments(GitHashAlgorithm.Sha1, "commit", "commit", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha1, "tag", "tag", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha1, "tag", "commit", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha1, "nestedTag", "tag", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha1, "commit", "commit", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha1, "tag", "tag", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha1, "tag", "commit", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha1, "nestedTag", "tag", GitFailure.SelectionUnavailable)]
     [Arguments(GitHashAlgorithm.Sha1, "commit", "root", GitFailure.MissingObject)]
     [Arguments(GitHashAlgorithm.Sha1, "nestedTag", "root", GitFailure.MissingObject)]
-    [Arguments(GitHashAlgorithm.Sha256, "commit", "commit", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha256, "tag", "tag", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha256, "tag", "commit", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha256, "nestedTag", "tag", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha256, "commit", "commit", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha256, "tag", "tag", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha256, "tag", "commit", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha256, "nestedTag", "tag", GitFailure.SelectionUnavailable)]
     [Arguments(GitHashAlgorithm.Sha256, "commit", "root", GitFailure.MissingObject)]
     [Arguments(GitHashAlgorithm.Sha256, "nestedTag", "root", GitFailure.MissingObject)]
     public async Task MissingSelectionAndPinnedTreeHaveDifferentFailures(
@@ -147,25 +243,10 @@ public class GitSmartHttpTests
         var objects = GitObjectReader.ReadPack(source, algorithm);
         var missing = Fixtures.Id(algorithm, missingName);
         var selected = Fixtures.Id(algorithm, selectedName);
-        var entries = new List<byte>();
-        uint count = 0;
-        foreach (var value in objects.Objects.Where(value => value.Id.ToString() != missing))
-        {
-            if (value.Length == 0)
-            {
-                entries.AddRange(BinaryTestData.ObjectHeader((int)value.Type, 0));
-                entries.AddRange(Convert.FromHexString("789C030000000001"));
-            }
-            else
-            {
-                entries.AddRange(BinaryTestData.Entry((int)value.Type, value.Content));
-            }
-            count++;
-        }
-
-        var partialPack = BinaryTestData.Pack(algorithm, entries.ToArray(), count);
+        var retained = objects.Objects.Where(value => value.Id.ToString() != missing).ToArray();
+        var partialPack = EncodePack(algorithm, retained);
         using var verified = new MemoryStream(partialPack);
-        await Assert.That(GitObjectReader.ReadPack(verified, algorithm).Count).IsEqualTo((int)count);
+        await Assert.That(GitObjectReader.ReadPack(verified, algorithm).Count).IsEqualTo(retained.Length);
         var requests = new List<string>();
         await using var server = await StartAsync(
             Packets("version 2\n", "ls-refs\n", "fetch\n",
@@ -189,7 +270,7 @@ public class GitSmartHttpTests
             ?? throw new InvalidOperationException("Expected the requested snapshot to be unavailable.");
 
         await Assert.That(failure.Failure).IsEqualTo(expectedFailure);
-        if (expectedFailure == GitFailure.PathNotFound)
+        if (expectedFailure == GitFailure.SelectionUnavailable)
         {
             var cause = failure.InnerException as GitDataException
                 ?? throw new InvalidOperationException("Expected the unavailable object to remain the cause.");
@@ -285,6 +366,24 @@ public class GitSmartHttpTests
             ?? throw new InvalidOperationException("Expected pack failure.");
         await Assert.That(exception.Failure).IsEqualTo(corrupt ? GitFailure.IntegrityMismatch : GitFailure.RemoteFatal);
         await Assert.That(exception.Message.Contains("sensitive", StringComparison.Ordinal)).IsFalse();
+    }
+
+    private static byte[] EncodePack(GitHashAlgorithm algorithm, GitObject[] objects)
+    {
+        var entries = new List<byte>();
+        foreach (var value in objects)
+        {
+            if (value.Length == 0)
+            {
+                entries.AddRange(BinaryTestData.ObjectHeader((int)value.Type, 0));
+                entries.AddRange(Convert.FromHexString("789C030000000001"));
+            }
+            else
+            {
+                entries.AddRange(BinaryTestData.Entry((int)value.Type, value.Content));
+            }
+        }
+        return BinaryTestData.Pack(algorithm, entries.ToArray(), (uint)objects.Length);
     }
 
     private static byte[] Packets(params string[] lines)

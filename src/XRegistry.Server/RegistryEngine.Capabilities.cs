@@ -27,7 +27,10 @@ public sealed partial class RegistryEngine
         }
 
         var metadata = ServerJson.Object(RegistryJson.FromElement(record.Metadata.RootElement.GetProperty("capabilities"), Limits.Json));
-        metadata["available"]!["capabilities"]!["mutable"] = _options.AllowCapabilityUpdates && !IsReadOnly;
+        if (!_options.AllowCapabilityUpdates)
+        {
+            metadata["available"]!["capabilities"]!["mutable"] = false;
+        }
         if (IsReadOnly)
         {
             foreach (var entry in metadata["available"]!.AsObject())

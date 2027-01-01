@@ -1,16 +1,92 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text;
 using System.Text.Json;
+using XRegistry.Models;
 
 namespace XRegistry.Federation;
 
 internal sealed record MqttNativePage(ulong? Limit, string? Cursor);
-internal sealed record MqttNativeAddress(RegistryPath Path, RegistryResourceDefinition? Resource, bool IsDocument);
+internal sealed record MqttNativeAddress(RegistryPath Path, RegistryResourceDefinition? Resource, bool IsDocument,
+    RegistryModel? Model = null);
 
 internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget, RegistryPath Target,
     string? Surface, bool DocumentView, JsonElement Flags, JsonElement Body, MqttNativePage? Page)
 {
+    internal string? TopicBase { get; init; }
+
+    internal static string Topic(string topicBase, string operation, string target, string? surface, bool document)
+    {
+        var topic = topicBase + "/" + (surface is not null ? surface + "/" + operation :
+            (document ? "document/" : "") + operation + target);
+        if (!CatalogBindingSyntax.IsMqttTopicBase(topicBase) || !CatalogBindingSyntax.IsMqttTopicName(topic))
+        {
+            throw Bad("The request topic exceeds MQTT limits or is not a concrete Topic Name.");
+        }
+        return topic;
+    }
+
+    // Local call descriptors carry routing and arguments together. Only the arguments go on the wire.
+    internal static (string Topic, byte[] Payload) Encode(string topicBase, ReadOnlySpan<byte> descriptor, RegistryJsonLimits limits)
+    {
+        var input = RegistryJson.Parse(descriptor, limits).RootElement;
+        var operation = Text(input, "operation");
+        var target = StringValue(input, "target");
+        var surface = input.TryGetProperty("surface", out var service) ? service.GetString() : null;
+        var document = input.TryGetProperty("view", out var view) && view.GetString() == "document";
+        var payload = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            foreach (var property in input.EnumerateObject())
+            {
+                if (property.Name is not ("operation" or "target" or "surface" or "view")) { property.WriteTo(writer); }
+            }
+            writer.WriteEndObject();
+        }, limits);
+        return (Topic(topicBase, operation, target, surface, document), Encoding.UTF8.GetBytes(payload.RootElement.GetRawText()));
+    }
+
+    internal static MqttNativeRequest Decode(string topicBase, string topic, ReadOnlySpan<byte> payload, RegistryJsonLimits limits)
+    {
+        var record = RegistryJson.Parse(payload.IsEmpty ? "{}"u8 : payload, limits).RootElement;
+        if (record.ValueKind != JsonValueKind.Object || record.TryGetProperty("operation", out _) ||
+            record.TryGetProperty("target", out _) || !topic.StartsWith(topicBase + "/", StringComparison.Ordinal))
+        {
+            throw Bad("The request topic supplies the operation and target.");
+        }
+        var suffix = topic[(topicBase.Length + 1)..];
+        var separator = suffix.IndexOf('/');
+        var first = separator < 0 ? suffix : suffix[..separator];
+        var document = first == "document";
+        var surface = first is "capabilities" or "capabilitiesoffered" or "model" or "modelsource" or "export" or "discovery"
+            ? first : null;
+        if (document || surface is not null)
+        {
+            if (separator < 0) { throw Bad("Missing MQTT action."); }
+            suffix = suffix[(separator + 1)..];
+            separator = suffix.IndexOf('/');
+        }
+        var action = separator < 0 ? suffix : suffix[..separator];
+        if (action.Length == 0) { throw Bad("Missing MQTT action."); }
+        RequireOperation(action);
+        if (surface is not null && separator >= 0) { throw Bad("A service action cannot have a target suffix."); }
+        if (record.EnumerateObject().Any(static item => item.Name is not ("flags" or "body" or "page")))
+        {
+            throw Bad("An MQTT request contains an unknown argument.");
+        }
+        var target = surface is not null ? "/" : separator < 0 ? "" : suffix[separator..];
+        return ParseArguments(record, limits, action, target, surface, document) with { TopicBase = topicBase };
+    }
+
+    private static void RequireOperation(string operation)
+    {
+        if (operation is not ("read" or "replace" or "update" or "upsert" or "delete" or "options"))
+        {
+            throw Error("unsupported_operation", "Unknown native MQTT operation.");
+        }
+    }
+
     internal bool UsesDocumentProjection =>
         Flags.ValueKind == JsonValueKind.Object &&
         Flags.TryGetProperty("doc", out var doc) && doc.ValueKind == JsonValueKind.True;
@@ -40,10 +116,7 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
             throw Bad("A native MQTT request must be an object.");
         }
         var operation = Text(record, "operation");
-        if (operation is not ("read" or "replace" or "update" or "process" or "delete" or "options"))
-        {
-            throw Error("unsupported_operation", "Unknown native MQTT operation.");
-        }
+        RequireOperation(operation);
         if (record.EnumerateObject().Any(static item => item.Name is not
             ("operation" or "target" or "surface" or "view" or "flags" or "body" or "page")))
         {
@@ -57,6 +130,12 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
             "document" => true,
             _ => throw Bad("An MQTT view must be metadata or document.")
         };
+        return ParseArguments(record, limits, operation, authoredTarget, surface, document);
+    }
+
+    private static MqttNativeRequest ParseArguments(JsonElement record, RegistryJsonLimits limits, string operation,
+        string authoredTarget, string? surface, bool document)
+    {
         if (record.TryGetProperty("flags", out var flags))
         {
             ValidateFlagShape(flags, limits);
@@ -64,23 +143,34 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
         var page = record.TryGetProperty("page", out var pageData) ? ParsePage(pageData) : null;
         if (record.TryGetProperty("body", out var body))
         {
-            if (operation is "read" or "options" || body.ValueKind != JsonValueKind.Object)
+            if (operation is "read" or "options" &&
+                (body.ValueKind == JsonValueKind.Null || body.ValueKind == JsonValueKind.Object && !body.EnumerateObject().Any()))
+            {
+                body = default;
+            }
+            else if (operation is "read" or "options" || body.ValueKind != JsonValueKind.Object)
             {
                 throw Bad("This operation does not accept a body of the supplied shape.");
             }
-            if (document && operation is "replace" or "process")
+            if (document && operation is "replace" or "upsert")
             {
                 ValidateDocumentWrapper(body);
             }
         }
 
+        if (!authoredTarget.StartsWith('/') || authoredTarget.AsSpan().ContainsAny('?', '#', '$') ||
+            authoredTarget != "/" &&
+            authoredTarget.Split('/').Skip(1).Any(static level => level is "" or "." or ".."))
+        {
+            throw Error("malformed_xid", "A target must have nonempty Registry-relative path levels.");
+        }
         RegistryPath target;
         try { target = RegistryPath.Parse(authoredTarget); }
         catch (RegistryException exception)
         {
             throw new RegistryException(new("malformed_xid", "/target", "Invalid native MQTT target XID."), exception);
         }
-        if (target.IsDetails || target.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group or
+        if (target.HasView || target.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group or
             RegistryPathKind.Resource or RegistryPathKind.Version or RegistryPathKind.Meta or RegistryPathKind.GroupCollection or
             RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection))
         {
@@ -108,26 +198,38 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
         }
         if (Surface is { } surface)
         {
-            return new(RegistryPath.Parse(surface == "discovery" ? "/.xregistry" : "/" + surface), null, false);
+            return new(RegistryPath.Parse(surface == "discovery" ? "/.xregistry" : "/" + surface), null, false, model);
         }
         if (Target.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
         {
-            return new(Target, resource, false);
+            return new(Target, resource, false, model);
         }
+        ValidateDocumentAddress(resource);
         if (resource?.HasDocument != true)
         {
-            if (DocumentView && Operation != "read")
-            {
-                throw Bad("Only read accepts the document view of a metadata-only Resource or Version.");
-            }
-            return new(Target, resource, false);
+            return new(Target, resource, false, model);
         }
         if (DocumentView)
         {
-            return new(Target, resource, true);
+            return new(Target, resource, true, model);
         }
         // DELETE is an entity operation even for a document-bearing Resource.
-        return new(Operation == "delete" ? Target : RegistryPath.Parse(Target.EscapedPath + "$details"), resource, false);
+        return new(Operation == "delete" ? Target : RegistryPath.Parse(Target.EscapedPath + "$details"), resource, false, model);
+    }
+
+    internal void ValidateDocumentAddress(RegistryResourceDefinition? resource)
+    {
+        if (!DocumentView || Operation == "read") { return; }
+        if (resource?.HasDocument != true)
+        {
+            throw Bad("Only read accepts the document view of a metadata-only Resource or Version.");
+        }
+        if (Body.ValueKind == JsonValueKind.Object && Body.TryGetProperty("metadata", out var metadata) &&
+            (metadata.TryGetProperty("contenttype", out _) || metadata.TryGetProperty(resource.Singular, out _) ||
+             metadata.TryGetProperty(resource.Singular + "url", out _) || metadata.TryGetProperty(resource.Singular + "base64", out _)))
+        {
+            throw Bad("Document content and media type belong in the document object, not metadata.");
+        }
     }
 
     // Checks the decoded binding portion of a continuation. A cursor store must additionally
@@ -160,18 +262,35 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
             RegistryPathKind.VersionCollection;
         if (!AppliesToAddress(operation, target, surface, document))
         {
-            throw Bad("The operation, target, surface and view do not identify a native MQTT address.");
+            throw Bad("The action does not apply to this MQTT address.");
         }
         if (operation == "delete" && !collection && body.ValueKind != JsonValueKind.Undefined ||
-            operation is "replace" or "update" or "process" && body.ValueKind == JsonValueKind.Undefined)
+            operation is "replace" or "update" or "upsert" && body.ValueKind == JsonValueKind.Undefined)
         {
             throw Bad("The body does not apply to the selected native MQTT address.");
         }
-        if (operation == "delete" && collection && body.ValueKind == JsonValueKind.Object &&
-            body.EnumerateObject().Any(static member => member.Value.ValueKind != JsonValueKind.Object ||
-                member.Value.EnumerateObject().Any(static field => field.Name != "epoch")))
+        if (operation == "delete" && collection && body.ValueKind == JsonValueKind.Object)
         {
-            throw Bad("A collection delete map must contain objects with only an optional epoch.");
+            foreach (var member in body.EnumerateObject())
+            {
+                var resource = target.Kind == RegistryPathKind.ResourceCollection;
+                if (member.Value.ValueKind != JsonValueKind.Object ||
+                    member.Value.EnumerateObject().Any(field => field.Name != "epoch" && !(resource && field.Name == "meta")))
+                {
+                    throw Bad("A collection delete map must contain objects with only an optional epoch or Resource Meta.");
+                }
+                if (!resource) { continue; }
+                var hasMeta = member.Value.TryGetProperty("meta", out var meta);
+                if (hasMeta && (meta.ValueKind != JsonValueKind.Object ||
+                    meta.EnumerateObject().Any(static field => field.Name != "epoch")))
+                {
+                    throw Bad("Resource delete Meta can supply only an epoch.");
+                }
+                if (member.Value.TryGetProperty("epoch", out _) && (!hasMeta || !meta.TryGetProperty("epoch", out _)))
+                {
+                    throw Error("misplaced_epoch", "Resource deletion uses the member's Meta epoch.");
+                }
+            }
         }
         if (flags.ValueKind == JsonValueKind.Object)
         {
@@ -195,7 +314,7 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
                 (operation is "read" or "options" ||
                  target.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Meta or RegistryPathKind.Version or RegistryPathKind.VersionCollection) ||
                  selected.ValueKind == JsonValueKind.String && selected.GetString() == "request" &&
-                 (operation != "process" || target.Kind != RegistryPathKind.Resource)))
+                 (operation != "upsert" || target.Kind != RegistryPathKind.Resource)))
             {
                 throw Error("bad_flag", "The setdefaultversionid flag does not apply to this operation.");
             }
@@ -218,13 +337,13 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
             }
             : document
                 ? (target.Kind is RegistryPathKind.Resource or RegistryPathKind.Version) &&
-                    (operation is "read" or "replace" or "options" || target.Kind == RegistryPathKind.Resource && operation == "process")
+                    (operation is "read" or "replace" or "options" || target.Kind == RegistryPathKind.Resource && operation == "upsert")
                 : operation switch
                 {
                     "read" or "update" or "options" => true,
                     "replace" => target.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or
                         RegistryPathKind.VersionCollection),
-                    "process" => target.Kind is not (RegistryPathKind.Meta or RegistryPathKind.Version),
+                    "upsert" => target.Kind is not (RegistryPathKind.Meta or RegistryPathKind.Version),
                     "delete" => target.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Meta),
                     _ => false
                 };
@@ -280,8 +399,7 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
     {
         if (!body.TryGetProperty("document", out var document) || document.ValueKind != JsonValueKind.Object ||
             body.EnumerateObject().Any(static member => member.Name is not ("document" or "metadata")) ||
-            body.TryGetProperty("metadata", out var metadata) &&
-                (metadata.ValueKind != JsonValueKind.Object || metadata.TryGetProperty("contenttype", out _)) ||
+            body.TryGetProperty("metadata", out var metadata) && metadata.ValueKind != JsonValueKind.Object ||
             document.EnumerateObject().Any(static member => member.Name is not ("base64" or "url" or "contenttype")))
         {
             throw Bad("Invalid MQTT document write wrapper.");
@@ -293,10 +411,9 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
         {
             throw Bad("An MQTT document write requires one byte string or external URL.");
         }
-        if (document.TryGetProperty("contenttype", out var media) &&
-            (!IsText(media) || !MqttShortReadReply.IsDocumentMediaType(media.GetString()!)))
+        if (document.TryGetProperty("contenttype", out var media) && media.ValueKind != JsonValueKind.String)
         {
-            throw Bad("An MQTT document write requires a valid HTTP media type when supplied.");
+            throw Bad("An MQTT document contenttype must be a string.");
         }
         if (hasBytes && !MqttShortReadReply.IsCanonicalBase64(bytes.GetString()!))
         {

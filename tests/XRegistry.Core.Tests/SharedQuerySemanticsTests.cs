@@ -1,7 +1,6 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Globalization;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Queries;
@@ -223,40 +222,42 @@ public class SharedQuerySemanticsTests
     }
 
     [Test]
-    public async Task StringFiltersAndSortUseEnUsUnicodeCollation()
+    [Arguments("Straße", "=STRASSE", true)]
+    [Arguments("Straße", "!=STRASSE", false)]
+    [Arguments("Straße", "<>STRASSE", false)]
+    [Arguments("Straße", "<STRASSE", false)]
+    [Arguments("Straße", ">=STRASSE", true)]
+    [Arguments("K", "=k", true)]
+    [Arguments("İ", "=i\u0307", true)]
+    [Arguments("İ", "=i", false)]
+    [Arguments("\U00016EBB", "=\U00016EA0", true)]
+    [Arguments("é", "=e\u0301", false)]
+    [Arguments("é", ">e\u0301", true)]
+    [Arguments("Straße*Ω", "=STRASSE\\*ω", true)]
+    [Arguments("Straße-Ω", "=STRASSE\\*ω", false)]
+    [Arguments("Strasse*Ω", "=Straße\\**", true)]
+    [Arguments("aßbKcdﬆ", "=a*SS*K*c*st", true)]
+    [Arguments("aa-é-bb", "=aa*e\u0301*bb", false)]
+    [Arguments("ß", "=s*s", true)]
+    [Arguments("ß", "=ss*s", false)]
+    public async Task FiltersFoldWholeStringsAndEscapedWildcardLiterals(string text, string comparison, bool matches)
     {
-        var source = Groups();
-        source.Collections["/fleets"] = ["/fleets/a", "/fleets/b", "/fleets/c"];
-        source.Add("/fleets/a", """{"fleetid":"a","name":"K"}""");
-        source.Add("/fleets/b", """{"fleetid":"b","name":"k"}""");
-        source.Add("/fleets/c", """{"fleetid":"c","name":"prefix-k-suffix"}""");
+        var source = new MemoryQuerySource();
+        source.Add("/fleets/a", $$"""{"fleetid":"a","name":"{{text}}"}""");
         using var budget = new RegistryQueryBudget();
+        await Assert.That(Ids(await Evaluate(source, budget, filters: ["name" + comparison]))).IsEqualTo(matches ? "a" : "");
+    }
 
-        CompareInfo comparer;
-        try
-        {
-            comparer = CultureInfo.GetCultureInfo("en-US").CompareInfo;
-        }
-        catch (CultureNotFoundException)
-        {
-            comparer = CultureInfo.InvariantCulture.CompareInfo;
-        }
-
-        var options = CompareOptions.IgnoreCase;
-        var values = new[] { (Id: "a", Name: "K"), (Id: "b", Name: "k"), (Id: "c", Name: "prefix-k-suffix") };
-        var equal = string.Join(',', values.Where(value => comparer.Compare(value.Name, "K", options) == 0).Select(static value => value.Id));
-        var less = string.Join(',', values.Where(value => comparer.Compare(value.Name, "K", options) < 0).Select(static value => value.Id));
-        var sorted = string.Join(',', values.OrderBy(static value => value.Name, Comparer<string>.Create(
-            (left, right) => comparer.Compare(left, right, options))).ThenBy(static value => value.Id, StringComparer.Ordinal)
-            .Select(static value => value.Id));
-        var wildcard = comparer.IsPrefix(values[2].Name, "prefix", options) &&
-            comparer.IsSuffix(values[2].Name, "suffix", options) &&
-            comparer.IndexOf(values[2].Name, "K", options) >= 0 ? "c" : "";
-
-        await Assert.That(Ids(await Evaluate(source, budget, filters: ["name=K"]))).IsEqualTo(equal);
-        await Assert.That(Ids(await Evaluate(source, budget, filters: ["name<K"]))).IsEqualTo(less);
-        await Assert.That(Ids(await Evaluate(source, budget, filters: ["name=prefix*K*suffix"]))).IsEqualTo(wildcard);
-        await Assert.That(Ids(await Evaluate(source, budget, sort: "name"))).IsEqualTo(sorted);
+    [Test]
+    public async Task SortingUsesIdToBreakTiesForEqualFullFolds()
+    {
+        var source = new MemoryQuerySource();
+        source.Add("/fleets/c", """{"fleetid":"c","name":"STRASSE"}""");
+        source.Add("/fleets/a", """{"fleetid":"a","name":"Straße"}""");
+        source.Add("/fleets/b", """{"fleetid":"b","name":"strasse"}""");
+        using var budget = new RegistryQueryBudget();
+        await Assert.That(Ids(await Evaluate(source, budget, sort: "name"))).IsEqualTo("a,b,c");
+        await Assert.That(Ids(await Evaluate(source, budget, sort: "name=desc"))).IsEqualTo("c,b,a");
     }
 
     [Test]

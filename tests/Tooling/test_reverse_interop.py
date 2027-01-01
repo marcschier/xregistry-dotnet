@@ -177,6 +177,31 @@ class ReverseAccountingTests(unittest.TestCase):
                 tool.validate_known_peer_limitation(completed(output.encode(), code, stderr), 117)
         self.assertEqual(tool.classify_checker_failure("unrelated error"), [])
 
+    def test_events_parser_limitation_requires_both_diagnostics_and_never_qualifies(self) -> None:
+        events = KNOWN_CAPABILITY_LIMITATION.replace("specified: mutable.", "specified: events.")
+        result = tool.validate_known_peer_limitation(completed(events.encode(), 1), 117)
+        self.assertEqual(result["id"], "XR-CAPABILITIES-EVENTS")
+        self.assertFalse(result["qualified"])
+        self.assertEqual(result["observed"], {"passes": 31, "failures": 13, "warnings": 0, "skips": 0})
+        for mixed in (
+            events.replace("specified: events.", "specified: mutable.", 1),
+            KNOWN_CAPABILITY_LIMITATION.replace("specified: mutable.", "specified: events.", 1),
+        ):
+            result = tool.validate_known_peer_limitation(completed(mixed.encode(), 1), 117)
+            self.assertEqual(result["id"], "XR-CAPABILITIES-EVENTS")
+            self.assertEqual(result["additionalLimitations"], ["XR-CAPABILITIES-MUTABLE"])
+            self.assertFalse(result["qualified"])
+        for invalid in (
+            events.replace("specified: events.", "specified: flags.", 1),
+            events.replace("Parsing capabilities MUST work\n", "Parsing capabilities MUST work\nUnrelated failure\n"),
+            events.replace("specified: events.", "specified: flags."),
+            events.replace("specified: events.", "specified: events. Extra error."),
+            events.replace("Pass: 31", "Unexpected error: unrelated\nPass: 31"),
+            events.replace("Parsing capabilities MUST work", "Another check"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(tool.ReverseInteropError):
+                tool.validate_known_peer_limitation(completed(invalid.encode(), 1), 117)
+
     def test_empty_or_changed_fixtures_are_rejected_before_a_server_can_start(self) -> None:
         fixture = json.loads((ROOT / "interop" / "reverse-fixture.json").read_bytes())
         tool.validate_fixture(fixture)

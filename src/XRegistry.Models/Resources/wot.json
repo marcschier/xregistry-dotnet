@@ -1,5 +1,15 @@
 {
   "$schema": "https://xregistry.io/xregistryspecs/core-v1/schemas/model.schema.json",
+  "attributes": {
+    "wotversionprofile": {
+      "type": "string",
+      "required": true,
+      "readonly": true,
+      "strict": true,
+      "enum": ["semver"],
+      "default": "semver"
+    }
+  },
   "groups": {
     "thingdescriptiongroups": {
       "singular": "thingdescriptiongroup",
@@ -52,7 +62,7 @@
               "type": "string",
               "required": true,
               "matchversions": true,
-              "description": "The authored WoT identifier of this Thing Description - the value of the document's 'id' member, verbatim. It is the document's identity in the WoT identifier space and is distinct from the thingdescriptionid, which is the Resource id within this registry and is chosen by the client. All Versions of a Thing Description share one wotid; it MUST NOT encode a revision of the document it names"
+              "description": "The Producer MUST supply the Version's wotid on creation. If the TD contains id, wotid MUST equal its decoded string without normalization. Otherwise the Producer supplies a stable WoT identifier. All Versions of the Resource share one exact wotid, including case. It MUST NOT encode a revision and is distinct from the Resource's thingdescriptionid."
             },
             "derivedfrom": {
               "name": "derivedfrom",
@@ -60,7 +70,17 @@
               "item": {
                 "type": "string"
               },
-              "description": "The authored WoT identifiers of the Thing Models this Thing Description extends or composes - authored identifiers, not xids, so a resolver matches them against the document's own references directly"
+              "description": "An advisory index of the wotid of the Thing Model identified by this TD's type link. The document's link is authoritative."
+            },
+            "manufacturer": {
+              "type": "string",
+              "readonly": true,
+              "description": "Manufacturer name derived from the stored Thing Description."
+            },
+            "modelname": {
+              "type": "string",
+              "readonly": true,
+              "description": "Textual model identifier derived from the stored Thing Description."
             },
             "license": {
               "name": "license",
@@ -88,6 +108,31 @@
               "enum": [ "Standard", "Vendor", "Community", "Experimental" ],
               "strict": true,
               "description": "How established the document is, letting a Consumer prefer an official definition over an ad hoc one. Advisory provenance metadata that does not affect the semantic identity of the document"
+            },
+            "discovery": {
+              "type": "object",
+              "readonly": true,
+              "description": "An observation of the stored Thing Description bytes.",
+              "attributes": {
+                "url": {
+                  "type": "url",
+                  "required": true,
+                  "description": "The effective source URL at which the stored bytes were observed."
+                },
+                "observedat": {
+                  "type": "timestamp",
+                  "required": true,
+                  "description": "When the observer obtained the stored bytes."
+                },
+                "observerid": {
+                  "type": "string",
+                  "description": "A deployment-assigned identifier for the observing service or system."
+                },
+                "sourcekey": {
+                  "type": "string",
+                  "description": "An opaque stable source key scoped to the identified observer."
+                }
+              }
             },
             "*": {
               "name": "*",
@@ -160,7 +205,7 @@
               "type": "string",
               "required": true,
               "matchversions": true,
-              "description": "The authored WoT identifier of this Thing Model, equal to its document id when present. It includes the major version and is stable across compatible revisions. It is distinct from the client-chosen thingmodelid."
+              "description": "The Producer MUST supply the Version's wotid on creation. If the TM contains id, wotid MUST equal its decoded string without normalization. Otherwise the Producer supplies a stable WoT identifier. All Versions of the Resource share one exact wotid, including case. In the SemVer profile, it includes the major version. It is distinct from the Resource's thingmodelid."
             },
             "derivedfrom": {
               "name": "derivedfrom",
@@ -168,7 +213,7 @@
               "item": {
                 "type": "string"
               },
-              "description": "The authored WoT identifiers of the Thing Models this Thing Model extends via 'tm:extends', composes via 'tm:submodel', or references via 'tm:ref' - authored identifiers, not xids, so a resolver matches them against the document's own references directly"
+              "description": "An advisory index of the wotid values of the Thing Models this TM extends, imports or composes through tm:extends, tm:ref or tm:submodel. The document's references are authoritative."
             },
             "license": {
               "name": "license",

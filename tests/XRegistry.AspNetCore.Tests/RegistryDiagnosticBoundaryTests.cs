@@ -91,14 +91,14 @@ public class RegistryDiagnosticBoundaryTests
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
         await Assert.That((await ReadMetadata(created)).GetProperty("field").GetString()).IsEqualTo("fallback");
 
-        foreach (var route in new[] { resource, version, version + "?doc" })
+        foreach (var route in new[] { resource, version, version + "$doc" })
         {
             using var response = await host.Client.GetAsync(route);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK).Because(route);
             await Assert.That((await ReadMetadata(response)).GetProperty("field").GetString()).IsEqualTo("fallback");
         }
 
-        using var document = await host.Client.GetAsync(resource + "?doc&inline=versions");
+        using var document = await host.Client.GetAsync(resource + "$doc?inline=versions");
         await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var root = await ReadMetadata(document);
         await Assert.That(root.TryGetProperty("field", out _)).IsFalse();
@@ -281,13 +281,68 @@ public class RegistryDiagnosticBoundaryTests
     }
 
     [Test]
+    [Arguments("filter=", "bad_filter")]
+    [Arguments("sort=", "bad_sort")]
+    [Arguments("inline=missing", "bad_inline")]
+    [Arguments("ignore=epoch", "bad_ignore")]
+    [Arguments("collections", "bad_flag")]
+    [Arguments("specversion=unsupported", "unsupported_specversion")]
+    public async Task QueryFailuresKeepMountedPathAndViewButNotQuery(string query, string code)
+    {
+        await using var host = await HttpTests.TestHost.StartAsync(pathBase: "/outer", httpOptions: new() { MountPath = "/registry" });
+        const string path = "/outer/registry/teams$details";
+        using var response = await host.Client.GetAsync(path + "?" + query + "&unused=private-query");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var body = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(body.GetProperty("code").GetString()).IsEqualTo(code);
+        await Assert.That(body.GetProperty("type").GetString()).IsEqualTo("https://github.com/xregistry/spec/blob/main/core/spec.md#" + code);
+        await Assert.That(body.GetProperty("subject").GetString()).IsEqualTo(path);
+        var title = body.GetProperty("title").GetString()!;
+        if (code != "unsupported_specversion") { await Assert.That(title).Contains(path); }
+        foreach (var argument in body.GetProperty("args").EnumerateObject())
+        {
+            await Assert.That(argument.Name).IsNotEqualTo("subject");
+            await Assert.That(title).Contains(argument.Value.GetString()!);
+        }
+        await Assert.That(body.GetRawText().Contains("private-query", StringComparison.Ordinal)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("""{"ref":"bad"}""", "malformed_xid", "xid")]
+    [Arguments("""{"meta":{"xref":"bad"}}""", "malformed_xref", "xref")]
+    public async Task InvalidReferencesReportThePublicRequestView(string metadata, string code, string argument)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"files":{"singular":"file",
+              "attributes":{"ref":{"type":"xid","target":"/teams"}}}}}}}
+            """));
+        await using var host = await HttpTests.TestHost.StartAsync(model: model, pathBase: "/outer",
+            httpOptions: new() { MountPath = "/local" });
+        const string path = "/teams/g/files/f$details";
+        using var response = await host.Client.PutAsync("/outer/local" + path + "?unused=private-query", Json(metadata));
+        await RequireProblem(response, code, "https://public.example/registry" + path, HttpStatusCode.BadRequest);
+        var body = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(body.GetProperty("args").GetProperty(argument).GetString()).IsEqualTo("bad");
+        using var absent = await host.Client.GetAsync("/outer/local" + path);
+        await Assert.That(absent.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+    }
+
+    [Test]
+    public async Task MalformedIdUsesConfiguredPublicUrlNotTheLocalMountOrQuery()
+    {
+        await using var host = await HttpTests.TestHost.StartAsync(pathBase: "/outer", httpOptions: new() { MountPath = "/registry" });
+        using var response = await host.Client.GetAsync("/outer/registry/teams/-bad$details?unused=private-query");
+        await RequireProblem(response, "malformed_id", "https://public.example/registry/teams/-bad$details", HttpStatusCode.BadRequest);
+    }
+
+    [Test]
     public async Task CoreAndDetailsRequiredErrorSubjectsRemainRegistryRelativeWhenMounted()
     {
         await using var host = await HttpTests.TestHost.StartAsync(pathBase: "/outer", httpOptions: new() { MountPath = "/registry" });
         using var missing = await host.Client.GetAsync("/outer/registry/teams/absent?unused=private-query");
         await RequireProblem(missing, "not_found", "/teams/absent", HttpStatusCode.NotFound);
         using var details = await host.Client.PatchAsync("/outer/registry/teams/g/files/f", Json("{}"));
-        await RequireProblem(details, "details_required", "/teams/g/files/f", HttpStatusCode.MethodNotAllowed);
+        await RequireProblem(details, "view_required", "/teams/g/files/f", HttpStatusCode.MethodNotAllowed);
     }
 
     private static async Task RequireProblem(HttpResponseMessage response, string code, string subject, HttpStatusCode status)

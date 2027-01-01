@@ -183,29 +183,24 @@ public class RegistryMutationCleanupHttpTests
     public async Task CommittedMutationCleanupFailureDoesNotReturnAFalseConflict(string cleanup)
     {
         var persistence = new FaultingPersistence(cleanup);
-        await using var host = await HttpTests.TestHost.StartAsync(persistence: persistence);
+        using var logs = new CapturedLoggerProvider();
+        await using var host = await HttpTests.TestHost.StartAsync(persistence: persistence,
+            configureEndpoints: app => app.Services.GetRequiredService<ILoggerFactory>().AddProvider(logs));
         using var content = new StringContent("""{"name":"created"}""", Encoding.UTF8, "application/json");
 
         using var response = await host.Client.PutAsync("/teams/g/notes/n", content);
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.InternalServerError);
-        await Assert.That(response.Headers.Contains("xRegistry-commit-outcome")).IsTrue();
-        await Assert.That(response.Headers.GetValues("xRegistry-commit-outcome").Single()).IsEqualTo("committed");
-        var problemText = await response.Content.ReadAsStringAsync();
-        await Assert.That(problemText.Contains("no changes were committed", StringComparison.OrdinalIgnoreCase)).IsFalse();
-        var problem = RegistryJson.Parse(problemText).RootElement;
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(response.Headers.Location!.AbsoluteUri).IsEqualTo("https://public.example/registry/teams/g/notes/n");
+        var created = RegistryJson.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        await Assert.That(created.GetProperty("name").GetString()).IsEqualTo("created");
+        await Assert.That(logs.Entries.Any(entry => entry.Exception is RegistryCommittedCleanupException)).IsTrue();
         var transactionId = response.Headers.GetValues("xRegistry-txid").Single();
-        await Assert.That(problem.GetProperty("txid").GetString()).IsEqualTo(transactionId);
         using var snapshot = await persistence.ReadSnapshotAsync();
         var batch = snapshot.Find("$events/" + transactionId);
         await Assert.That(batch).IsNotNull();
         await Assert.That(batch!.Metadata.RootElement.GetProperty("events").EnumerateArray()
             .All(item => item.GetProperty("xregtxid").GetString() == transactionId)).IsTrue();
-        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("commit_cleanup_failed");
-        await Assert.That(problem.GetProperty("title").GetString()).IsEqualTo(
-            "The mutation committed, but cleanup failed; do not automatically retry this mutation.");
-        await Assert.That(problem.GetProperty("detail").GetString()).IsEqualTo(
-            "The mutation committed, but persistence cleanup failed. Do not automatically retry this mutation.");
 
         using var read = await host.Client.GetAsync("/teams/g/notes/n");
         await Assert.That(read.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -235,28 +230,25 @@ public class RegistryMutationCleanupHttpTests
 
         using var response = await host.Client.PutAsync("/teams/g/notes/n", content);
 
-        await Assert.That(response.StatusCode).IsEqualTo(kind == "unknown"
-            ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.InternalServerError);
-        var problem = RegistryJson.Parse(await response.Content.ReadAsStringAsync()).RootElement;
-        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo(kind switch
+        var body = RegistryJson.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        if (kind is "conflict" or "unknown")
         {
-            "conflict" => "conflict_cleanup_failed",
-            "unknown" => "commit_outcome_unknown",
-            _ => "commit_cleanup_failed"
-        });
-        if (kind == "conflict")
-        {
-            await Assert.That(response.Headers.GetValues("xRegistry-commit-outcome").Single()).IsEqualTo("not-committed");
-            var interactionId = response.Headers.GetValues("xRegistry-txid").Single();
-            await Assert.That(Guid.TryParseExact(interactionId, "N", out _)).IsTrue();
+            await Assert.That(response.StatusCode).IsEqualTo(kind == "unknown"
+                ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.InternalServerError);
+            await Assert.That(body.GetProperty("code").GetString()).IsEqualTo(kind == "conflict"
+                ? "conflict_cleanup_failed" : "commit_outcome_unknown");
+            await Assert.That(response.Headers.GetValues("xRegistry-commit-outcome").Single())
+                .IsEqualTo(kind == "conflict" ? "not-committed" : "unknown");
+            await Assert.That(response.Headers.Contains("xRegistry-txid")).IsFalse();
+            await Assert.That(body.TryGetProperty("txid", out _)).IsFalse();
             using var snapshot = await persistence.ReadSnapshotAsync();
-            await Assert.That(snapshot.Find("$events/" + interactionId) is null).IsTrue();
+            await Assert.That(snapshot.GetChildren("$events").Count()).IsEqualTo(commitFirst ? 1 : 0);
         }
         else
         {
-            await Assert.That(response.Headers.GetValues("xRegistry-commit-outcome").Single()).IsEqualTo(kind);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+            await Assert.That(body.GetProperty("name").GetString()).IsEqualTo("created");
             var transactionId = response.Headers.GetValues("xRegistry-txid").Single();
-            await Assert.That(problem.GetProperty("txid").GetString()).IsEqualTo(transactionId);
             using var snapshot = await persistence.ReadSnapshotAsync();
             await Assert.That(snapshot.Find("$events/" + transactionId) is not null).IsEqualTo(commitFirst);
         }

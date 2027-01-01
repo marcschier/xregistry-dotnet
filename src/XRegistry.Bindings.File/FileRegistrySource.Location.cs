@@ -21,10 +21,14 @@ internal static class FileRegistryLocation
     internal static Uri ParseUri(string endpoint)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
+        if (endpoint.StartsWith("file:/", StringComparison.OrdinalIgnoreCase) && !endpoint.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            endpoint = "file://" + endpoint[5..];
+        }
         if (!endpoint.StartsWith("file:", StringComparison.OrdinalIgnoreCase) ||
             !Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
         {
-            throw Denied("A well-formed absolute local File URI is required.");
+            throw Invalid("A well-formed absolute local File URI is required.");
         }
         Parse(uri);
         return uri;
@@ -38,10 +42,13 @@ internal static class FileRegistryLocation
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (!endpoint.IsAbsoluteUri || endpoint.Scheme != Uri.UriSchemeFile || endpoint.UserInfo.Length != 0 ||
-            endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
-            endpoint.Host.Length != 0 && !endpoint.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
         {
-            throw Denied("The File locator must have local authority and no credentials, query or fragment.");
+            throw Invalid("The File locator must have no credentials, query or fragment.");
+        }
+        if (endpoint.Host.Length != 0 && !endpoint.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            throw Denied("The File locator must have local authority.");
         }
         var original = endpoint.OriginalString;
         if (original.Length > MaxLocatorCharacters) { throw Limit("The File locator is too long."); }
@@ -61,8 +68,9 @@ internal static class FileRegistryLocation
         if (remainder.StartsWith("//", StringComparison.Ordinal))
         {
             var slash = remainder.IndexOf('/', 2);
-            if (slash < 0) { throw Denied("A File directory path is required."); }
+            if (slash < 0) { throw Invalid("A File directory path is required."); }
             var authority = remainder[2..slash];
+            if (authority.Contains('@')) { throw Invalid("File authorities must not contain user information."); }
             if (authority.Length != 0 && !authority.Equals("localhost", StringComparison.OrdinalIgnoreCase))
             {
                 throw Denied("Remote or decorated File authorities are not authorized.");
@@ -84,6 +92,10 @@ internal static class FileRegistryLocation
             if (component is "." or ".." || component.Any(c => char.IsControl(c) || c is '/' or '\\'))
             {
                 throw Denied("Decoded traversal, separators and controls are forbidden.");
+            }
+            if (index != 0 && component.Length >= 2 && char.IsAsciiLetter(component[0]) && component[1] is ':' or '|')
+            {
+                throw Denied("Nested drive designators are forbidden.");
             }
             components.Add(component);
         }
@@ -135,17 +147,21 @@ internal static class FileRegistryLocation
                     if (index + 2 >= input.Length || !char.IsAsciiHexDigit((char)input[index + 1]) ||
                         !char.IsAsciiHexDigit((char)input[index + 2]))
                     {
-                        throw Denied("A File URI contains an invalid percent escape.");
+                        throw Invalid("A File URI contains an invalid percent escape.");
                     }
                     current = (byte)((Hex(input[index + 1]) << 4) | Hex(input[index + 2]));
+                    if (current is (byte)'/' or (byte)'\\')
+                    {
+                        throw Denied("Encoded File path separators are forbidden.");
+                    }
                     index += 2;
                 }
                 decoded[count++] = current;
             }
             return Utf8.GetString(decoded, 0, count);
         }
-        catch (EncoderFallbackException exception) { throw new FederationException(FederationErrorCode.PolicyDenied, "Invalid File URI Unicode.", innerException: exception); }
-        catch (DecoderFallbackException exception) { throw new FederationException(FederationErrorCode.PolicyDenied, "Invalid File URI UTF-8 escapes.", innerException: exception); }
+        catch (EncoderFallbackException exception) { throw new FederationException(FederationErrorCode.InvalidPackage, "Invalid File URI Unicode.", innerException: exception); }
+        catch (DecoderFallbackException exception) { throw new FederationException(FederationErrorCode.InvalidPackage, "Invalid File URI UTF-8 escapes.", innerException: exception); }
     }
 
     private static int Hex(byte value) => value is >= (byte)'0' and <= (byte)'9' ? value - '0' : (value | 32) - 'a' + 10;
@@ -163,6 +179,7 @@ internal static class FileRegistryLocation
     }
 
     internal static FederationException Denied(string message) => new(FederationErrorCode.PolicyDenied, message);
+    private static FederationException Invalid(string message) => new(FederationErrorCode.InvalidPackage, message);
     internal static FederationException Unsupported(string message) => new(FederationErrorCode.UnsupportedOperation, message);
     internal static FederationException Limit(string message) => new(FederationErrorCode.LimitExceeded, message);
 }

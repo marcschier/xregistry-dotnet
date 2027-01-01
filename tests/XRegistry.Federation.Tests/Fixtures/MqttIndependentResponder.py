@@ -16,6 +16,20 @@ from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
 
+def rpc(topic_base, descriptor):
+    operation, target = descriptor["operation"], descriptor["target"]
+    args = {k: v for k, v in descriptor.items() if k in ("flags", "body", "page")}
+    if operation in ("model", "capabilities"):
+        return f"{topic_base}/{operation}/read", args
+    if operation in ("entity", "collection", "document"):
+        args["flags"] = {"doc": True}
+        return topic_base + ("/document" if operation == "document" else "") + "/read" + target, args
+    if "surface" in descriptor:
+        return f"{topic_base}/{descriptor['surface']}/{operation}", args
+    prefix = "/document/" if descriptor.get("view") == "document" else "/"
+    return topic_base + prefix + operation + target, args
+
+
 def main():
     endpoint = urlsplit(os.environ["XREGISTRY_TEST_MQTT_BROKER"])
     if endpoint.scheme != "mqtts" or endpoint.hostname != "localhost":
@@ -25,24 +39,30 @@ def main():
     collection = "/sets/test/things"
     version = collection + "/pump/versions/1"
     assigned = collection + "/pump/versions/server-chosen"
-    assigned_location = f"mqtts://localhost:{endpoint.port}/{quote(requests, safe='')}{assigned}"
+    assigned_location = f"mqtts://localhost:{endpoint.port}/{quote(requests)}/read{assigned}"
     model = {"groups": {"sets": {"singular": "set", "resources": {"things": {"singular": "thing"}}}}}
     capabilities = {"available": {}, "federation": {"resolution": "producer"}}
     expected = [
         ("capabilities", "/", capabilities),
-        ("model", "/", {"model": model}),
+        ("model", "/", model),
         ("entity", collection + "/pump", {"xid": collection + "/pump", "self": "#", "thingid": "pump"}),
         ("collection", collection, {
             "pump": {"xid": collection + "/pump", "self": "#/pump", "thingid": "pump"},
             "valve": {"xid": collection + "/valve", "self": "#/valve", "thingid": "valve"},
         }),
-        ("document", version, {
+        ("document", version, {"metadata": {"versionid": "1", "xid": version}, "document": {
             "base64": base64.b64encode(b"\x00\xff\r\n").decode("ascii"),
             "contenttype": "application/octet-stream",
-        }),
+        }}),
     ]
+    root = {"xid": "/", "registryid": "python-registry", "specversion": "1.0-rc4"}
+    root_read = {"operation": "read", "target": "/"}
     native = [
-        ({"operation": "read", "target": "/"}, {"xid": "/", "registryid": "python-registry", "specversion": "1.0-rc4"}),
+        (root_read, {**root, "registryuri": "urn:plant:View"}),
+        (root_read, root),
+        (root_read, {**root, "registryuri": "urn:plant:view"}),
+        (root_read, {**root, "registryuri": "relative"}),
+        (root_read, None),
         ({"operation": "read", "target": "/", "surface": "model"}, model),
         ({"operation": "read", "target": "/", "surface": "capabilities"}, capabilities),
         ({"operation": "read", "target": version, "view": "document"}, {
@@ -64,11 +84,17 @@ def main():
                 *links,
             ]},
             "origin": origin("/sets/upstream/things"),
-            "memberorigins": {identifier: origin("/sets/upstream/things/" + identifier)},
+            "memberorigins": {identifier: member_origin(identifier)},
         }
 
     def origin(xid):
         return {"source": "independent-python", "selectedxid": xid, "revision": "independent-1"}
+
+    def member_origin(identifier):
+        return {"source": "supplier-" + identifier, "selectedxid": "/sets/upstream/things/" + identifier,
+                "revision": identifier + "-pin", "registryuri": "urn:plant:" + identifier,
+                "catalog": {"source": "catalog", "selectedxid": "/categories/public/registries/" + identifier + "/versions/v2",
+                            "advertisement": {"binding": "http", "endpoint": "https://" + identifier + ".example/"}}}
 
     pages = [
         (first_page, page("valve", 0, [{"rel": "next", "cursor": cursor, "offset": 1, "count": 2}])),
@@ -86,7 +112,7 @@ def main():
         {"operation": "delete", "target": version, "flags": {"epoch": 5}},
         {"operation": "delete", "target": version, "flags": {"epoch": 6}},
         {"operation": "read", "target": version, "view": "document"},
-        {"operation": "process", "target": collection + "/pump", "flags": {"doc": True},
+        {"operation": "upsert", "target": collection + "/pump", "flags": {"doc": True},
          "body": {"name": "new publication"}},
         {"operation": "read", "target": assigned},
     ]
@@ -99,7 +125,7 @@ def main():
     client.tls_set(ca_certs=os.environ["XREGISTRY_TEST_MQTT_CA"])
 
     def connect(peer, _state, _flags, reason, _props):
-        if reason.is_failure or peer.subscribe(requests, qos=1)[0] != mqtt.MQTT_ERR_SUCCESS:
+        if reason.is_failure or peer.subscribe(requests + "/#", qos=1)[0] != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError("Independent producer could not subscribe.")
 
     def subscribed(_peer, _state, _mid, reasons, _props):
@@ -114,21 +140,24 @@ def main():
             result_body = {"value": value, "origin": origin(target)}
             if operation == "collection":
                 result_body["memberorigins"] = {
-                    "pump": origin("/sets/upstream/things/pump"),
-                    "valve": origin("/sets/upstream/things/valve"),
+                    "pump": member_origin("pump"),
+                    "valve": member_origin("valve"),
                 }
         elif native:
             expected_body, value = native.pop(0)
             result_body = {"value": value}
+            if expected_body == root_read:
+                result_body["origin"] = {**origin("/"), "registryuri": "urn:plant:View"}
         elif pages:
             expected_body, result_body = pages.pop(0)
         else:
             expected_body = mutation_requests.pop(0)
             result_body = None
-        body = json.loads(message.payload)
+        topic, args = rpc(requests, expected_body)
+        body = expected_body
         request = message.properties
-        if (body != expected_body or request.ResponseTopic != replies
-                or request.UserProperty != [("mrpc-version", "mrpc/1.0")]
+        if (message.topic != topic or json.loads(message.payload) != args or request.ResponseTopic != replies
+                or request.UserProperty != [("__protVer", "1.0")]
                 or request.ContentType != "application/json" or request.PayloadFormatIndicator != 1
                 or len(request.CorrelationData) != 16 or request.MessageExpiryInterval < 1):
             raise RuntimeError("The request did not match the independent wire fixture.")
@@ -137,13 +166,15 @@ def main():
         props.MessageExpiryInterval = min(5, request.MessageExpiryInterval)
         props.ContentType = "application/json"
         props.PayloadFormatIndicator = 1
-        props.UserProperty = [("mrpc-version", "mrpc/1.0"), ("mrpc-status", "200")]
-        if result_body is not None:
+        props.UserProperty = [("__protVer", "1.0"), ("__stat", "200")]
+        if body == root_read and result_body["value"] is None:
+            payload = {"error": {"code": "forbidden", "message": "Root access denied."}}
+        elif result_body is not None:
             payload = {"result": result_body}
-        elif body["operation"] == "process":
+        elif body["operation"] == "upsert":
             version_metadata.update(xid=assigned, versionid="server-chosen", self="#",
                                     epoch=1, name=body["body"]["name"])
-            payload = {"result": {"value": version_metadata, "contentlocation": assigned_location}}
+            payload = {"result": {"value": version_metadata, "location": assigned_location, "contentlocation": assigned_location}}
         elif body["operation"] == "delete":
             if body["flags"]["epoch"] == version_metadata["epoch"]:
                 version_metadata.clear()
@@ -156,7 +187,11 @@ def main():
                 if body["target"] == assigned:
                     value = {**version_metadata, "self": assigned_location}
                 elif body.get("view") == "document":
-                    value = {"metadata": version_metadata, "document": version_document}
+                    metadata = dict(version_metadata)
+                    if not body.get("flags", {}).get("doc"):
+                        root = f"mqtts://localhost:{endpoint.port}/{quote(requests)}"
+                        metadata.update(self=f"{root}/read{version}", documenturl=f"{root}/document/read{version}")
+                    value = {"metadata": metadata, "document": version_document}
                 else:
                     value = version_metadata
                 payload = {"result": {"value": value}}
@@ -164,7 +199,6 @@ def main():
                 payload = {"error": {"code": "not_found", "message": "The exact Version is absent."}}
         elif body["operation"] == "replace" and body["body"]["metadata"]["epoch"] == version_metadata["epoch"]:
             version_metadata["epoch"] += 1
-            version_metadata.pop("name", None)
             version_document.update(body["body"]["document"])
             payload = {"result": {"value": {"metadata": version_metadata, "document": version_document}}}
         elif body["body"]["epoch"] == version_metadata["epoch"]:
@@ -233,13 +267,13 @@ def request_dotnet_view():
         ("native-stale-delete", {"operation": "delete", "target": version, "flags": {}}),
         ("native-delete", {"operation": "delete", "target": version, "flags": {}}),
         ("native-missing", {"operation": "read", "target": version, "view": "document"}),
-        ("native-process", {"operation": "process", "target": collection + "/new-pump", "view": "document",
+        ("native-process", {"operation": "upsert", "target": collection + "/new-pump", "view": "document",
                             "flags": {"doc": True},
                             "body": {"metadata": {"wotid": "urn:test:new-pump", "name": "created by Python"},
                                      "document": {"base64": "AP8=", "contenttype": "application/octet-stream"}}}),
         ("native-assigned", {"operation": "read"}),
         ("native-stale-collection-delete", {"operation": "delete", "target": collection,
-                                          "body": {"b": {}, "new-pump": {"epoch": 999}}}),
+                                          "body": {"b": {}, "new-pump": {"meta": {"epoch": 999}}}}),
         ("native-collection-unchanged", {"operation": "read", "target": collection}),
         ("native-selective-delete", {"operation": "delete", "target": collection, "body": {"b": {}}}),
         ("native-collection-pruned", {"operation": "read", "target": collection}),
@@ -278,9 +312,10 @@ def request_dotnet_view():
         props.MessageExpiryInterval = 10
         props.ContentType = "application/json"
         props.PayloadFormatIndicator = 1
-        props.UserProperty = [("mrpc-version", "mrpc/1.0")]
+        props.UserProperty = [("__protVer", "1.0")]
         active = (name, body["target"], props.CorrelationData)
-        if peer.publish(requests, json.dumps(body), qos=1,
+        topic, args = rpc(requests, body)
+        if peer.publish(topic, json.dumps(args), qos=1,
                         properties=props).rc != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError("Independent requester could not publish the request.")
 
@@ -297,10 +332,13 @@ def request_dotnet_view():
         nonlocal version_epoch, replacement_epoch, next_cursor, assigned_target
         name, target, correlation = active
         props = message.properties
+        users = dict(props.UserProperty)
+        if "xregtxid" in users and not users.pop("xregtxid"):
+            raise RuntimeError("Empty transaction ID")
         if (message.topic != replies or message.qos != 1 or message.retain or props.CorrelationData != correlation
                 or getattr(props, "ResponseTopic", None) is not None or not 1 <= props.MessageExpiryInterval <= 10
                 or props.ContentType != "application/json" or props.PayloadFormatIndicator != 1
-                or dict(props.UserProperty) != {"mrpc-version": "mrpc/1.0", "mrpc-status": "200"}):
+                or users != {"__protVer": "1.0", "__stat": "200"}):
             raise RuntimeError(f"Unexpected MQTT reply properties for {name}.")
         response = json.loads(message.payload)
         if name in ("native-stale", "native-stale-delete", "native-missing", "native-stale-collection-delete"):
@@ -312,22 +350,18 @@ def request_dotnet_view():
         if "error" in response:
             raise RuntimeError(f"The .NET host rejected {name}: {response['error']['code']}.")
         result = response["result"]
-        origin = {"source": "dotnet-capture", "selectedxid": target, "revision": "snapshot-1"}
-        if not name.startswith("native-") and result["origin"] != origin:
-            raise RuntimeError(f"Incorrect captured origin for {name}.")
         value = result["value"]
         if name == "capabilities":
-            valid = value["federation"]["resolution"] == "producer"
+            valid = value["available"]["entities"]["mutable"] is True
         elif name == "model":
-            valid = value["model"]["groups"]["sets"]["resources"]["things"]["singular"] == "thingmodel"
+            valid = value["groups"]["sets"]["resources"]["things"]["singular"] == "thingmodel"
         elif name == "entity":
             valid = value["xid"] == resource and value["self"] == "#"
         elif name == "collection":
-            valid = (list(value) == ["a"] and value["a"]["xid"] == resource and value["a"]["self"] == "#/a"
-                     and result["memberorigins"] == {"a": {**origin, "selectedxid": resource}})
+            valid = set(value) == {"a", "b"} and value["a"]["xid"] == resource and value["a"]["self"] == "#/a"
         elif name == "document":
-            expected = b' {"id":"urn:test:device:v1","version":{"model":"1.0.0"},"properties":{"a":{"type":"number"}}}\r\n'
-            valid = value["contenttype"] == "application/tm+json" and base64.b64decode(value["base64"], validate=True) == expected
+            valid = (value["document"]["contenttype"] == "application/octet-stream"
+                     and base64.b64decode(value["document"]["base64"], validate=True) == b"\x00\x7f\r\n")
         elif name == "native-root":
             valid = value["xid"] == "/" and value["registryid"] == "live"
         elif name == "native-model":
@@ -363,13 +397,13 @@ def request_dotnet_view():
             valid = value is None
         elif name == "native-process":
             location = urlsplit(result["contentlocation"])
-            _, topic, path = location.path.split("/", 2)
-            assigned_target = "/" + path
+            topic, path = location.path[1:].split("/read/", 1)
+            assigned_target = "/" + unquote(path)
             metadata = value["metadata"]
             valid = (location.scheme == "mqtts" and location.netloc == endpoint.netloc
                      and not location.query and not location.fragment and unquote(topic) == requests
                      and assigned_target == metadata["xid"] == collection + "/new-pump/versions/" + metadata["versionid"]
-                     and "location" not in result and metadata["self"] == "#"
+                     and result["location"] == result["contentlocation"] and metadata["self"] == "#"
                      and base64.b64decode(value["document"]["base64"], validate=True) == b"\x00\xff")
         elif name == "native-assigned":
             valid = value["xid"] == assigned_target and value["name"] == "created by Python"
@@ -398,8 +432,34 @@ def request_dotnet_view():
         client.disconnect()
 
 
+def subscribe_to_endpoint(port, topic_filter):
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="endpoint-filter", protocol=mqtt.MQTTv5)
+    subscribed = False
+
+    def connect(peer, userdata, flags, reason, properties):
+        if reason.is_failure or peer.subscribe(topic_filter, qos=1)[0] != mqtt.MQTT_ERR_SUCCESS:
+            raise RuntimeError("Endpoint subscription failed.")
+
+    def acknowledge(peer, userdata, mid, reasons, properties):
+        nonlocal subscribed
+        subscribed = len(reasons) == 1 and reasons[0].value == 1
+
+    client.on_connect = connect
+    client.on_subscribe = acknowledge
+    client.connect("127.0.0.1", port, keepalive=15)
+    try:
+        deadline = time.monotonic() + 10
+        while not subscribed:
+            if time.monotonic() >= deadline or client.loop(timeout=0.25) != mqtt.MQTT_ERR_SUCCESS:
+                raise RuntimeError("The endpoint subscription was not acknowledged.")
+    finally:
+        client.disconnect()
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["request"]:
+    if sys.argv[1:2] == ["subscribe"]:
+        subscribe_to_endpoint(int(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1:] == ["request"]:
         request_dotnet_view()
     else:
         main()

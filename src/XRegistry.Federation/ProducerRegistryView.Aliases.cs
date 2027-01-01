@@ -52,7 +52,7 @@ public sealed partial class ProducerRegistryView
                 : Entity(await source.ReadAsync(new(FederationOperation.Entity, target + "/meta"), token).ConfigureAwait(false));
             if (targetMeta["xref"] is not null) { targetEntity = null; targetMeta = null; }
         }
-        catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.PolicyDenied)
+        catch (FederationException exception) when (!targetExists && exception.IsTargetMiss)
         {
             targetEntity = null;
             targetMeta = null;
@@ -75,7 +75,7 @@ public sealed partial class ProducerRegistryView
         try
         {
             var path = RegistryPath.Parse(RequiredString(meta, "xref"));
-            if (path.Kind != RegistryPathKind.Resource || path.IsDetails ||
+            if (path.Kind != RegistryPathKind.Resource || path.HasView ||
                 !source.Model!.Groups.TryGetValue(path.GroupType!, out var group) ||
                 !group.Resources.TryGetValue(path.ResourceType!, out var actual) ||
                 !ReferenceEquals(DocumentTreeFormat.Resource(source.Model, FederationSyntax.Xid(owner)), actual))
@@ -104,8 +104,13 @@ public sealed partial class ProducerRegistryView
             }
             var other = await candidate.GetAsync(token).ConfigureAwait(false);
             try { await other.ReadAsync(new(FederationOperation.Entity, target), token).ConfigureAwait(false); }
-            catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.PolicyDenied) { continue; }
-            throw new FederationException(FederationErrorCode.Ambiguous,
+            catch (FederationException exception) when (exception.IsTargetMiss) { continue; }
+            if (!sourceTargetExists)
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                    "The outward mapping would resolve a dangling alias to another source's Resource.");
+            }
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "The source-local alias target is owned by another source in the aggregate; its meaning cannot be projected.",
                 "alias_origin_conflict");
         }
@@ -286,6 +291,10 @@ public sealed partial class ProducerRegistryView
         value[resource.Singular + "id"] = path.ResourceId!.Value;
         value["xid"] = target;
         value["self"] = Url(target, resource.HasDocument && path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version);
+        if (resource.HasDocument && path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version)
+        {
+            value["documenturl"] = value[resource.Singular + "url"]?.DeepClone() ?? Url(target);
+        }
         value.Remove("shortself");
         return value;
     }

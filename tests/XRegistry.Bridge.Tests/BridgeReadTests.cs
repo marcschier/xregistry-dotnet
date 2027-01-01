@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -21,6 +22,83 @@ namespace XRegistry.Bridge.Tests;
 
 public class BridgeReadTests
 {
+    [Test]
+    public async Task SourceFailureExposesOnlyTheOutcomeAndStatusToTheBridgeLogger()
+    {
+        var source = new ControlledSource("upstream", "v1", [])
+        {
+            Override = (_, _) => throw new FederationException(FederationErrorCode.Unavailable,
+                "private-marker", "private-marker", new IOException("private-marker"))
+            {
+                HttpStatusCode = 404,
+                HttpTransactionId = "private-marker",
+                HttpProblemDetails = RegistryJson.Parse("""{"detail":"private-marker"}""").RootElement
+            }
+        };
+        await using var bridge = await BridgeFixture.StartAsync([source.Registration()]);
+        var logger = new FailureLogger();
+        bridge.Services.GetRequiredService<ILoggerFactory>().AddProvider(logger);
+        using var client = BridgeFixture.Client(bridge);
+        using var response = await client.GetAsync("/registry");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
+        await Assert.That((await response.Content.ReadAsStringAsync()).Contains("private-marker", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(response.Headers.ToString().Contains("private-marker", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(logger.Message).Contains("Unavailable");
+        await Assert.That(logger.Message).Contains("404");
+        await Assert.That(logger.Message!.Contains("private-marker", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(logger.Exception).IsNull();
+    }
+
+    private sealed class FailureLogger : ILoggerProvider, ILogger
+    {
+        internal string? Message { get; private set; }
+        internal Exception? Exception { get; private set; }
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Error;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Name != "BridgeReadFailure") { return; }
+            Message = formatter(state, exception);
+            Exception = exception;
+        }
+        public void Dispose() { }
+    }
+
+    [Test]
+    public async Task TransformedRegistryMetadataDoesNotReuseTheUpstreamStrongValidator()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("{}"));
+        var root = BridgeFixture.Common("/", "registryid", "upstream", "https://origin.example");
+        root["specversion"] = "1.0-rc4";
+        var bytes = Encoding.UTF8.GetBytes(root.ToJsonString());
+        await using var upstream = await BridgeFixture.StartAsync([new ControlledSource("unused", "v1", []).Registration()],
+            configure: app =>
+            {
+                app.MapGet("/origin/", (HttpContext http) =>
+                {
+                    http.Response.Headers.ETag = "\"upstream-exact\"";
+                    return Results.Bytes(bytes, "application/json");
+                });
+                app.MapGet("/origin/model", () => Results.Text(model.EffectiveModel.RootElement.GetRawText(), "application/json"));
+                app.MapGet("/origin/capabilities", () => Results.Text(
+                    """{"available":{"entities":{"mutable":false},"model":{"mutable":false}},"flags":[],"pagination":false}""",
+                    "application/json"));
+            });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(upstream.Urls.Single()), "/origin/"),
+            new() { AllowLoopbackHttp = true });
+        var registration = new FederationSourceRegistration("upstream", FederationRepresentation.ApiView,
+            (_, _) => ValueTask.FromResult(new FederationSourceLease(source, static () => ValueTask.CompletedTask)));
+        await using var bridge = await BridgeFixture.StartAsync([registration], BridgeFixture.Options with { Model = source.Model });
+        using var client = BridgeFixture.Client(bridge);
+        using var response = await client.GetAsync("/registry");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK).Because(await response.Content.ReadAsStringAsync());
+        await Assert.That(source.Observations.Last(item => item.SelectedXid == "/").ETag).IsEqualTo("\"upstream-exact\"");
+        await Assert.That((await BridgeFixture.Json(response)).GetProperty("registryid").GetString()).IsEqualTo("bridge");
+        await Assert.That(response.Headers.Contains("ETag")).IsFalse();
+    }
+
     [Test]
     public async Task RootAndGroupCollectionsComposeOrderedResourceUnits()
     {
@@ -53,6 +131,9 @@ public class BridgeReadTests
         await Assert.That(group.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(groupJson.GetProperty("filescount").GetInt32()).IsEqualTo(3);
         await Assert.That(groupJson.GetProperty("filesurl").GetString()).IsEqualTo("https://bridge.example/registry/dirs/g/files");
+        var groupOrigin = RegistryJson.Parse(group.Headers.GetValues("X-Bridge-Origins").Single()).RootElement.EnumerateObject().Single();
+        await Assert.That(groupOrigin.Name).IsEqualTo("/dirs/g");
+        await Assert.That(groupOrigin.Value.GetProperty("source").GetString()).IsEqualTo("local");
 
         using var resources = await client.GetAsync("/registry/dirs/g/files");
         var resourceJson = await BridgeFixture.Json(resources);
@@ -66,7 +147,7 @@ public class BridgeReadTests
     }
 
     [Test]
-    public async Task ResourceShadowOwnsEveryVersionAndDocumentWithoutOpeningLaterSources()
+    public async Task ResourceShadowOwnsEveryVersionAndDocumentAfterSiblingChecks()
     {
         var local = new ControlledSource("local", "v1", ["shared"]);
         var remote = new ControlledSource("remote", "v2", ["shared"]);
@@ -81,7 +162,7 @@ public class BridgeReadTests
         await Assert.That(missingVersion.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
         using var versions = await client.GetAsync("/registry/dirs/g/files/shared/versions");
         await Assert.That(string.Join(",", (await BridgeFixture.Json(versions)).EnumerateObject().Select(item => item.Name))).IsEqualTo("v1");
-        await Assert.That(remote.Opens).IsEqualTo(0);
+        await remote.AssertOnlySiblingChecksAsync();
         await Assert.That(local.Opens).IsEqualTo(local.Closes);
     }
 
@@ -102,6 +183,8 @@ public class BridgeReadTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(response.Headers.GetValues("xRegistry-xid").Single()).IsEqualTo(xid);
         await Assert.That(response.Headers.GetValues("xRegistry-self").Single())
+            .IsEqualTo("https://bridge.example/registry" + xid);
+        await Assert.That(response.Headers.GetValues("xRegistry-detailsurl").Single())
             .IsEqualTo("https://bridge.example/registry" + xid + "$details");
         await Assert.That(response.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("v1");
         await Assert.That(response.Content.Headers.ContentDisposition!.DispositionType).IsEqualTo("attachment");
@@ -155,7 +238,7 @@ public class BridgeReadTests
         await Assert.That(response.Content.Headers.ContentLocation).IsNull();
         await Assert.That(response.Content.Headers.ContentDisposition).IsNull();
         await Assert.That(response.Headers.Contains("xRegistry-xid")).IsFalse();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync();
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
@@ -172,7 +255,7 @@ public class BridgeReadTests
         await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString())
             .IsEqualTo("source_inconsistentsnapshot");
         await Assert.That(response.Content.Headers.ContentLocation).IsNull();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync();
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
@@ -562,7 +645,8 @@ public class BridgeReadTests
         source.Complete = true;
         source.Model = RegistryModel.Compile(RegistryJson.Parse("""{"groups":{"other":{"singular":"other"}}}"""));
         using var mismatch = await client.GetAsync("/registry/dirs/g/files/shared$details");
-        await Assert.That(mismatch.StatusCode).IsEqualTo(HttpStatusCode.BadGateway);
+        await Assert.That(mismatch.StatusCode).IsEqualTo(HttpStatusCode.NotImplemented);
+        await Assert.That((await BridgeFixture.Json(mismatch)).GetProperty("code").GetString()).IsEqualTo("source_unsupportedoperation");
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
@@ -591,12 +675,12 @@ public class BridgeReadTests
         };
         await using var app = await BridgeFixture.StartAsync([source.Registration()]);
         using var client = BridgeFixture.Client(app);
-        using var baseline = await client.GetAsync("/registry/dirs/g/files?sort=fileid%3Ddesc&doc");
+        using var baseline = await client.GetAsync("/registry/dirs/g/files$doc?sort=fileid%3Ddesc");
         await Assert.That(baseline.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var expectedBody = await baseline.Content.ReadAsByteArrayAsync();
         var expectedCalls = calls.Select(request => (request.Operation, request.Target, request.Selector, request.Representation)).ToArray();
 
-        using var response = await client.GetAsync("/registry/dirs/g/files?native=oci&epoch=bad&sort=fileid%3Ddesc&limit=0&future=%41%2B&doc&limit=invalid&future=second");
+        using var response = await client.GetAsync("/registry/dirs/g/files$doc?native=oci&epoch=bad&sort=fileid%3Ddesc&limit=0&future=%41%2B&limit=invalid&future=second");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(Convert.ToHexString(await response.Content.ReadAsByteArrayAsync())).IsEqualTo(Convert.ToHexString(expectedBody));
         await Assert.That(string.Join(",", (await BridgeFixture.Json(response)).EnumerateObject().Select(property => property.Name)))
@@ -774,7 +858,7 @@ public class BridgeReadTests
         await Assert.That(response.Content.Headers.ContentDisposition).IsNull();
         await Assert.That(response.Headers.Contains("xRegistry-fileurl")).IsFalse();
         await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsTrue();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync();
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
@@ -843,7 +927,7 @@ public class BridgeReadTests
         }
         await Assert.That(response.Headers.Location).IsNull();
         await Assert.That(response.Headers.Contains("xRegistry-fileurl")).IsFalse();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync();
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
@@ -873,6 +957,10 @@ public class BridgeReadTests
         await using var bootstrap = await FileRegistrySource.OpenAsync(endpoint, FileRegistryLayout.DocumentTree, authorizedRoot: endpoint);
         var model = bootstrap.Model;
         var empty = new ControlledSource("empty", "v1", []) { Model = model };
+        empty.Override = (request, _) => request.Operation == FederationOperation.Collection && request.Target == "/documents"
+            ? ValueTask.FromResult(FederationReadResult.FromMetadata("/documents", empty.Context,
+                RegistryJson.Parse("""{"kind":"collection","xid":"/documents","complete":true,"entities":{}}""").RootElement))
+            : empty.ReadDefault(request);
         var file = new FederationSourceRegistration("frozen", FederationRepresentation.DocumentView, async (budget, token) =>
         {
             var opened = await FileRegistrySource.OpenAsync(endpoint, FileRegistryLayout.DocumentTree,
@@ -884,6 +972,7 @@ public class BridgeReadTests
         using var response = await client.GetAsync("/registry/documents/main/assets/item");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(Convert.ToHexString(await response.Content.ReadAsByteArrayAsync())).IsEqualTo("7B2268656C6C6F223A22776F726C64227D0A");
+        await Assert.That(response.Headers.GetValues("X-Bridge-Sources").Single()).IsEqualTo("empty,frozen");
         await Assert.That(response.Headers.GetValues("X-Bridge-Binding").Single()).IsEqualTo("file");
         await Assert.That(response.Headers.GetValues("X-Bridge-Root-Sha256").Single())
             .IsEqualTo("7e4c37ca61b2b875ee055a8fc67e5c90c48b344689823a12dc1fb0a6e33232bf");
@@ -975,11 +1064,20 @@ internal static class BridgeFixture
     {
         get
         {
+            if (Environment.GetEnvironmentVariable("XREGISTRY_BRIDGE_TEST_ROOT") is { } repository)
+            {
+                if (!Path.IsPathFullyQualified(repository) || !File.Exists(Path.Combine(repository, "XRegistry.slnx")) ||
+                    !Directory.Exists(Path.Combine(repository, "tests", "Conformance", "Sources")))
+                {
+                    throw new InvalidOperationException("XREGISTRY_BRIDGE_TEST_ROOT must identify the xRegistry checkout.");
+                }
+                return repository;
+            }
             for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
             {
                 if (Directory.Exists(Path.Combine(folder.FullName, "tests", "Conformance", "Sources"))) { return folder.FullName; }
             }
-            throw new InvalidOperationException("Run bridge tests under the repository-contained artifacts path.");
+            throw new InvalidOperationException("Set XREGISTRY_BRIDGE_TEST_ROOT or use repository-contained artifacts.");
         }
     }
 
@@ -1041,6 +1139,21 @@ internal sealed class ControlledSource : IFederationReadSource
     internal readonly List<(FederationOperation Operation, string Target)> Reads = [];
     internal int Opens;
     internal int Closes;
+
+    internal async Task AssertOnlySiblingChecksAsync(bool expected = true)
+    {
+        if (!expected)
+        {
+            await Assert.That(Opens).IsEqualTo(0);
+            await Assert.That(Reads).IsEmpty();
+            return;
+        }
+        await Assert.That(Opens).IsGreaterThan(0);
+        await Assert.That(Closes).IsEqualTo(Opens);
+        await Assert.That(Reads.Any(read => read.Target == "/dirs")).IsTrue();
+        await Assert.That(Reads.All(read => read.Operation == FederationOperation.Collection &&
+            read.Target is "/dirs" or "/dirs/g/files")).IsTrue();
+    }
     internal string Name { get; }
     internal bool Complete { get; set; } = true;
     internal bool Producer { get; set; }

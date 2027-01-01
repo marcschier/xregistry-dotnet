@@ -361,18 +361,22 @@ public sealed partial class PublicationChannelStore
     private readonly int _maxValidationReads;
     private readonly long _maxValidationBytes;
     private readonly Func<PublicationOpenedSnapshot, CancellationToken, ValueTask>? _candidateValidator;
+    private readonly Func<RegistryPath, RegistryAccess, bool>? _canWriteChannel;
 
     /// <summary>Creates a publication store over the supplied registry persistence.</summary>
     /// <remarks>
     /// Validation limits cover candidate Version reads while validating required extensions and the
     /// optional candidate validator. Validators are trusted to bound their own work and any resources
     /// they acquire independently.
+    /// Bind <paramref name="canWriteChannel"/> to the authenticated publisher's local authorization
+    /// policy for channel creation, update and deletion. Without it, only trusted callers may write.
     /// </remarks>
     public PublicationChannelStore(IRegistryPersistence persistence, PublicationRegistryAccess registry,
         int maxDocumentBytes = 8 * 1024 * 1024,
         IEnumerable<IPublicationExtensionValidator>? extensionValidators = null,
         int maxValidationReads = 4096, long maxValidationBytes = 64 * 1024 * 1024,
-        Func<PublicationOpenedSnapshot, CancellationToken, ValueTask>? candidateValidator = null)
+        Func<PublicationOpenedSnapshot, CancellationToken, ValueTask>? candidateValidator = null,
+        Func<RegistryPath, RegistryAccess, bool>? canWriteChannel = null)
     {
         ArgumentNullException.ThrowIfNull(persistence);
         ArgumentNullException.ThrowIfNull(registry);
@@ -385,6 +389,7 @@ public sealed partial class PublicationChannelStore
         _maxValidationReads = maxValidationReads;
         _maxValidationBytes = maxValidationBytes;
         _candidateValidator = candidateValidator;
+        _canWriteChannel = canWriteChannel;
         var validators = new Dictionary<string, IPublicationExtensionValidator>(StringComparer.Ordinal);
         foreach (var validator in extensionValidators ?? [])
         {
@@ -426,11 +431,13 @@ public sealed partial class PublicationChannelStore
     /// </remarks>
     public async ValueTask<PublicationOpenRecord> PublishAsync(string channelResource,
         ReadOnlyMemory<byte> exactManifestBytes, IReadOnlyList<PublicationStoredObject> objects,
-        BigInteger expectedEpoch, CancellationToken cancellationToken = default)
+        BigInteger? expectedEpoch = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(channelResource);
         ArgumentNullException.ThrowIfNull(objects);
-        ArgumentOutOfRangeException.ThrowIfNegative(expectedEpoch);
+        var epoch = expectedEpoch ?? throw new PublicationException("invalid_attribute", "/epoch",
+            "A publication head update requires a non-null expected Meta epoch.");
+        ArgumentOutOfRangeException.ThrowIfNegative(epoch);
         cancellationToken.ThrowIfCancellationRequested();
         if (_persistence.IsReadOnly)
         {
@@ -438,6 +445,8 @@ public sealed partial class PublicationChannelStore
         }
 
         var channelPath = ParseChannelResource(channelResource);
+        var access = epoch.IsZero ? RegistryAccess.Create : RegistryAccess.Update;
+        CheckWritePolicy(channelPath, access);
         if (exactManifestBytes.Length > _maxDocumentBytes)
         {
             throw new PublicationException("object_limit", "",
@@ -450,11 +459,11 @@ public sealed partial class PublicationChannelStore
         var required = GetRequiredContent(manifest);
         var content = ValidateContent(manifest, required, objects, snapshotDescriptor, manifestBytes);
         var linked = manifest.Completeness == "linked" ? UnsuppliedDescriptors(required, content, cancellationToken) : [];
-        var nextEpoch = expectedEpoch + BigInteger.One;
+        var nextEpoch = epoch + BigInteger.One;
         PublicationOpenRecord? openRecord = null;
         if (manifest.RequiredExtensions.Count != 0 || _candidateValidator is not null)
         {
-            await CheckChannelBeforeValidationAsync(channelPath, channelResource, manifest.Scope, expectedEpoch,
+            await CheckChannelBeforeValidationAsync(channelPath, channelResource, manifest.Scope, epoch,
                 cancellationToken).ConfigureAwait(false);
             openRecord = CreateOpenRecord(channelResource, manifest, snapshotDescriptor, nextEpoch);
             openRecord.ValidateAgainstManifest(manifest);
@@ -475,7 +484,7 @@ public sealed partial class PublicationChannelStore
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var groupExists = CheckChannelForPublish(snapshot, channelPath, channelResource,
-                    manifest.Scope, expectedEpoch);
+                    manifest.Scope, epoch);
                 if (openRecord is null)
                 {
                     openRecord = CreateOpenRecord(channelResource, manifest, snapshotDescriptor, nextEpoch);
@@ -571,7 +580,8 @@ public sealed partial class PublicationChannelStore
                         var candidate = await _persistence.PrepareAsync(snapshot.Generation, mutations, cancellationToken)
                             .ConfigureAwait(false)
                             ?? throw new InvalidOperationException("The publication persistence returned no commit candidate.");
-                        await CommitPreparedAsync(candidate, channelResource, cancellationToken).ConfigureAwait(false);
+                        await CommitPreparedAsync(candidate, channelResource, channelPath, access, cancellationToken)
+                            .ConfigureAwait(false);
                         committed = true;
                         return openRecord;
                     }
@@ -579,11 +589,11 @@ public sealed partial class PublicationChannelStore
                     {
                         if (attempt == MaxChannelMutationAttempts)
                         {
-                            var actual = await ReadLatestEpochAsync(channelPath, expectedEpoch == BigInteger.Zero,
+                            var actual = await ReadLatestEpochAsync(channelPath, epoch == BigInteger.Zero,
                                 conflict, cancellationToken).ConfigureAwait(false);
-                            if ((actual ?? BigInteger.Zero) != expectedEpoch)
+                            if ((actual ?? BigInteger.Zero) != epoch)
                             {
-                                throw new PublicationChannelConflictException(channelResource, expectedEpoch, actual);
+                                throw new PublicationChannelConflictException(channelResource, epoch, actual);
                             }
 
                             throw;
@@ -640,6 +650,7 @@ public sealed partial class PublicationChannelStore
         }
 
         var channelPath = ParseChannelResource(channelResource);
+        CheckWritePolicy(channelPath, RegistryAccess.Delete);
         var channelKey = ChannelKey(channelPath);
         var retiredKey = RetiredChannelKey(channelPath);
 
@@ -681,7 +692,8 @@ public sealed partial class PublicationChannelStore
                     var candidate = await _persistence.PrepareAsync(snapshot.Generation, mutations, cancellationToken)
                         .ConfigureAwait(false)
                         ?? throw new InvalidOperationException("The publication persistence returned no commit candidate.");
-                    await CommitPreparedAsync(candidate, channelResource, cancellationToken).ConfigureAwait(false);
+                    await CommitPreparedAsync(candidate, channelResource, channelPath, RegistryAccess.Delete, cancellationToken)
+                        .ConfigureAwait(false);
                     committed = true;
                     return;
                 }
@@ -726,13 +738,24 @@ public sealed partial class PublicationChannelStore
         !conflict.Data.Contains("Publication.CommitDisposeFailure")
         && !conflict.HasCleanupFailure;
 
-    private static async ValueTask CommitPreparedAsync(IRegistryCommit candidate, string channelResource,
-        CancellationToken cancellationToken)
+    private void CheckWritePolicy(RegistryPath channel, RegistryAccess access)
+    {
+        if (_canWriteChannel is not null && !_canWriteChannel(channel, access))
+        {
+            throw new PublicationException("policy_denied", "/channel",
+                "The publisher is not authorized to change this channel.");
+        }
+    }
+
+    private async ValueTask CommitPreparedAsync(IRegistryCommit candidate, string channelResource,
+        RegistryPath channelPath, RegistryAccess access, CancellationToken cancellationToken)
     {
         Exception? failure = null;
         var committed = false;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            CheckWritePolicy(channelPath, access);
             cancellationToken.ThrowIfCancellationRequested();
             await candidate.CommitAsync(cancellationToken).ConfigureAwait(false);
             committed = true;
@@ -862,7 +885,7 @@ public sealed partial class PublicationChannelStore
             if (!string.Equals(manifest.Scope, state.Scope, StringComparison.Ordinal) ||
                 !string.Equals(manifest.Completeness, state.Completeness, StringComparison.Ordinal))
             {
-                throw new PublicationException("channel_manifest_mismatch", "",
+                throw new PublicationException("inconsistent_snapshot", "",
                     "The retained manifest does not match the channel metadata.");
             }
 
@@ -930,7 +953,7 @@ public sealed partial class PublicationChannelStore
                     "The channel head does not have a retained manifest.");
             var manifestBytes = await ReadBundleObjectAsync(snapshot, snapshotRecord, descriptor).ConfigureAwait(false);
             var manifest = PublicationManifest.ParseOwned(manifestBytes, limits: null);
-            openRecord.ValidateAgainstManifest(manifest);
+            openRecord.ValidateMaterializedView(manifest);
             manifest.Extensions.TryGetValue(PublicationComposition.ExtensionUri, out var composition);
             if (openRecord.HasRepeatedSources && composition is null)
             {
@@ -1537,7 +1560,7 @@ public sealed partial class PublicationChannelStore
     private static RegistryPath ParseChannelResource(string channelResource)
     {
         var path = RegistryPath.Parse(channelResource);
-        if (path.Kind != RegistryPathKind.Resource || path.IsDetails ||
+        if (path.Kind != RegistryPathKind.Resource || path.HasView ||
             !string.Equals(path.ResourceType, "channels", StringComparison.Ordinal))
         {
             throw new PublicationException("invalid_channel_resource", "/channel/reference/resource",

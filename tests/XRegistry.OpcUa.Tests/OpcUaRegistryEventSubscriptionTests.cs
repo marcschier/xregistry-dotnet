@@ -225,12 +225,13 @@ public class OpcUaRegistryEventSubscriptionTests
             new ExtensionObject(result), Decoder("io.xregistry.group.deprecated"), s_messageContext, header);
 
         await Assert.That(issues.Select(static issue => issue.FieldName).ToArray())
-            .IsEquivalentTo(["Epoch", "MetaEpoch", "Changed", "CorrelationId"]);
+            .IsEquivalentTo(["Epoch", "MetaEpoch", "Changed", "TxId"], StringComparer.Ordinal);
         await Assert.That(issues.Select(static issue => issue.FieldIndex).ToArray())
-            .IsEquivalentTo([7, 8, 9, 10]);
+            .IsEquivalentTo([7, 8, 9, 10], EqualityComparer<int>.Default);
         await Assert.That(issues.Select(static issue => issue.Result.StatusCode.CodeBits).ToArray())
             .IsEquivalentTo([StatusCodes.BadNodeIdUnknown.CodeBits, StatusCodes.BadAttributeIdInvalid.CodeBits,
-                StatusCodes.Uncertain.CodeBits, StatusCodes.BadUserAccessDenied.CodeBits]);
+                StatusCodes.Uncertain.CodeBits, StatusCodes.BadUserAccessDenied.CodeBits],
+                EqualityComparer<uint>.Default);
         await Assert.That(issues[0].Result.SymbolicId).IsEqualTo("filter-symbol");
         await Assert.That(issues[0].Result.AdditionalInfo).IsEqualTo("diagnostic-7");
         await Assert.That(((IList<OpcUaEventFilterFieldIssue>)issues).IsReadOnly).IsTrue();
@@ -306,10 +307,26 @@ public class OpcUaRegistryEventSubscriptionTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DiscoveryRefusesAbstractOrMalformedGeneratedEventTypes(bool malformed)
+    {
+        using var proxy = new SessionProxy
+        {
+            TypeDefinition = s_registryType,
+            EventTypeIsAbstract = malformed ? new Variant(0) : new Variant(true)
+        };
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(proxy.EventTypeReads.Single()).IsEqualTo(s_registryCreated);
+    }
+
+    [Test]
     public async Task DiscoveryReadsGeneratedTypesFromNotifierTypeAndItsSupertypes()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ParentTypes[s_registryType] = [s_baseType];
         proxy.GeneratedEvents[s_registryType] =
@@ -326,7 +343,7 @@ public class OpcUaRegistryEventSubscriptionTests
         ];
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, s_namespaceUris, s_notifier);
+            proxy, s_namespaceUris, s_notifier);
 
         await Assert.That(eventTypes.Count).IsEqualTo(5);
         await Assert.That(eventTypes[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
@@ -343,8 +360,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryDoesNotTreatForeignSameNamedEventsAsCompanionTypes()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         var foreignEvent = new NodeId(300u, 1);
         var namespaceUris = new NamespaceTable(
             ["http://opcfoundation.org/UA/", "urn:vendor:events", "http://opcfoundation.org/UA/xRegistry/"]);
@@ -356,7 +372,7 @@ public class OpcUaRegistryEventSubscriptionTests
         ];
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, namespaceUris, s_notifier);
+            proxy, namespaceUris, s_notifier);
 
         await Assert.That(eventTypes.Count).IsEqualTo(1);
         await Assert.That(eventTypes[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
@@ -367,8 +383,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRejectsCanonicalBrowseNameOnForeignEventNode()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         var foreignEvent = new NodeId(300u, 1);
         proxy.TypeDefinition = s_registryType;
         proxy.ReferenceOverride = request => request.ReferenceTypeId == ReferenceTypeIds.GeneratesEvent
@@ -376,7 +391,7 @@ public class OpcUaRegistryEventSubscriptionTests
             : null;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == foreignEvent)).IsFalse();
@@ -385,15 +400,14 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRejectsCanonicalEventBrowseNameWithUnknownNamespaceIndex()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ReferenceOverride = request => request.ReferenceTypeId == ReferenceTypeIds.GeneratesEvent
             ? [Declaration(s_registryCreated, NodeClass.ObjectType, browseNamespace: 9)]
             : null;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(error.Message).IsEqualTo("An event BrowseName refers to an unknown namespace.");
@@ -404,15 +418,14 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments("http://opcfoundation.org/UA/XRegistry/")]
     public async Task DiscoveryRequiresTheExactCompanionNamespaceUri(string candidateUri)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         var namespaceUris = new NamespaceTable(
             ["http://opcfoundation.org/UA/", "urn:vendor:events", candidateUri]);
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == s_registryCreated)).IsFalse();
@@ -428,8 +441,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments("wrong-base-parent")]
     public async Task DiscoveryRejectsEventsOutsideTheCompanionEventHierarchy(string shape)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         proxy.ReferenceOverride = request =>
@@ -463,7 +475,7 @@ public class OpcUaRegistryEventSubscriptionTests
         };
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == s_registryCreated &&
@@ -475,8 +487,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(true)]
     public async Task DiscoveryRejectsAmbiguousCompanionEventIdentities(bool sameNode)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = sameNode
             ?
@@ -491,7 +502,7 @@ public class OpcUaRegistryEventSubscriptionTests
             ];
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
     }
@@ -499,8 +510,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRejectsMultipleCompanionEventBaseIdentities()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] =
         [
@@ -513,7 +523,7 @@ public class OpcUaRegistryEventSubscriptionTests
                 : null;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(error.Message)
@@ -533,8 +543,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(2, "mixed")]
     public async Task DiscoveryResolvesCompanionIdentityAtTheSessionNamespaceIndex(int index, string kind)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         var companionIndex = checked((ushort)index);
         var companionUri = "http://opcfoundation.org/UA/xRegistry/";
         var namespaceUris = new NamespaceTable(index == 1
@@ -558,7 +567,7 @@ public class OpcUaRegistryEventSubscriptionTests
         proxy.GeneratedEvents[s_registryType] = [new(eventType, "RegistryCreatedEventType")];
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, namespaceUris, s_notifier);
+            proxy, namespaceUris, s_notifier);
 
         await Assert.That(eventTypes.Count).IsEqualTo(1);
         await Assert.That(eventTypes[eventType]).IsEqualTo("io.xregistry.registry.created");
@@ -570,8 +579,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryMapsExpandedCompanionEventNodeIdThroughTheSessionNamespaceTable()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ParentTypes[s_registryCreated] = [s_eventBaseType];
         proxy.ReferenceOverride = request => request.ReferenceTypeId == ReferenceTypeIds.GeneratesEvent
@@ -587,7 +595,7 @@ public class OpcUaRegistryEventSubscriptionTests
             : null;
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, s_namespaceUris, s_notifier);
+            proxy, s_namespaceUris, s_notifier);
 
         await Assert.That(eventTypes.Count).IsEqualTo(1);
         await Assert.That(eventTypes[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
@@ -596,8 +604,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryStopsIfSessionChangesDuringEventHierarchyValidation()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         proxy.ReferenceOverride = request =>
@@ -610,7 +617,7 @@ public class OpcUaRegistryEventSubscriptionTests
         };
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
         await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == s_eventBaseType)).IsFalse();
@@ -619,15 +626,14 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryAcceptsCompanionEventsInheritedByVendorNotifierTypes()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         var vendorType = new NodeId(200u, 1);
         proxy.TypeDefinition = vendorType;
         proxy.ParentTypes[vendorType] = [s_registryType];
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, s_namespaceUris, s_notifier);
+            proxy, s_namespaceUris, s_notifier);
 
         await Assert.That(eventTypes.Count).IsEqualTo(1);
         await Assert.That(eventTypes[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
@@ -638,15 +644,14 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryValidatesRepeatedEventDeclarationsOnlyOnce()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ParentTypes[s_registryType] = [s_baseType];
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         proxy.GeneratedEvents[s_baseType] = [new(s_registryCreated, "RegistryCreatedEventType")];
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, s_namespaceUris, s_notifier);
+            proxy, s_namespaceUris, s_notifier);
 
         await Assert.That(eventTypes.Count).IsEqualTo(1);
         await Assert.That(proxy.BrowseRequests.Count(request => request.NodeId == s_registryCreated &&
@@ -658,32 +663,31 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryReleasesEventHierarchyContinuationWhenPageBudgetIsExhausted()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         proxy.ContinuationForTypeNode = s_registryCreated;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier, maxBrowsePages: 3));
+                proxy, s_namespaceUris, s_notifier, maxBrowsePages: 3));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(error.Message).IsEqualTo("The event discovery page budget is exhausted.");
-        await Assert.That(proxy.ReleasedContinuations.Single()).IsEquivalentTo(s_continuationPoint);
+        await Assert.That(proxy.ReleasedContinuations.Single())
+            .IsEquivalentTo(s_continuationPoint, EqualityComparer<byte>.Default);
         await Assert.That(proxy.BrowseNextReleaseFlags.Single()).IsTrue();
     }
 
     [Test]
     public async Task DiscoveryRejectsNamespaceMappingsFromAnotherSessionBeforeReading()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesForSessionAsync(
-                session, s_namespaceUris, s_notifier, new NodeId(2u)));
+                proxy, s_namespaceUris, s_notifier, new NodeId(2u)));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
         await Assert.That(error.Message).IsEqualTo("The OPC UA Session changed during event-type discovery.");
@@ -697,8 +701,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments("next")]
     public async Task DiscoveryStopsWhenSessionChangesAndDoesNotReleaseContinuationsOnReplacement(string phase)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.SessionId = new NodeId(1u);
         proxy.SessionChangedTo = new NodeId(2u);
@@ -724,7 +727,7 @@ public class OpcUaRegistryEventSubscriptionTests
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier));
+                proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
         await Assert.That(error.Message).IsEqualTo("The OPC UA Session changed during event-type discovery.");
@@ -734,14 +737,13 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRetainsNativeReadFailureWhenSessionChangesAfterResponse()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.ReadStatus = StatusCodes.BadUserAccessDenied;
         proxy.AfterRead = proxy.ReplaceSession;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier));
+                proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
         await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(0);
@@ -750,8 +752,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryReadsGeneratedTypesFromDescendantNotifiers()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.NotifierChildren[s_notifier] = [s_groupNotifier];
         proxy.NotifierTypes[s_groupNotifier] = s_groupType;
@@ -761,7 +762,7 @@ public class OpcUaRegistryEventSubscriptionTests
         ];
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, s_namespaceUris, s_notifier);
+            proxy, s_namespaceUris, s_notifier);
 
         await Assert.That(eventTypes[s_groupDeprecated]).IsEqualTo("io.xregistry.group.deprecated");
         await Assert.That(proxy.BrowseRequests.Any(request =>
@@ -774,15 +775,14 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(7, true)]
     public async Task DiscoveryPageBudgetIsSharedAcrossAllBrowseOperations(int pages, bool succeeds)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
 
         if (succeeds)
         {
             var types = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier, maxBrowsePages: pages);
+                proxy, s_namespaceUris, s_notifier, maxBrowsePages: pages);
             await Assert.That(types[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
             await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(6);
         }
@@ -790,7 +790,7 @@ public class OpcUaRegistryEventSubscriptionTests
         {
             var error = await Assert.ThrowsAsync<FederationException>(async () =>
                 await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                    session, s_namespaceUris, s_notifier, maxBrowsePages: pages));
+                    proxy, s_namespaceUris, s_notifier, maxBrowsePages: pages));
             await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
             await Assert.That(error.Message).IsEqualTo("The event discovery page budget is exhausted.");
             await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(pages);
@@ -802,20 +802,20 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(2)]
     public async Task DiscoveryPageBudgetCountsEmptyContinuationPagesAndReleasesHandle(int continuedPages)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ReturnContinuationForGeneratedEvents = true;
         proxy.NextContinuation = s_continuationPoint;
         proxy.ContinuedPagesRemaining = continuedPages;
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier, maxBrowsePages: continuedPages + 2));
+                proxy, s_namespaceUris, s_notifier, maxBrowsePages: continuedPages + 2));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(error.Message).IsEqualTo("The event discovery page budget is exhausted.");
         await Assert.That(proxy.BrowseNextReleaseFlags.Count(flag => !flag)).IsEqualTo(continuedPages);
-        await Assert.That(proxy.ReleasedContinuations.Single()).IsEquivalentTo(s_continuationPoint);
+        await Assert.That(proxy.ReleasedContinuations.Single())
+            .IsEquivalentTo(s_continuationPoint, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -824,21 +824,20 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(5, true)]
     public async Task DiscoveryReferenceBudgetIsSharedAcrossAllBrowseOperations(int references, bool succeeds)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         if (succeeds)
         {
             var types = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier, maxReferences: references);
+                proxy, s_namespaceUris, s_notifier, maxReferences: references);
             await Assert.That(types.Count).IsEqualTo(1);
         }
         else
         {
             var error = await Assert.ThrowsAsync<FederationException>(async () =>
                 await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                    session, s_namespaceUris, s_notifier, maxReferences: references));
+                    proxy, s_namespaceUris, s_notifier, maxReferences: references));
             await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
             await Assert.That(error.Message).IsEqualTo("The event discovery reference budget is exhausted.");
             await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(4);
@@ -850,8 +849,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(2)]
     public async Task DiscoveryNotifierBudgetBoundsWideTreesBeforeReadingChildren(int children)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         proxy.NotifierChildren[s_notifier] =
@@ -862,7 +860,7 @@ public class OpcUaRegistryEventSubscriptionTests
         }
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier, maxNotifiers: children));
+                proxy, s_namespaceUris, s_notifier, maxNotifiers: children));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(error.Message).IsEqualTo("The event discovery notifier budget is exhausted.");
@@ -874,8 +872,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(3)]
     public async Task DiscoveryNotifierBudgetPermitsExactLimitCompletion(int limit)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         proxy.NotifierChildren[s_notifier] =
@@ -885,7 +882,7 @@ public class OpcUaRegistryEventSubscriptionTests
             proxy.NotifierTypes[child] = s_groupType;
         }
         var types = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, s_namespaceUris, s_notifier, maxNotifiers: limit);
+            proxy, s_namespaceUris, s_notifier, maxNotifiers: limit);
 
         await Assert.That(types.Count).IsEqualTo(1);
         await Assert.That(proxy.ReadCount).IsEqualTo(limit);
@@ -900,11 +897,10 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments("notifier", -1)]
     public async Task DiscoveryWorkBudgetsRejectInvalidConfigurationBeforeReading(string kind, int limit)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier,
+                proxy, s_namespaceUris, s_notifier,
                 maxBrowsePages: kind == "page" ? limit : 100,
                 maxReferences: kind == "reference" ? limit : 100,
                 maxNotifiers: kind == "notifier" ? limit : 100));
@@ -924,8 +920,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(5, true)]
     public async Task DiscoveryReferenceBudgetCountsUnrecognizedEvents(int limit, bool succeeds)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] =
         [
@@ -935,7 +930,7 @@ public class OpcUaRegistryEventSubscriptionTests
         if (succeeds)
         {
             var types = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier, maxReferences: limit);
+                proxy, s_namespaceUris, s_notifier, maxReferences: limit);
             await Assert.That(types.Count).IsEqualTo(1);
             await Assert.That(types[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
         }
@@ -943,7 +938,7 @@ public class OpcUaRegistryEventSubscriptionTests
         {
             var error = await Assert.ThrowsAsync<FederationException>(async () =>
                 await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                    session, s_namespaceUris, s_notifier, maxReferences: limit));
+                    proxy, s_namespaceUris, s_notifier, maxReferences: limit));
             await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
             await Assert.That(error.Message).IsEqualTo("The event discovery reference budget is exhausted.");
         }
@@ -957,8 +952,7 @@ public class OpcUaRegistryEventSubscriptionTests
     public async Task DiscoveryWorkBudgetReleasesOutstandingHandleAndRetainsCleanupFailure(
         string kind, bool releaseFails)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ReturnContinuationForGeneratedEvents = true;
         proxy.NextContinuation = [2];
@@ -967,13 +961,13 @@ public class OpcUaRegistryEventSubscriptionTests
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier, maxBrowsePages: kind == "page" ? 2 : 100,
+                proxy, s_namespaceUris, s_notifier, maxBrowsePages: kind == "page" ? 2 : 100,
                 maxReferences: kind == "reference" ? 1 : 100));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(error.Message).IsEqualTo($"The event discovery {kind} budget is exhausted.");
         await Assert.That(proxy.ReleasedContinuations.Single()).IsEquivalentTo(
-            kind == "page" ? s_continuationPoint : new byte[] { 2 });
+            kind == "page" ? s_continuationPoint : new byte[] { 2 }, EqualityComparer<byte>.Default);
         await Assert.That(proxy.BrowseNextReleaseFlags.Count(flag => !flag))
             .IsEqualTo(kind == "page" ? 0 : 1);
         if (releaseFails)
@@ -996,8 +990,7 @@ public class OpcUaRegistryEventSubscriptionTests
     public async Task DiscoveryAndDecodingRetainBothNativeDeprecationTransitions(
         string typePrefix, string entity, string subject)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         var deprecated = new NodeId(310u, 2);
         var undeprecated = new NodeId(311u, 2);
@@ -1008,7 +1001,7 @@ public class OpcUaRegistryEventSubscriptionTests
         ];
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, s_namespaceUris, s_notifier);
+            proxy, s_namespaceUris, s_notifier);
         var canonicalType = $"io.xregistry.{entity}.deprecated";
         await Assert.That(eventTypes.Count).IsEqualTo(2);
         await Assert.That(eventTypes[deprecated]).IsEqualTo(canonicalType);
@@ -1044,7 +1037,7 @@ public class OpcUaRegistryEventSubscriptionTests
         await Assert.That(clauses.All(clause => clause.TypeDefinitionId == ObjectTypeIds.BaseEventType)).IsTrue();
         await Assert.That(selectedPaths).IsEqualTo(
             "0:EventId,0:EventType,0:SourceNode,0:SourceName,0:Time," +
-            "2:SourceUrl,2:Subject,2:Epoch,2:MetaEpoch,2:Changed,2:CorrelationId");
+            "2:SourceUrl,2:Subject,2:Epoch,2:MetaEpoch,2:Changed,2:TxId");
         await Assert.That(filter.WhereClause.Elements.Count).IsEqualTo(0);
         await Assert.That(clauses.All(clause => string.IsNullOrEmpty(clause.IndexRange))).IsTrue();
     }
@@ -1052,8 +1045,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryFollowsBrowseContinuationPoints()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ReturnContinuationForGeneratedEvents = true;
         proxy.ContinuedEvents =
@@ -1062,7 +1054,7 @@ public class OpcUaRegistryEventSubscriptionTests
         ];
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, s_namespaceUris, s_notifier);
+            proxy, s_namespaceUris, s_notifier);
 
         await Assert.That(eventTypes[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
         await Assert.That(proxy.BrowseNextReleaseFlags.Count).IsEqualTo(1);
@@ -1073,15 +1065,14 @@ public class OpcUaRegistryEventSubscriptionTests
     public async Task DiscoveryReleasesContinuationWhenCancelled()
     {
         using var cancellation = new CancellationTokenSource();
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ReturnContinuationForGeneratedEvents = true;
         proxy.CancellationAfterEventBrowse = cancellation;
 
         await Assert.ThrowsAsync<OperationCanceledException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier, cancellationToken: cancellation.Token));
+                proxy, s_namespaceUris, s_notifier, cancellationToken: cancellation.Token));
 
         await Assert.That(proxy.BrowseNextReleaseFlags.Count).IsEqualTo(1);
         await Assert.That(proxy.BrowseNextReleaseFlags[0]).IsTrue();
@@ -1090,11 +1081,10 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRejectsObjectsWithoutSubscribeToEvents()
     {
-        var session = CreateSession();
-        ((SessionProxy)(object)session).EventNotifier = 0;
+        using var proxy = new SessionProxy { EventNotifier = 0 };
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
     }
@@ -1102,13 +1092,12 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRejectsNotifiersWithoutRecognizedXRegistryEventTypes()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_unknown, "VendorSpecificEventType")];
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
     }
@@ -1116,8 +1105,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRejectsEventDeclarationsOutsideTheConnectedServer()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] =
         [
@@ -1125,7 +1113,7 @@ public class OpcUaRegistryEventSubscriptionTests
         ];
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
     }
@@ -1133,13 +1121,12 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRejectsObjectTypesWithCompetingSupertypes()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ParentTypes[s_registryType] = [s_baseType, s_otherBaseType];
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
     }
@@ -1147,30 +1134,69 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRejectsObjectTypeCycles()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ParentTypes[s_registryType] = [s_baseType];
         proxy.ParentTypes[s_baseType] = [s_registryType];
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DiscoveryVisitsASharedResourceNotifierOnce(bool directFirst)
+    {
+        using var proxy = new SessionProxy();
+        var resource = new NodeId(102u, 2);
+        proxy.TypeDefinition = s_registryType;
+        proxy.NotifierChildren[s_notifier] = directFirst ? [resource, s_groupNotifier] : [s_groupNotifier, resource];
+        proxy.NotifierChildren[s_groupNotifier] = [resource];
+        proxy.NotifierTypes[s_groupNotifier] = s_groupType;
+        proxy.NotifierTypes[resource] = s_otherBaseType;
+        proxy.GeneratedEvents[s_otherBaseType] = [new(s_resourceDeprecated, "ResourceDeprecatedEventType")];
+
+        var events = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+            proxy, s_namespaceUris, s_notifier, maxNotifiers: 3);
+        await Assert.That(events[s_resourceDeprecated]).IsEqualTo("io.xregistry.resource.deprecated");
+        await Assert.That(proxy.ReadCount).IsEqualTo(3);
+        await Assert.That(proxy.BrowseRequests.Count(request => request.NodeId == resource &&
+            request.ReferenceTypeId == ReferenceTypeIds.HasNotifier)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task DiscoveryChecksTheLongestPathThroughAnAlreadyVisitedNotifier()
+    {
+        using var proxy = new SessionProxy();
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+        var chain = Enumerable.Range(0, 64).Select(i => new NodeId((uint)(500 + i), 2)).ToArray();
+        proxy.NotifierChildren[s_notifier] = [chain[62], chain[0]];
+        for (var i = 0; i < chain.Length; i++)
+        {
+            proxy.NotifierTypes[chain[i]] = s_groupType;
+            if (i + 1 < chain.Length) { proxy.NotifierChildren[chain[i]] = [chain[i + 1]]; }
+        }
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(proxy.ReadCount).IsEqualTo(65);
+    }
+
+    [Test]
     public async Task DiscoveryRejectsCyclesInNotifierHierarchy()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.NotifierChildren[s_notifier] = [s_groupNotifier];
         proxy.NotifierChildren[s_groupNotifier] = [s_notifier];
         proxy.NotifierTypes[s_groupNotifier] = s_groupType;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
     }
@@ -1181,8 +1207,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments("browse-next")]
     public async Task DiscoveryRejectsUncertainResultsAndRetainsNativeDiagnostics(string operation)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         proxy.ReadStatus = operation == "read" ? StatusCodes.Uncertain : StatusCodes.Good;
@@ -1191,7 +1216,7 @@ public class OpcUaRegistryEventSubscriptionTests
         proxy.ReturnContinuationForGeneratedEvents = operation == "browse-next";
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
         await Assert.That(error.InnerException).IsTypeOf<ServiceResultException>();
@@ -1212,8 +1237,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(true)]
     public async Task DiscoveryRetainsFailedBrowseAndEveryContinuationCleanupDiagnostic(bool nextPage)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ReturnContinuationForGeneratedEvents = true;
         proxy.ContinuedEvents = [new(s_registryCreated, "RegistryCreatedEventType")];
@@ -1223,17 +1247,19 @@ public class OpcUaRegistryEventSubscriptionTests
         proxy.ReleaseStatus = StatusCodes.Uncertain;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
         await Assert.That(((ServiceResultException)error.InnerException!).StatusCode)
             .IsEqualTo(StatusCodes.BadUserAccessDenied);
         await Assert.That(proxy.ReleasedContinuations.Count).IsEqualTo(nextPage ? 2 : 1);
-        await Assert.That(proxy.ReleasedContinuations[0]).IsEquivalentTo(s_continuationPoint);
+        await Assert.That(proxy.ReleasedContinuations[0])
+            .IsEquivalentTo(s_continuationPoint, EqualityComparer<byte>.Default);
         Exception[] cleanupFailures;
         if (nextPage)
         {
-            await Assert.That(proxy.ReleasedContinuations[1]).IsEquivalentTo(new byte[] { 2 });
+            await Assert.That(proxy.ReleasedContinuations[1])
+                .IsEquivalentTo(new byte[] { 2 }, EqualityComparer<byte>.Default);
             var aggregate = (AggregateException)error.Data["OpcUa.ContinuationReleaseFailure"]!;
             await Assert.That(aggregate.InnerExceptions.Count).IsEqualTo(2);
             cleanupFailures = aggregate.InnerExceptions.ToArray();
@@ -1260,8 +1286,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments("BrowseNextAsync", true)]
     public async Task DiscoveryMapsServiceFailureAndRetainsOriginalException(string operation, bool failAsynchronously)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.ReturnContinuationForGeneratedEvents = true;
         proxy.FailOperation = operation;
@@ -1269,7 +1294,7 @@ public class OpcUaRegistryEventSubscriptionTests
         var original = proxy.ServiceFailure;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
         await Assert.That(error.InnerException).IsSameReferenceAs(original);
@@ -1284,13 +1309,12 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(true)]
     public async Task DiscoveryRejectsNonGoodServiceDespiteGoodOperation(bool uncertain)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         var status = uncertain ? StatusCodes.Uncertain : StatusCodes.BadUserAccessDenied;
         proxy.Header.ServiceResult = status;
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(uncertain
             ? FederationErrorCode.Unavailable : FederationErrorCode.PolicyDenied);
@@ -1302,15 +1326,14 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryAcceptsGoodStatusSubcodes()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         proxy.ReadStatus = StatusCodes.GoodClamped;
         proxy.BrowseStatus = StatusCodes.GoodClamped;
 
         var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-            session, s_namespaceUris, s_notifier);
+            proxy, s_namespaceUris, s_notifier);
 
         await Assert.That(eventTypes.Count).IsEqualTo(1);
         await Assert.That(eventTypes[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
@@ -1331,8 +1354,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments("child-namespace")]
     public async Task DiscoveryRejectsMalformedTypeAndNotifierDeclarations(string shape)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         proxy.ReferenceOverride = request =>
@@ -1371,7 +1393,7 @@ public class OpcUaRegistryEventSubscriptionTests
         };
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         if (shape.EndsWith("-namespace", StringComparison.Ordinal))
@@ -1385,12 +1407,11 @@ public class OpcUaRegistryEventSubscriptionTests
     [Test]
     public async Task DiscoveryRejectsUnmappedSelectedNotifierBeforeReadingIt()
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
             await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, new NodeId(42u, 9)));
+                proxy, s_namespaceUris, new NodeId(42u, 9)));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(proxy.ReadCount).IsEqualTo(0);
@@ -1405,8 +1426,7 @@ public class OpcUaRegistryEventSubscriptionTests
     [Arguments(false, true)]
     public async Task DiscoveryEnforcesExactTypeAndNotifierDepthBudgets(bool typeHierarchy, bool exceedsBudget)
     {
-        var session = CreateSession();
-        var proxy = (SessionProxy)(object)session;
+        using var proxy = new SessionProxy();
         proxy.TypeDefinition = s_registryType;
         proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
         var maxEdges = typeHierarchy ? 31 : 63;
@@ -1430,7 +1450,7 @@ public class OpcUaRegistryEventSubscriptionTests
         if (exceedsBudget)
         {
             var error = await Assert.ThrowsAsync<FederationException>(async () =>
-                await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+                await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
             await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
             await Assert.That(error.Message).IsEqualTo(typeHierarchy
                 ? "The notifier ObjectType hierarchy exceeds the event discovery depth limit."
@@ -1439,7 +1459,7 @@ public class OpcUaRegistryEventSubscriptionTests
         else
         {
             var events = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
-                session, s_namespaceUris, s_notifier);
+                proxy, s_namespaceUris, s_notifier);
             await Assert.That(events.Count).IsEqualTo(1);
             await Assert.That(events[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
         }
@@ -1455,12 +1475,11 @@ public class OpcUaRegistryEventSubscriptionTests
             NodeClass = nodeClass
         };
 
-    private static ISessionClient CreateSession() => DispatchProxy.Create<ISessionClient, SessionProxy>();
-
-    public class SessionProxy : DispatchProxy
+    private sealed class SessionProxy() : TestSessionClient(new NodeId(1u))
     {
         public byte EventNotifier { get; set; } = 1;
-        public NodeId SessionId { get; set; } = new(1u);
+        public Variant EventTypeIsAbstract { get; init; } = new(false);
+        public List<NodeId> EventTypeReads { get; } = [];
         public NodeId SessionChangedTo { get; set; } = new(2u);
         public NodeId TypeDefinition { get; set; } = NodeId.Null;
         public NodeId CompanionEventBaseType { get; set; } = s_eventBaseType;
@@ -1485,7 +1504,6 @@ public class OpcUaRegistryEventSubscriptionTests
         public byte[] NextContinuation { get; set; } = [];
         public List<byte[]> ReleasedContinuations { get; } = [];
         public string? FailOperation { get; set; }
-        public bool FailAsynchronously { get; set; }
         public ServiceResultException ServiceFailure { get; } = new(StatusCodes.BadUserAccessDenied);
         public ResponseHeader Header { get; } = new();
         public ArrayOf<DiagnosticInfo> Diagnostics { get; } = [new DiagnosticInfo { AdditionalInfo = "native diagnostic" }];
@@ -1495,42 +1513,24 @@ public class OpcUaRegistryEventSubscriptionTests
 
         public void ReplaceSession() => SessionId = SessionChangedTo;
 
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        public override ValueTask<ReadResponse> ReadAsync(RequestHeader? requestHeader, double maxAge,
+            TimestampsToReturn timestampsToReturn, ArrayOf<ReadValueId> nodesToRead, CancellationToken ct = default)
         {
-#pragma warning disable CA2012
-            if (targetMethod?.Name == FailOperation &&
-                (FailOperation != "BrowseNextAsync" || !(bool)args![1]!))
+            if (FailOperation == nameof(ReadAsync))
             {
-                if (!FailAsynchronously)
-                {
-                    throw ServiceFailure;
-                }
-                return FailOperation switch
-                {
-                    "ReadAsync" => ValueTask.FromException<ReadResponse>(ServiceFailure),
-                    "BrowseAsync" => ValueTask.FromException<BrowseResponse>(ServiceFailure),
-                    "BrowseNextAsync" => ValueTask.FromException<BrowseNextResponse>(ServiceFailure),
-                    _ => throw new InvalidOperationException("Unexpected faulted service.")
-                };
+                return Fail<ReadResponse>(ServiceFailure);
             }
-            return targetMethod?.Name switch
+            Variant value;
+            if (nodesToRead[0].AttributeId == Attributes.IsAbstract)
             {
-                "get_SessionId" => SessionId,
-                "ReadAsync" => Read((ArrayOf<ReadValueId>)args![3]!),
-                "BrowseAsync" => Browse((ArrayOf<BrowseDescription>)args![3]!),
-                "BrowseNextAsync" => BrowseNext(
-                    (bool)args![1]!, (ArrayOf<ByteString>)args[2]!),
-                _ => throw new NotSupportedException($"Unexpected OPC UA service call: {targetMethod?.Name}."),
-            };
-#pragma warning restore CA2012
-        }
-
-        private ValueTask<ReadResponse> Read(ArrayOf<ReadValueId> nodes)
-        {
-            ReadCount++;
-            var value = nodes[0].AttributeId == Attributes.EventNotifier
-                ? new Variant(EventNotifier)
-                : default;
+                EventTypeReads.Add(nodesToRead[0].NodeId);
+                value = EventTypeIsAbstract;
+            }
+            else
+            {
+                ReadCount++;
+                value = nodesToRead[0].AttributeId == Attributes.EventNotifier ? new Variant(EventNotifier) : default;
+            }
             var response = new ReadResponse
             {
                 ResponseHeader = Header,
@@ -1542,9 +1542,14 @@ public class OpcUaRegistryEventSubscriptionTests
             return new(response);
         }
 
-        private ValueTask<BrowseResponse> Browse(ArrayOf<BrowseDescription> nodes)
+        public override ValueTask<BrowseResponse> BrowseAsync(RequestHeader? requestHeader, ViewDescription? view,
+            uint requestedMaxReferencesPerNode, ArrayOf<BrowseDescription> nodesToBrowse, CancellationToken ct = default)
         {
-            var request = nodes[0];
+            if (FailOperation == nameof(BrowseAsync))
+            {
+                return Fail<BrowseResponse>(ServiceFailure);
+            }
+            var request = nodesToBrowse[0];
             BrowseRequests.Add(request);
             if (request.ReferenceTypeId == ReferenceTypeIds.HasSubtype &&
                 request.NodeId == ContinuationForTypeNode)
@@ -1635,24 +1640,29 @@ public class OpcUaRegistryEventSubscriptionTests
             return new(response);
         }
 
-        private ValueTask<BrowseNextResponse> BrowseNext(bool release, ArrayOf<ByteString> continuationPoints)
+        public override ValueTask<BrowseNextResponse> BrowseNextAsync(RequestHeader? requestHeader,
+            bool releaseContinuationPoints, ArrayOf<ByteString> continuationPoints, CancellationToken ct = default)
         {
-            BrowseNextReleaseFlags.Add(release);
+            if (FailOperation == nameof(BrowseNextAsync) && !releaseContinuationPoints)
+            {
+                return Fail<BrowseNextResponse>(ServiceFailure);
+            }
+            BrowseNextReleaseFlags.Add(releaseContinuationPoints);
             if (continuationPoints.Count != 1 ||
                 (!continuationPoints[0].ToArray().SequenceEqual(s_continuationPoint) &&
                  !continuationPoints[0].ToArray().SequenceEqual(NextContinuation)))
             {
                 throw new InvalidOperationException("The test received an unexpected continuation point.");
             }
-            if (release)
+            if (releaseContinuationPoints)
             {
                 ReleasedContinuations.Add(continuationPoints[0].ToArray());
             }
-            var references = release
+            var references = releaseContinuationPoints
                 ? []
                 : ContinuedEvents.Select(item => Reference(item.NodeId, item.BrowseName, NodeClass.ObjectType)).ToArray();
             var continuation = NextContinuation;
-            if (!release && ContinuedPagesRemaining is { } remaining)
+            if (!releaseContinuationPoints && ContinuedPagesRemaining is { } remaining)
             {
                 ContinuedPagesRemaining = remaining - 1;
                 if (remaining <= 0)
@@ -1667,8 +1677,8 @@ public class OpcUaRegistryEventSubscriptionTests
                 Results = [new BrowseResult
                 {
                     References = new ArrayOf<ReferenceDescription>(references),
-                    StatusCode = release ? ReleaseStatus : NextStatus,
-                    ContinuationPoint = release ? default : new ByteString(continuation)
+                    StatusCode = releaseContinuationPoints ? ReleaseStatus : NextStatus,
+                    ContinuationPoint = releaseContinuationPoints ? default : new ByteString(continuation)
                 }]
             };
             AfterBrowseNext?.Invoke();

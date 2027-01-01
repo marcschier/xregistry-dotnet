@@ -70,7 +70,7 @@ public sealed class GitSnapshot
         GitReadBudget.Charge(ref visits, 1, limits.MaxTraversalObjects, "snapshot object visits");
         if (current.Type != GitObjectType.Commit)
         {
-            throw new GitDataException(GitFailure.UnsupportedFormat, "A Registry snapshot must resolve to a commit.");
+            throw Malformed("A Registry snapshot must resolve to a commit.");
         }
 
         var commitHeaders = Headers(current, limits, cancellationToken);
@@ -94,7 +94,7 @@ public sealed class GitSnapshot
         }
         catch (GitDataException exception) when (exception.Failure == GitFailure.MissingObject)
         {
-            throw new GitDataException(GitFailure.PathNotFound,
+            throw new GitDataException(GitFailure.SelectionUnavailable,
                 "The selected Git revision cannot be resolved to an available commit.", exception);
         }
     }

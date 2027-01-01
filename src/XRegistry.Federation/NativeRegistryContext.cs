@@ -59,6 +59,11 @@ public sealed record NativeRegistryContext
     public string Binding { get; }
     /// <summary>The exact selected source locator; credentials belong to the supplied reader, not here.</summary>
     public string Source { get; }
+    /// <summary>The supplying Registry's disclosed logical identity, independent of its endpoint or snapshot.</summary>
+    public string? RegistryUri { get; init; }
+    internal bool RootIdentityChecked { get; init; }
+
+    internal void CheckIdentity(string? expected) => FederationSyntax.CheckRegistryIdentity(RegistryUri, expected);
     /// <summary>Binding-specific resolved revision evidence, or no pin.</summary>
     public string? Revision { get; }
     /// <summary>Whether the binding guarantees immutable revision reads.</summary>

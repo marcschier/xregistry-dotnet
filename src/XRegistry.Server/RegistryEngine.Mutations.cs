@@ -14,13 +14,13 @@ public sealed partial class RegistryEngine
     private sealed partial class Request
     {
         private JsonObject? _ownerPostCollections;
-        private RegistryJson? _headerMetadata;
+        private RegistryJson? _decodedMetadata;
         private string? _headerGeneratedVersion;
         private WotVersionAssignment? _headerWotAssignment;
         private string? _headerWotResourceKey;
         private JsonObject? _headerWotInput;
 
-        private RegistryJson? SubmittedMetadata => _headerMetadata ?? _operation.Metadata;
+        private RegistryJson? SubmittedMetadata => _decodedMetadata ?? _operation.Metadata;
 
         private async ValueTask<RegistryJson> DecodeHeaderMetadataAsync(RegistryPath path, string key, bool documentMode)
         {
@@ -219,6 +219,19 @@ public sealed partial class RegistryEngine
 
         private async ValueTask ApplyAsync()
         {
+            if (_operation.OpcUaWriteEpoch is { } expected && _operation.NativeCreation is null)
+            {
+                CheckOpcUaWrite(_operation.Path, expected);
+            }
+            if (_operation.ExpectedDocument is { } pin)
+            {
+                var exact = Require(ServerJson.Key(_operation.Path));
+                if (exact.VersionIncarnation != pin.Incarnation || !exact.HadDocument ||
+                    ServerJson.Unsigned(exact.Original["epoch"]!, exact.Key) != pin.Epoch)
+                {
+                    throw ServerErrors.Create("invalid_state", exact.Key, "The opened Version changed or was replaced.");
+                }
+            }
             CheckReadonlyTarget();
             var path = _operation.Path;
             var key = ServerJson.Key(path);
@@ -230,14 +243,14 @@ public sealed partial class RegistryEngine
             }
 
             var documentMode = path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
-                ResourceDefinition(path).HasDocument && !path.IsDetails;
+                ResourceDefinition(path).HasDocument && !path.HasView;
             if (documentMode && !patch)
             {
                 CheckVersionContentType(_operation.ContentType, key);
             }
             if (_operation.MetadataHeaders is not null)
             {
-                _headerMetadata = await DecodeHeaderMetadataAsync(path, key, documentMode).ConfigureAwait(false);
+                _decodedMetadata = await DecodeHeaderMetadataAsync(path, key, documentMode).ConfigureAwait(false);
             }
 
             if (!documentMode && SubmittedMetadata is null)
@@ -247,7 +260,7 @@ public sealed partial class RegistryEngine
 
             if (documentMode && patch)
             {
-                throw ServerErrors.Create("details_required", key, "PATCH requires the metadata view for document-bearing entities.");
+                throw ServerErrors.Create("view_required", key, "PATCH requires the metadata view for document-bearing entities.");
             }
 
             var body = InputMetadata();
@@ -293,7 +306,7 @@ public sealed partial class RegistryEngine
                         var version = ApplyAssignedVersion(resource, specifiedVersion ?? _headerGeneratedVersion,
                             VersionInput(body, definition), documentMode, documentMode,
                             generated: specifiedVersion is null);
-                        _responsePath = RegistryPath.Parse(version.Key + (path.IsDetails ? "$details" : ""));
+                        _responsePath = RegistryPath.Parse(version.Key + path.ViewSuffix);
                     }
                     else
                     {
@@ -333,6 +346,69 @@ public sealed partial class RegistryEngine
                     break;
                 default:
                     throw ServerErrors.Create("action_not_supported", key, "This administrative metadata is not mutable.");
+            }
+        }
+
+        private void CheckOpcUaWrite(RegistryPath path, uint expected)
+        {
+            var key = ServerJson.Key(path);
+            Entity? target;
+            if (path.Kind is RegistryPathKind.Group or RegistryPathKind.Registry)
+            {
+                target = Find(key);
+            }
+            else if (path.Kind == RegistryPathKind.VersionCollection && ResourceDefinition(path).HasDocument &&
+                _operation.Action == RegistryAction.Post && expected == 0)
+            {
+                Require(ServerJson.Key(RegistryPath.ForGroup(path.GroupType!, path.GroupId!)));
+                return;
+            }
+            else if (path.Kind is RegistryPathKind.Meta or RegistryPathKind.Version && ResourceDefinition(path).HasDocument)
+            {
+                var entityKey = path.Kind == RegistryPathKind.Meta ? ResourceKey(path) : key;
+                target = _operation.OpcUaLabelUpdate ? Find(entityKey) : Require(entityKey);
+            }
+            else if (path.Kind == RegistryPathKind.Resource &&
+                (_operation.OpcUaLabelUpdate && ResourceDefinition(path).HasDocument ||
+                 ResourceDefinition(path) is { HasDocument: false } definition && definition.MaxVersions == 1))
+            {
+                target = RetainedVersion(path);
+            }
+            else
+            {
+                throw ServerErrors.Create("unsupported_operation", key, "The native metadata target is not supported.");
+            }
+            if (expected != 0 && (target?.Original["epoch"] is not { } epoch ||
+                ServerJson.Unsigned(epoch, key) != expected))
+            {
+                throw ServerErrors.Create("invalid_state", key, "The native metadata precondition failed.");
+            }
+            if (target is null && _operation.Action is RegistryAction.Post or RegistryAction.Patch)
+            {
+                throw ServerErrors.Create("not_found", key, "The native update requires an existing target.");
+            }
+            if (_operation.ApplyNativeChanges is { } apply)
+            {
+                _decodedMetadata = apply(ServerJson.Own(target!.Original, _engine.Limits.Json));
+                foreach (var field in _decodedMetadata.RootElement.EnumerateObject())
+                {
+                    var invalid = path.Kind switch
+                    {
+                        _ when _operation.OpcUaLabelUpdate => field.Name != "labels",
+                        RegistryPathKind.Meta => field.Name is not ("defaultversionid" or "defaultversionsticky"),
+                        RegistryPathKind.Group => _model.Groups[path.GroupType!].Resources.ContainsKey(field.Name),
+                        _ => field.Name is "meta" or "versions"
+                    };
+                    if (invalid)
+                    {
+                        throw ServerErrors.Create("bad_request", key, "The native change cannot address this field.");
+                    }
+                }
+            }
+            else if (path.Kind == RegistryPathKind.Resource && _operation.Metadata is { } metadata &&
+                (metadata.RootElement.TryGetProperty("meta", out _) || metadata.RootElement.TryGetProperty("versions", out _)))
+            {
+                throw ServerErrors.Create("bad_request", key, "A native metadata record cannot replace nested entities.");
             }
         }
 
@@ -471,9 +547,13 @@ public sealed partial class RegistryEngine
             {
                 EnsureGroup(path);
             }
-            else if (path.Kind == RegistryPathKind.VersionCollection && collection.Count == 0 && Find(ResourceKey(path)) is null)
+            else if (path.Kind == RegistryPathKind.VersionCollection && collection.Count == 0)
             {
-                throw ServerErrors.Create("missing_versions", key, "A new Resource requires at least one Version.");
+                if (Find(ResourceKey(path)) is null)
+                {
+                    throw ServerErrors.Create("missing_versions", key, "A new Resource requires at least one Version.");
+                }
+                if (_flags.SetDefault is not null) { EnsureResource(path); }
             }
 
             foreach (var entry in collection.OrderBy(static entry => entry.Key, StringComparer.OrdinalIgnoreCase))
@@ -534,14 +614,19 @@ public sealed partial class RegistryEngine
             var explicitVersion = previousDefault is not null && versions?.ContainsKey(previousDefault) == true
                 ? null : Identifier(versionInput, "versionid", resource.Key);
             var metaInput = body.TryGetPropertyValue("meta", out var metaValue) ? Map(metaValue, resource.Key + "/meta") : null;
-            var chosen = previousDefault ?? explicitVersion ?? (metaInput is null ? null : Identifier(metaInput, "defaultversionid", resource.Key));
-            if (chosen is null && _flags.SetDefault is { } requested && requested is not ("request" or "null"))
+            var chosen = previousDefault ?? explicitVersion;
+            if (chosen is null)
             {
-                chosen = requested;
+                chosen = _flags.SetDefault switch
+                {
+                    null => metaInput is null ? null : Identifier(metaInput, "defaultversionid", resource.Key),
+                    "request" or "null" => null,
+                    var requested => requested
+                };
             }
 
             var applyDefault = chosen is not null ? versions?.ContainsKey(chosen) != true : versions is null || versions.Count == 0;
-            if (patch && versionInput.Count == 0 && metaInput is not null && !resource.IsNew)
+            if (patch && versionInput.Count == 0 && metaInput is not null && previousDefault is not null && !resource.IsNew)
             {
                 applyDefault = false;
             }
@@ -576,7 +661,12 @@ public sealed partial class RegistryEngine
                     ("name", "compatibility"));
             }
             var input = (JsonObject)body.DeepClone();
-            if (patch && input.ContainsKey("defaultversionid") && !input.ContainsKey("defaultversionsticky"))
+            if (_flags.SetDefault is not null)
+            {
+                input.Remove("defaultversionid");
+                input.Remove("defaultversionsticky");
+            }
+            else if (patch && input.ContainsKey("defaultversionid") && !input.ContainsKey("defaultversionsticky"))
             {
                 input["defaultversionsticky"] = input["defaultversionid"] is not null;
             }
@@ -619,6 +709,10 @@ public sealed partial class RegistryEngine
                 ? new[] { documentName, documentName + "base64", documentName + "url" }.Where(input.ContainsKey).ToArray()
                 : [];
 
+            if (_operation.ExpectedDocument is not null && submittedDocuments.Length != 0)
+            {
+                throw ServerErrors.Create("bad_request", key, "Derived metadata cannot replace the staged file or supply a locator.");
+            }
             if (submittedDocuments.Length > 1)
             {
                 throw ServerErrors.With("one_resource", key, "Only one Document representation may be supplied.",
@@ -674,7 +768,7 @@ public sealed partial class RegistryEngine
             {
                 throw ServerErrors.With("hasdocument_violation", key, "A separate Document cannot be supplied for this type.", ("plural", definition.Plural));
             }
-            CheckVersionContentType(ServerJson.Text(entity.Attributes, "contenttype"), key);
+            CheckVersionContentType(ServerJson.Text(entity.Attributes, "contenttype"), key, definition);
 
             if (isNew)
             {
@@ -692,11 +786,18 @@ public sealed partial class RegistryEngine
             return entity;
         }
 
-        private static void CheckVersionContentType(string? contentType, string key)
+        private static void CheckVersionContentType(string? contentType, string key, RegistryResourceDefinition? definition = null)
         {
-            if (contentType is not null && !RegistryHeaderMetadata.TryParseConcreteMediaType(contentType, out _))
+            if (contentType is null) { return; }
+            if (!RegistryHeaderMetadata.TryParseConcreteMediaType(contentType, out var parsed))
             {
                 throw ServerErrors.With("invalid_attribute", key, "The contenttype attribute must name a concrete media type.",
+                    ("name", "contenttype"));
+            }
+            if (definition is not null && IsWotResource(definition) &&
+                !string.Equals(parsed.MediaType, WotMediaType(definition), StringComparison.OrdinalIgnoreCase))
+            {
+                throw ServerErrors.With("invalid_attribute", key, "The media type is not registered for this WoT document kind.",
                     ("name", "contenttype"));
             }
         }
@@ -717,6 +818,12 @@ public sealed partial class RegistryEngine
                 var validated = ValidateMetadata(ServerJson.Own(new JsonObject { [name + "url"] = value.DeepClone() }, _engine.Limits.Json),
                     definition.Attributes, new() { Mode = RegistryMetadataMode.ClientInput, Model = _model, Limits = _engine.Limits.Json }, entity.Key);
                 var reference = validated.Metadata.RootElement.GetProperty(name + "url").GetString()!;
+                if (_context.RequireAbsoluteDocumentRedirect &&
+                    (!UriSyntax.IsReference(reference, out var absoluteReference) || !absoluteReference))
+                {
+                    throw ServerErrors.With("invalid_attribute", entity.Key, "An absolute Document location is required.",
+                        ("name", name + "url"));
+                }
                 _documentReferences.Add(DocumentReference(entity.Key, reference));
                 entity.Attributes[name + "url"] = reference;
                 entity.DocumentAction = RegistryDocumentAction.Remove;
@@ -728,7 +835,8 @@ public sealed partial class RegistryEngine
             entity.Attributes.Remove(name + "url");
             if (documentMode)
             {
-                if (_operation.ContentType is null && DefaultOpenUsdDocumentMediaType(definition, entity.Attributes) is { } defaultContentType)
+                if (entity.IsNew && _operation.ContentType is null &&
+                    DefaultOpenUsdDocumentMediaType(definition, entity.Attributes) is { } defaultContentType)
                 {
                     entity.Attributes["contenttype"] = defaultContentType;
                 }
@@ -744,6 +852,10 @@ public sealed partial class RegistryEngine
                 {
                     entity.Document = [];
                     entity.DocumentAction = RegistryDocumentAction.Replace;
+                }
+                else if (_activeWotAssignment is { } assignment)
+                {
+                    entity.DocumentInput = _ => ValueTask.FromResult(assignment.Bytes);
                 }
                 else if (submitted[0] == name + "base64")
                 {
@@ -793,7 +905,7 @@ public sealed partial class RegistryEngine
                 if (!input.ContainsKey("contenttype") && (submitted[0] == name && !patch || entity.Attributes["contenttype"] is null))
                 {
                     entity.Attributes["contenttype"] = IsWotResource(definition)
-                        ? name == "thingdescription" ? "application/td+json" : "application/tm+json"
+                        ? WotMediaType(definition)
                         : DefaultOpenUsdDocumentMediaType(definition, entity.Attributes) ?? _operation.ContentType ?? "application/json";
                 }
             }
@@ -867,7 +979,7 @@ public sealed partial class RegistryEngine
             return id;
         }
 
-        private static JsonObject VersionInput(JsonObject body, RegistryResourceDefinition definition, bool resourceEnvelope = false)
+        private JsonObject VersionInput(JsonObject body, RegistryResourceDefinition definition, bool resourceEnvelope = false)
         {
             var attributes = (JsonObject)body.DeepClone();
             foreach (var attribute in definition.ResourceAttributes.Values)
@@ -878,6 +990,11 @@ public sealed partial class RegistryEngine
                 }
             }
 
+            if (IsWotResource(definition) && attributes[definition.Singular] is JsonObject)
+            {
+                var original = OriginalWotInput(body);
+                _wotInputs![attributes] = original;
+            }
             return attributes;
         }
 
@@ -896,6 +1013,7 @@ public sealed partial class RegistryEngine
                 else if (path.Kind == RegistryPathKind.VersionCollection)
                 {
                     Require(ResourceKey(path));
+                    if (_flags.SetDefault is not null) { EnsureResource(path); }
                 }
 
                 if (body is null)
@@ -915,11 +1033,22 @@ public sealed partial class RegistryEngine
                     foreach (var entry in body)
                     {
                         var id = ParseId(entry.Key);
-                        var child = Find(key + "/" + Uri.EscapeDataString(id.Value));
+                        var childKey = key + "/" + Uri.EscapeDataString(id.Value);
+                        var child = Find(childKey);
                         var input = Map(entry.Value, key);
                         if (child is not null)
                         {
                             DeleteEntity(child, input);
+                        }
+                        else
+                        {
+                            var idName = path.Kind switch
+                            {
+                                RegistryPathKind.GroupCollection => _model.Groups[path.GroupType!].Singular + "id",
+                                RegistryPathKind.ResourceCollection => ResourceDefinition(path).Singular + "id",
+                                _ => "versionid"
+                            };
+                            CheckId(input, idName, id.Value, childKey);
                         }
                     }
                 }
@@ -928,6 +1057,10 @@ public sealed partial class RegistryEngine
             {
                 var entity = Require(key);
                 var input = body ?? new JsonObject();
+                if (_operation.OpcUaDeleteEpoch is { } expected)
+                {
+                    CheckOpcUaDelete(path, entity, expected);
+                }
                 if (_flags.Epoch is { } epoch && !_flags.Ignore.Contains("epoch"))
                 {
                     if (path.Kind == RegistryPathKind.Resource)
@@ -941,6 +1074,33 @@ public sealed partial class RegistryEngine
                 }
 
                 DeleteEntity(entity, input);
+            }
+        }
+
+        private void CheckOpcUaDelete(RegistryPath path, Entity entity, uint expected)
+        {
+            var counter = entity;
+            if (path.Kind == RegistryPathKind.Version)
+            {
+                if (!ResourceDefinition(path).HasDocument ||
+                    ChildCount(ResourceKey(path) + "/versions") <= 1)
+                {
+                    throw ServerErrors.Create("invalid_state", entity.Key, "The only Version cannot be deleted independently.");
+                }
+            }
+            else if (path.Kind == RegistryPathKind.Resource && !ResourceDefinition(path).HasDocument)
+            {
+                var versions = Children(entity.Key + "/versions");
+                if (ResourceDefinition(path).MaxVersions != 1 || versions.Count != 1)
+                {
+                    throw ServerErrors.Create("unsupported_operation", entity.Key, "A native metadata Resource requires a sole Version.");
+                }
+                counter = versions[0];
+            }
+            if (expected != 0 && (counter.Original["epoch"] is not { } epoch ||
+                ServerJson.Unsigned(epoch, counter.Key) != expected))
+            {
+                throw ServerErrors.Create("mismatched_epoch", entity.Key, "The native Delete precondition failed.");
             }
         }
 
@@ -989,8 +1149,12 @@ public sealed partial class RegistryEngine
             }
             else if (path.Kind == RegistryPathKind.Version)
             {
-                CheckId(input, ResourceDefinition(path).Singular + "id", path.ResourceId!.Value, entity.Key);
+                if (_operation.Path.Kind != RegistryPathKind.VersionCollection)
+                {
+                    CheckId(input, ResourceDefinition(path).Singular + "id", path.ResourceId!.Value, entity.Key);
+                }
                 Guard(entity, input, "versionid", path.VersionId!.Value);
+                if (_operation.OpcUaDeleteEpoch is not null) { CheckRemovalPromise(entity); }
                 var resource = Require(ResourceKey(path));
                 if (ServerJson.Boolean(resource.Attributes, "readonly"))
                 {

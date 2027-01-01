@@ -7,6 +7,18 @@ catalog as permission to connect. The source owns an origin-isolated
 object, byte, result and traversal budgets. One session permits one active
 read rather than silently queueing unbounded work.
 
+Retain `LastCapture` after each read. It identifies the request, selected
+root, Core version, result XID and any requested Publication digest. Use
+`ObservationStart` and `ObservationCount` to find that read's responses
+in `Observations`, separate from bootstrap. `VersionXids` lists the
+Versions in the completed result, including projected API defaults,
+paginated collections and nested exports. It excludes unselected entries,
+navigation links and fields inside opaque domain data. A `200` followed by an
+interrupted body is incomplete. Check `IsComplete` before using the result
+and `Failure` for a translated error. Cancellation does not fabricate a
+Federation error. Keep these records private: request URLs and selectors
+can contain protected data.
+
 The overload accepting `FederationReadBudget` shares its counters with a larger
 composition or catalog-selection operation, including bootstrap. Supply no
 source options or use the exact `budget.Limits` instance in those options;
@@ -26,7 +38,11 @@ var result = await source.ReadAsync(new(
     representation: FederationRepresentation.ApiView), cancellation);
 ```
 
-Bootstrap verifies the returned `specversion` before interpreting the model.
+Bootstrap requests the advertised path without adding or collapsing trailing
+slashes. Without a root assertion, the verified response URL after permitted
+redirects supplies the base for later requests. Root assertions must agree
+exactly after reference resolution, including escape spelling and explicit
+ports. Bootstrap verifies the returned `specversion` before interpreting the model.
 This baseline supports `1.0-rc4`. It keeps the effective model and available
 model source distinct, validates their consistency, and interprets only
 enabled capabilities. An empty `modelsource` object means no source was
@@ -40,6 +56,14 @@ apply labels locally without that API. A serving `xregistry-root` Link
 cannot change the selected origin or include user information, even an
 empty user-information field. The same restriction applies to configured
 origins and continuation links, before credentials are requested.
+`CanFollowRegistryLink` also applies to root assertions, including those
+on later pages. The resolved root must match the effective root response
+URL exactly. A different trailing slash or percent encoding does not prove
+that the same view is served. Policy denial returns `policy_denied`;
+an unverified relocation returns `unsupported_operation` without a retry.
+Core requires `specversion` to be a nonempty string. Missing, empty and
+non-string values return `invalid_package`; unrecognized nonempty strings
+return `unsupported_version` before any model request.
 When enabled `flags` are supplied, they must be `null` or an array of
 strings. Unknown flag names are retained without enabling operations the
 reader does not support.
@@ -82,6 +106,13 @@ labels, epoch, or default Version attributes.
 
 ## Reads and ownership
 
+For live Document reads, the reader checks the owning Resource's Meta before
+and after acquisition. A one-hop alias retains the requested Version ID even
+if the target has a different default. An alias-facing `If-Match` validator
+cannot move to the target. Without supplier evidence, otherwise successful
+bytes or locators report `unsupported_operation`. A verified Publication
+uses its retained ownership evidence instead.
+
 All typed paths retain the selected Registry mount prefix and exact IDs.
 Core XIDs are relative URI paths. The source accepts ordinary or percent-escaped
 Core ID segments, decodes them exactly once for ordinal identity comparison, and
@@ -101,6 +132,20 @@ type and follows at most one hop. A `303` external-Document response must have
 an empty body and a Location matching the selected Version's domain URL.
 It becomes an **unfetched external descriptor**, never an implicit outbound
 request or a successful empty Document.
+Unchanged Meta does not establish unchanged Version bytes. Ordinary live
+reads do not download each representation twice. To recheck raw bytes,
+call `ReadDocumentIfMatchAsync` with the selected Version XID and its
+strong raw-response ETag under the same authorization and negotiation.
+Even a successful recheck does not establish a Registry-wide snapshot.
+
+Set `HttpFederationReadOptions.RecheckLiveCapture` to repeat a successful
+multi-request live read once before returning it. Both passes use the
+same authorization policy, deadline and budgets. The reader compares each
+response URI, ETag, media type and decoded body in order. Even a formatting
+change or a new opaque page URL can prevent confirmation. The extra pass
+is off by default because it repeats network reads and charges work for
+each body byte. It does not retry failed operations or replace Publication
+verification.
 When both the redirect and the Version details report an epoch, those epochs
 must agree even if the external URL has not changed.
 If the Version details reports `isdefault`, it must be a Boolean consistent
@@ -124,8 +169,8 @@ already returned results. This capture adapter materializes Documents within
 its finite single-object budget; use the lower-level HTTP client when streaming
 larger content without materializing a federation result.
 
-The default representation is Core document view. It is requested only when
-enabled `doc` support was observed; API view is always explicit. The adapter
+The default representation is Core document view. The adapter appends `$doc`
+to the path without requiring an advertised flag. API view is explicit. The adapter
 checks document-view navigation and rebases only model-known navigation
 pointers when wrapping entities in the abstract result envelope. Arbitrary
 Document bytes, domain URL attributes and user strings are not rewritten.
@@ -193,6 +238,14 @@ origin; the selected operation reports that dependency's URI. The entry
 Document and supplied dependency bytes remain separate.
 This does not freeze unversioned dependencies or qualify full API language validation.
 
+When relocating an entry, publish its dependencies at the destination and
+resolve each relative reference against the entry's new retrieval URL.
+For example, from `/apigroups/g/apis/entry/versions/1`, the relative path
+`../../operations/versions/1` selects an exact dependency Version in the
+same Group. `../../operations` follows that Resource's current default.
+Reacquire the entry and check the selected operation and its supplying URL
+after moving it. An unchanged entry digest alone cannot establish either.
+
 ### Authorized external API Documents
 
 Both acquisition methods accept an optional `resolveExternal` callback.
@@ -203,7 +256,12 @@ credentials and fragment-bearing retrieval URLs are rejected. A valid
 descriptor remains `Unavailable` without a resolver and causes no outbound
 retrieval.
 
-The callback owns transport authorization, redirects and bounded I/O. It
+The callback owns transport authorization, redirects and bounded I/O.
+Disable automatic redirects. Authorize each destination before sending
+the request, including any local or private address. Start a new request
+with credentials selected for that destination; do not copy authorization
+headers or cookies from the previous origin. Bound the whole redirect chain
+by request count, byte limits and a shared deadline. The callback
 returns independently owned `FederationDocument` bytes with an absolute
 effective retrieval `Origin`, including any approved redirect, or null when
 the Document cannot be acquired. Cancellation stops waiting for an
@@ -299,6 +357,8 @@ they do not turn a live HTTP source into an immutable snapshot.
 body cannot be read or parsed. When a Core error object is available, the
 exception also retains it as `HttpProblemDetails`. That object is untrusted
 source data, not safe diagnostic output for another caller.
+Only recognized Core problem types are copied to `Diagnostic`. A custom
+type URI can itself contain private data and stays in the original problem.
 When available, `HttpTransactionId` preserves the opaque response correlation
 ID from `xRegistry-txid` or the problem's `txid`. If both are present they must
 match exactly. Malformed or conflicting IDs set `HasInvalidHttpTransactionId`
@@ -354,7 +414,7 @@ integer and match the inlined map. A supplied inlined `xid`, Group or
 Resource ID, or `versionid` must match the entity's position in the Registry
 hierarchy. The reader also checks supplied IDs on API-view entities and
 collection members before using their metadata.
-For API-view Resources and Versions, a supplied `self` URL must identify
+For API-view Resources and Versions, the required `self` URL must identify
 the selected entity and use `$details` only for document-bearing types.
 The URL can use a different public origin and mount and is not fetched.
 A `401` or `403` still produces `policy_denied` when its JSON problem body
@@ -500,9 +560,9 @@ Set `HttpFederationReadOptions.CanReferenceExternalDocument` to filter these
 descriptors. The policy receives the original URL reference and the actual
 response URI after the reference matches Version metadata. A denial returns
 `policy_denied`; admission does not authorize later retrieval.
-A transport request deadline has the same outcome during body capture or a
-collection continuation. A deadline before the initial response reports
-`unavailable`; caller cancellation still propagates as cancellation.
+An HTTP page request timeout reports `unavailable` before or during body
+capture, including on a continuation. An interrupted byte stream is not a
+complete page. Caller cancellation still propagates as cancellation.
 Conflicting member IDs across pages also produce `inconsistent_snapshot`,
 including IDs that differ only by case. A case collision within one page
 makes that page invalid (`invalid_package`).
@@ -512,7 +572,7 @@ A `next` link that resolves to an already requested page is rejected with
 `limit_exceeded` before the reader sends another request.
 Relative `next` links resolve against the request URI of the page that
 advertised them. The reader preserves the supplied query and does not
-reattach `?doc` or other parameters from the initial request.
+reattach parameters from the initial request or add a view suffix to the link.
 If a pagination link advertises a total `count`, including on a `self` link,
 the total must stay the same wherever it is declared and match the number of
 members collected by the final page.

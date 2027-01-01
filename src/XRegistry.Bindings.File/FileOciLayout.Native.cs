@@ -59,9 +59,9 @@ internal sealed partial class FileOciLayoutNative : IDisposable
         var path = Path.Combine(parent.NativeRoot, name);
         if (OperatingSystem.IsWindows())
         {
-            if (CreateDirectory(path, 0) == 0 && Marshal.GetLastPInvokeError() != 183) { throw Io("Creating an OCI storage directory failed."); }
+            if (FilePublicationNative.CreateDirectory(path, 0) == 0 && Marshal.GetLastPInvokeError() != 183) { throw Io("Creating an OCI storage directory failed."); }
         }
-        else if (MkdirAt(parent.RootHandle, name, 0x1c0) != 0 && Marshal.GetLastPInvokeError() != 17)
+        else if (FilePublicationNative.MkdirAt(parent.RootHandle, name, 0x1c0) != 0 && Marshal.GetLastPInvokeError() != 17)
         {
             throw Io("Creating an anchored OCI storage directory failed.");
         }
@@ -159,7 +159,7 @@ internal sealed partial class FileOciLayoutNative : IDisposable
             {
                 throw Changed("The temporary OCI object's directory entry changed before placement.");
             }
-            if (RenameAt2(directory.RootHandle, temporaryName, directory.RootHandle, destinationName, replace ? 0u : 1u) != 0)
+            if (FilePublicationNative.RenameAt2(directory.RootHandle, temporaryName, directory.RootHandle, destinationName, replace ? 0u : 1u) != 0)
             {
                 var error = Marshal.GetLastPInvokeError();
                 if (!replace && error == 17) { return false; }
@@ -363,13 +363,8 @@ internal sealed partial class FileOciLayoutNative : IDisposable
 
     internal static FederationException Changed(string message) => new(FederationErrorCode.InconsistentSnapshot, message);
 
-    private static FederationException Io(string message, int? errorCode = null)
-    {
-        var error = errorCode ?? Marshal.GetLastPInvokeError();
-        var denied = OperatingSystem.IsWindows() ? error is 5 or 4390 or 4392 : error is 1 or 13 or 20 or 40;
-        return new(denied ? FederationErrorCode.PolicyDenied : FederationErrorCode.Unavailable,
-            message, innerException: new Win32Exception(error));
-    }
+    private static FederationException Io(string message, int? errorCode = null) =>
+        FileDocumentTreeReader.NativeError(message, errorCode ?? Marshal.GetLastPInvokeError());
 
     public void Dispose()
     {
@@ -428,8 +423,6 @@ internal sealed partial class FileOciLayoutNative : IDisposable
 
     [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial SafeFileHandle CreateFile(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
-    [LibraryImport("kernel32.dll", EntryPoint = "CreateDirectoryW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    private static partial int CreateDirectory(string path, nint security);
     [LibraryImport("kernel32.dll", EntryPoint = "GetFileInformationByHandle", SetLastError = true)]
     private static partial int GetFileInformation(SafeFileHandle handle, out WindowsInformation information);
     [LibraryImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", SetLastError = true)]
@@ -443,10 +436,6 @@ internal sealed partial class FileOciLayoutNative : IDisposable
     private static partial int FlushFileBuffers(SafeFileHandle handle);
     [LibraryImport("libc", EntryPoint = "openat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int OpenAt(SafeFileHandle parent, string name, int flags, uint mode);
-    [LibraryImport("libc", EntryPoint = "mkdirat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
-    private static partial int MkdirAt(SafeFileHandle parent, string name, uint mode);
-    [LibraryImport("libc", EntryPoint = "renameat2", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
-    private static partial int RenameAt2(SafeFileHandle oldParent, string oldName, SafeFileHandle newParent, string newName, uint flags);
     [LibraryImport("libc", EntryPoint = "unlinkat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int UnlinkAt(SafeFileHandle parent, string name, int flags);
     [LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]

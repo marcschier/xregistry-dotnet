@@ -118,7 +118,7 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
     public async ValueTask ProtectPublicationVersionAsync(RegistryPath version, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(version);
-        if (version is not { Kind: RegistryPathKind.Version, IsDetails: false })
+        if (version is not { Kind: RegistryPathKind.Version, HasView: false })
         {
             throw new ArgumentException("Expected an exact local Version XID.", nameof(version));
         }
@@ -270,8 +270,8 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
         int maxResultUtf8Bytes, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxResultUtf8Bytes);
-        var limits = _controlLimits with { MaxBytes = Math.Min(maxResultUtf8Bytes, _controlLimits.MaxBytes) };
-        return ExecuteCoreAsync(request, caller, principal, (reply, _, quota) => OpcUaDeploymentReply.Encode(reply, limits, quota),
+        return ExecuteCoreAsync(request, caller, principal,
+            (reply, _, quota) => OpcUaDeploymentReply.Encode(reply, _controlLimits, quota, maxResultUtf8Bytes),
             requiredGrant: null, cancellationToken);
     }
 
@@ -298,18 +298,30 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
         {
             return encode(Error("conflict"));
         }
+        catch (IOException) when (request is InspectTarget)
+        {
+            return encode(Error("unavailable"));
+        }
         catch (RegistryException exception)
         {
             var code = exception.Diagnostic.Code switch
             {
                 "unauthorized" or "forbidden" or "policy_denied" => "policy_denied",
                 "stage_not_found" => "stage_unavailable",
+                "unavailable" or "not_available" or "data_retrieval_error" when request is InspectTarget => "unavailable",
                 "invalid_request" or "not_found" or "stage_unavailable" or "conflict" or "stale_precondition" or
                     "unsupported_operation" or "integrity_error" or "validation_error" => exception.Diagnostic.Code,
                 "limit_exceeded" or "byte_limit" or "depth_limit" or "node_limit" or "number_limit" or "too_large" => "limit_exceeded",
                 _ => "validation_error"
             };
-            return encode(Error(code));
+            var coreError = exception.Diagnostic.Code switch
+            {
+                "invalid_attribute" or "unknown_attribute" or "required_attribute_missing" or
+                    "constraint_failure" or "versionid_not_allowed" or "format_violation" or "format_unknown" or
+                    "compatibility_violation" or "model_compliance_error" or "multiple_roots" => exception.Diagnostic.Code,
+                _ => null
+            };
+            return encode(new HttpsDeploymentReply.Error(code, null, coreError, null));
         }
         finally
         {
@@ -392,8 +404,10 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
     private async ValueTask<T> StartAsync<T>(IRegistrySnapshot snapshot, string principal, Begin request,
         RegistryOperationContext context, EncodeReply<T> encode, CancellationToken cancellationToken) where T : class
     {
-        var grant = AuthorizeTarget(snapshot, principal, request.Target, request.Mode, cancellationToken);
-        if (RegistryDeploymentProtection.IsProtected(snapshot, request.Target))
+        var model = _engine.ReadDeploymentModel(snapshot, cancellationToken);
+        var grant = DeploymentGrants.Authorize(snapshot, model, _registry, _binding, principal, request.Target,
+            request.Mode, cancellationToken);
+        if (RegistryDeploymentProtection.IsProtected(snapshot, request.Target, model))
         {
             return encode(Error("policy_denied"));
         }
@@ -401,12 +415,25 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
         {
             return encode(Error("limit_exceeded"));
         }
+        var definition = model.Groups[request.Target.GroupType!].Resources[request.Target.ResourceType!];
+        if (definition.HasDocument != (request.Descriptor is not null))
+        {
+            return encode(Error("validation_error"));
+        }
         if (_stages.Inspect(snapshot, grant.Owner, request.Target, id: null, cancellationToken) is null)
         {
             var observation = await _targets.InspectAsync(snapshot, _registry, _binding, principal, request.Target, context,
                 cancellationToken).ConfigureAwait(false);
-            if (observation.Mode != request.Mode || observation.HasDocument != (request.Descriptor is not null))
+            if ((observation.State == "version_present") != (request.Mode == DeploymentMode.Replace))
             {
+                return encode(Error("conflict"));
+            }
+            if (observation.Mode != request.Mode)
+            {
+                if (request.Mode == DeploymentMode.Create && !definition.SetVersionId)
+                {
+                    return encode(new HttpsDeploymentReply.Error("validation_error", null, "versionid_not_allowed", null));
+                }
                 return encode(Error("validation_error"));
             }
         }
@@ -447,7 +474,8 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
     {
         var stage = RequireStage(snapshot, principal, request.Stage, cancellationToken);
         var grant = DeploymentGrants.RequireActive(snapshot, stage.Owner, stage.Target, stage.Mode, cancellationToken);
-        if (RegistryDeploymentProtection.IsProtected(snapshot, stage.Target))
+        if (snapshot.Find(ServerJson.Key(grant.Scope.Group)) is null) { return encode(Error("not_found")); }
+        if (RegistryDeploymentProtection.IsProtected(snapshot, stage.Target, _engine.ReadDeploymentModel(snapshot, cancellationToken)))
         {
             return encode(Error("policy_denied"));
         }
@@ -455,10 +483,8 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
         {
             return encode(new HttpsDeploymentReply.Error("offset_mismatch", null, null, stage.NextOffset));
         }
-        if (stage.Descriptor is not { } descriptor || request.Data.IsEmpty)
-        {
-            return encode(Error("invalid_request"));
-        }
+        if (stage.Descriptor is not { } descriptor) { return encode(Error("unsupported_operation")); }
+        if (request.Data.IsEmpty) { return encode(Error("invalid_request")); }
         var maximum = (int)StageReply(stage, grant).MaxChunkBytes;
         if (request.Data.Length > maximum || (ulong)request.Data.Length > descriptor.Size - stage.NextOffset)
         {

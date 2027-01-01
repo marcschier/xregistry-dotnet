@@ -16,6 +16,33 @@ internal sealed record MqttPublishPacket(MqttPublishProperties Properties, ushor
     private const int JsonPropertiesSize = 5 + 19 + 2 + 3 + 16;
     internal long ReceivedTimestamp { get; init; }
 
+    internal const string EventContentType = "application/cloudevents+json";
+
+    internal static byte[] EncodeEvent(string topic, ushort identifier, ReadOnlySpan<byte> payload, int maxPacketBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(identifier);
+        if (!CatalogBindingSyntax.IsMqttTopicName(topic) || payload.IsEmpty)
+        {
+            throw Invalid("An event requires a concrete topic and a structured CloudEvent.");
+        }
+        var properties = 2 + 3 + EventContentType.Length;
+        var remaining = PublishRemainingSize(s_utf8.GetByteCount(topic), properties, payload.Length);
+        var size = PacketSize(remaining);
+        if (size > maxPacketBytes)
+        {
+            throw new FederationException(FederationErrorCode.LimitExceeded, "The MQTT event exceeds its packet byte limit.");
+        }
+        var frame = new byte[(int)size];
+        var writer = new PacketWriter(frame);
+        WriteHeader(ref writer, topic, identifier, (int)remaining, properties);
+        writer.Byte(0x01);
+        writer.Byte(1);
+        writer.Byte(0x03);
+        writer.Text(EventContentType);
+        writer.Bytes(payload);
+        return frame;
+    }
+
     internal static (byte[] Frame, byte[] Correlation) EncodeRequest(string topic, string responseTopic,
         ushort packetIdentifier, uint expiry, ReadOnlySpan<byte> payload, int maxPacketBytes) =>
         EncodeRequestCore(topic, responseTopic, packetIdentifier, expiry, payload, maxPacketBytes, deployment: false);
@@ -33,13 +60,14 @@ internal sealed record MqttPublishPacket(MqttPublishProperties Properties, ushor
         ArgumentOutOfRangeException.ThrowIfZero(expiry);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPacketBytes, 2);
         if (!CatalogBindingSyntax.IsMqttTopicName(topic) || !CatalogBindingSyntax.IsMqttTopicName(responseTopic) ||
-            string.Equals(topic, responseTopic, StringComparison.Ordinal) || payload.IsEmpty)
+            string.Equals(topic, responseTopic, StringComparison.Ordinal) || deployment && payload.IsEmpty)
         {
-            throw Invalid("An MQTT request needs distinct concrete topics and a nonempty payload.");
+            throw Invalid("An MQTT request needs distinct concrete topics and deployment requests require a payload.");
         }
 
         var properties = RequestPropertiesSize(responseTopic) +
-            (deployment ? 0 : 5 + "mrpc-version".Length + "mrpc/1.0".Length);
+            (deployment ? 0 : 5 + "__protVer".Length + "1.0".Length) -
+            (payload.IsEmpty ? 2 + 3 + "application/json".Length : 0);
         var remaining = PublishRemainingSize(s_utf8.GetByteCount(topic), properties, payload.Length);
         var size = PacketSize(remaining);
         if (size > maxPacketBytes)
@@ -50,10 +78,10 @@ internal sealed record MqttPublishPacket(MqttPublishProperties Properties, ushor
         var frame = new byte[(int)size];
         var writer = new PacketWriter(frame);
         WriteHeader(ref writer, topic, packetIdentifier, (int)remaining, properties);
-        WriteCommonProperties(ref writer, expiry, correlation, application: true);
+        WriteCommonProperties(ref writer, expiry, correlation, application: !payload.IsEmpty);
         writer.Byte(0x08);
         writer.Text(responseTopic);
-        if (!deployment) { WriteUserProperty(ref writer, "mrpc-version", "mrpc/1.0"); }
+        if (!deployment) { WriteUserProperty(ref writer, "__protVer", "1.0"); }
         writer.Bytes(payload);
         return (frame, correlation);
     }
@@ -85,7 +113,7 @@ internal sealed record MqttPublishPacket(MqttPublishProperties Properties, ushor
 
     // The transport must authorize the response topic and allocate a session-local packet identifier first.
     internal static byte[] EncodeReply(MqttPublishProperties request, ushort packetIdentifier, uint expiry,
-        string status, ReadOnlySpan<byte> payload, int maxPacketBytes)
+        string status, ReadOnlySpan<byte> payload, int maxPacketBytes, string? transactionId = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPacketBytes, 2);
         ArgumentOutOfRangeException.ThrowIfZero(packetIdentifier);
@@ -95,16 +123,22 @@ internal sealed record MqttPublishPacket(MqttPublishProperties Properties, ushor
         {
             throw Invalid("The MQTT reply needs the request's concrete Response Topic.");
         }
+        if (transactionId is not null && (!application || !CatalogBindingSyntax.IsMqttString(transactionId)))
+        {
+            throw Invalid("Only an application reply can carry a valid transaction ID.");
+        }
         var reply = new MqttPublishProperties(topic, 1, false, null, request.CorrelationData, expiry,
             application ? "application/json" : null, application ? (byte)1 : null,
-            [new("mrpc-version", "mrpc/1.0"), new("mrpc-status", status)]);
-        if (!MqttEnvelope.TryValidateReply(reply, topic, request.CorrelationData.Span, payload.Length, out _))
+            !application ? [new("__stat", status)] :
+                transactionId is null ? [new("__protVer", "1.0"), new("__stat", status)] :
+                    [new("__protVer", "1.0"), new("__stat", status), new("xregtxid", transactionId)]);
+        if (status == "204" || !MqttEnvelope.TryValidateReply(reply, topic, request.CorrelationData.Span, payload.Length, out _))
         {
             throw Invalid("The MQTT reply payload and properties do not meet the binding contract.");
         }
 
         var topicBytes = s_utf8.GetByteCount(topic);
-        var propertyBytes = ReplyPropertySize(application);
+        var propertyBytes = ReplyPropertySize(application, transactionId);
         var remaining = PublishRemainingSize(topicBytes, propertyBytes, payload.Length);
         var size = PacketSize(remaining);
         if (size > maxPacketBytes)
@@ -156,8 +190,8 @@ internal sealed record MqttPublishPacket(MqttPublishProperties Properties, ushor
         writer.Text(value);
     }
 
-    internal static int ReplyPayloadLimit(string responseTopic, int maxPacketBytes, int upperBound) =>
-        PayloadLimit(responseTopic, maxPacketBytes, upperBound, ReplyPropertySize(application: true));
+    internal static int ReplyPayloadLimit(string responseTopic, int maxPacketBytes, int upperBound, string? transactionId = null) =>
+        PayloadLimit(responseTopic, maxPacketBytes, upperBound, ReplyPropertySize(application: true, transactionId));
 
     internal static int DeploymentReplyPayloadLimit(string responseTopic, int maxPacketBytes, int upperBound) =>
         CatalogBindingSyntax.IsMqttTopicName(responseTopic)
@@ -192,12 +226,11 @@ internal sealed record MqttPublishPacket(MqttPublishProperties Properties, ushor
         return low;
     }
 
-    private static int ReplyPropertySize(bool application)
+    private static int ReplyPropertySize(bool application, string? transactionId)
     {
-        // Expiry, a 16-byte correlation, two fixed user properties, and optional JSON indicators.
-        var envelope = 5 + 19 + (5 + "mrpc-version".Length + "mrpc/1.0".Length) +
-            (5 + "mrpc-status".Length + 3);
-        return application ? envelope + 2 + 3 + "application/json".Length : envelope;
+        const int envelope = 5 + 19 + 5 + 6 + 3; // Expiry, correlation and __stat.
+        var transaction = transactionId is null ? 0 : 5 + "xregtxid".Length + s_utf8.GetByteCount(transactionId);
+        return application ? envelope + 5 + "__protVer".Length + "1.0".Length + 2 + 3 + "application/json".Length + transaction : envelope;
     }
 
     private static long PublishRemainingSize(int topicBytes, int propertyBytes, int payloadBytes) =>

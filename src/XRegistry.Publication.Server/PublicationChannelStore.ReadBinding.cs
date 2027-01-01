@@ -32,7 +32,7 @@ public sealed partial class PublicationChannelStore
         ArgumentNullException.ThrowIfNull(version);
         cancellationToken.ThrowIfCancellationRequested();
         var path = RegistryPath.Parse(version);
-        if (path.Kind != RegistryPathKind.Version || path.IsDetails)
+        if (path.Kind != RegistryPathKind.Version || path.HasView)
         {
             throw new PublicationException("invalid_version", "/version",
                 "A retained publication document requires an exact Version XID.");

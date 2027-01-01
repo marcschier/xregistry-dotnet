@@ -99,8 +99,9 @@ public class ApiProducerFormatTests
 
     [Test]
     [Arguments("OpenAPI/3.1", true)]
-    [Arguments("openapi/3.1", false)]
-    public async Task ProducerNonApiFormatMatchVersionsUsesOrdinalEquality(string second, bool accepted)
+    [Arguments("openapi/3.1", true)]
+    [Arguments("OpenAPI/3.0", false)]
+    public async Task ProducerNonApiFormatMatchVersionsIgnoresCase(string second, bool accepted)
     {
         var model = OneGroupModel("group", "api", matchFormat: true);
         var source = OneGroupSource(model, "OpenAPI/3.1", second, true);
@@ -149,7 +150,8 @@ public class ApiProducerFormatTests
             read.Operation == FederationOperation.Collection && read.Target == Item + "/versions")).IsTrue();
         await Assert.That(source.Entities[Item + "/versions/v2"]["format"]!.GetValue<string>()).IsEqualTo(second);
         await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(later.Reads.Select(read => read.Target).Distinct().Single()).IsEqualTo("/gs");
+        await Assert.That(later.Reads.All(read => read.Operation == FederationOperation.Collection)).IsTrue();
     }
 
     [Test]
@@ -179,7 +181,8 @@ public class ApiProducerFormatTests
         }
         await Assert.That(source.Entities.ContainsKey(Item + "/versions/v2")).IsFalse();
         await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(later.Reads.Select(read => read.Target).Distinct().Single()).IsEqualTo("/gs");
+        await Assert.That(later.Reads.All(read => read.Operation == FederationOperation.Collection)).IsTrue();
     }
 
     [Test]
@@ -272,7 +275,9 @@ public class ApiProducerFormatTests
             if (scenario == "null") { await Assert.That(raw["format"] is null).IsTrue(); }
         }
         await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(later.Reads.Any(read => read.Target == "/refs")).IsTrue();
+        await Assert.That(later.Reads.All(read => read.Operation == FederationOperation.Collection &&
+            read.Target is "/refs" or "/targets")).IsTrue();
     }
 
     [Test]

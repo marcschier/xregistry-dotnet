@@ -59,6 +59,41 @@ public class PublicationOpenRecordTests
     }
 
     [Test]
+    public async Task RepeatingSourcesRequiresTheManifestCompositionEvenForAnEmptyWireList()
+    {
+        var manifest = PublicationManifest.Parse(ManifestBytes);
+        var snapshot = SnapshotDescriptor(manifest);
+        var failure = await Assert.That(() => PublicationOpenRecord.CreateWithSources(manifest, snapshot, "{}"u8))
+            .Throws<PublicationException>();
+        await Assert.That(failure!.Code).IsEqualTo("inconsistent_snapshot");
+        await Assert.That(failure.Path).IsEqualTo("/sources");
+        var json = JsonNode.Parse(CreateOpenRecord(manifest, snapshot))!;
+        json["sources"] = new JsonArray();
+        var parsed = PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString()));
+        var mismatch = await Assert.That(() => parsed.ValidateAgainstManifest(manifest)).Throws<PublicationException>();
+        await Assert.That(mismatch!.Code).IsEqualTo("inconsistent_snapshot");
+        await Assert.That(mismatch.Path).IsEqualTo("/sources");
+    }
+
+    internal static PublicationOpenRecord ParseWithSource(string scope, PublicationByteDescriptor snapshot,
+        PublicationByteDescriptor registry, string completeness, PublicationSnapshotSource source)
+    {
+        var json = JsonNode.Parse(PublicationOpenRecord.Create(scope, snapshot, registry, completeness).GetExactBytes())!;
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WritePropertyName("registry");
+            PublicationJson.WriteRegistry(writer, source.Registry);
+            writer.WritePropertyName("snapshot");
+            PublicationJson.WriteDescriptor(writer, source.Snapshot);
+            writer.WriteEndObject();
+        }
+        json["sources"] = new JsonArray(JsonNode.Parse(buffer.ToArray()));
+        return PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString()));
+    }
+
+    [Test]
     public async Task CreatingAnOpenRecordRejectsOversizedScopeWithoutAllocatingTheOutput()
     {
         var manifest = PublicationManifest.Parse(ManifestBytes);
@@ -158,7 +193,7 @@ public class PublicationOpenRecordTests
         var mismatchedOpen = PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString()));
         var error = await Assert.That(() => mismatchedOpen.ValidateAgainstManifest(manifest))
             .Throws<PublicationException>();
-        await Assert.That(error!.Code).IsEqualTo("open_context_mismatch");
+        await Assert.That(error!.Code).IsEqualTo("inconsistent_snapshot");
     }
 
     [Test]
@@ -173,7 +208,7 @@ public class PublicationOpenRecordTests
         var headError = await Assert.That(() => PublicationOpenRecord.Parse(CreateOpenRecord(manifest, snapshot))
                 .ValidateSelectedHead(wrongHead))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected selected head mismatch.");
-        await Assert.That(headError.Code).IsEqualTo("open_head_mismatch");
+        await Assert.That(headError.Code).IsEqualTo("inconsistent_snapshot");
     }
 
     [Test]
@@ -381,7 +416,7 @@ public class PublicationOpenRecordTests
         {
             var error = await Assert.That(() => open.ValidateAgainstManifest(manifest))
                 .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected context mismatch.");
-            await Assert.That(error.Code).IsEqualTo("open_context_mismatch");
+            await Assert.That(error.Code).IsEqualTo("inconsistent_snapshot");
         }
 
         await Assert.That(open.GetExactBytes().SequenceEqual(bytes)).IsTrue();
@@ -422,7 +457,7 @@ public class PublicationOpenRecordTests
         {
             var error = await Assert.That(() => open.ValidateSelectedHead(selected))
                 .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected head mismatch.");
-            await Assert.That(error.Code).IsEqualTo("open_head_mismatch");
+            await Assert.That(error.Code).IsEqualTo("inconsistent_snapshot");
         }
 
         await Assert.That(open.Channel!.Epoch).IsEqualTo(new BigInteger(12));
@@ -549,8 +584,7 @@ public class PublicationOpenRecordTests
                     ["resource"] = "/publications/team/channels/stable"
                 },
                 ["epoch"] = 12
-            },
-            ["sources"] = new JsonArray()
+            }
         };
         return Encoding.UTF8.GetBytes(document.ToJsonString());
     }

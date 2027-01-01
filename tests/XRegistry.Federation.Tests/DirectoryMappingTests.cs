@@ -15,6 +15,46 @@ public class DirectoryMappingTests
     private const string Version = Item + "/versions/v1";
 
     [Test]
+    public async Task PortablePathLimitCountsUnicodeScalarsNotUtf16Units()
+    {
+        var path = new string('a', 4094) + "/\U0001F30D";
+        await Assert.That(() => DocumentTreePath.Validate(path)).ThrowsNothing();
+        await Check.Error(() => DocumentTreePath.Validate(path + "b"), FederationErrorCode.LimitExceeded);
+        await Check.Error(() => DocumentTreePath.Validate(path[..^1]), FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
+    [Arguments("urn:example:device", null)]
+    [Arguments("urn:example:Device", FederationErrorCode.IntegrityError)]
+    [Arguments(null, FederationErrorCode.IntegrityError)]
+    public async Task RegistryIdentityIsCheckedAtTheCapturedRootBeforeResolvingTargets(string? identity, FederationErrorCode? error)
+    {
+        var tree = MemoryTreeReader.Load();
+        var root = JsonNode.Parse(tree.Files["registry.json"])!;
+        if (identity is not null)
+        {
+            var source = root["entity"]!["modelsource"]!;
+            source["attributes"] ??= new JsonObject();
+            source["attributes"]!["registryuri"] = JsonNode.Parse("""{"type":"uriabsolute","readonly":true}""");
+            root["entity"]!["registryuri"] = identity;
+            tree.Files["registry.json"] = Encoding.UTF8.GetBytes(root.ToJsonString());
+        }
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var request = new FederationReadRequest(FederationOperation.Document, Item, expectedRegistryUri: "urn:example:device");
+        if (error is { } failure)
+        {
+            await Check.Error(() => mapping.ReadAsync(request).AsTask(), failure);
+            await Assert.That(tree.Reads.Single()).IsEqualTo("registry.json");
+        }
+        else
+        {
+            var result = await mapping.ReadAsync(request);
+            await Assert.That(result.Context.RegistryUri).IsEqualTo(identity);
+            await Assert.That(result.OriginXid).IsEqualTo(Version);
+        }
+    }
+
+    [Test]
     public async Task FrozenVersionMetadataIsDetachedAndSelective()
     {
         var tree = MemoryTreeReader.Load();
@@ -53,6 +93,18 @@ public class DirectoryMappingTests
         await Assert.That(await ReadHex(result.Document)).IsEqualTo(hex);
         await Assert.That(tree.Reads.Count(path => path.StartsWith("documents/", StringComparison.Ordinal))).IsEqualTo(1);
         await Assert.That(tree.DisposedStreams).IsEqualTo(tree.Reads.Count);
+    }
+
+    [Test]
+    public async Task AChangedFileIsNotAStableSizeMismatch()
+    {
+        var tree = MemoryTreeReader.Load();
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        tree.Open = path => path == "documents/n1.bin"
+            ? new FaultingMappingStream([.. tree.Files[path], 1], false)
+            : new MemoryStream(tree.Files[path], writable: false);
+        await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Document, Version)).AsTask(),
+            FederationErrorCode.InconsistentSnapshot);
     }
 
     [Test]
@@ -185,6 +237,18 @@ public class DirectoryMappingTests
         await Assert.That(FederationCapabilities.GetResolutionOwner(capabilities.Metadata))
             .IsEqualTo(FederationResolutionOwner.Consumer);
         await Assert.That(string.Join(",", tree.Reads)).IsEqualTo("registry.json");
+    }
+
+    [Test]
+    public async Task RegistryFileCannotContainAGroupRecord()
+    {
+        var tree = MemoryTreeReader.Load();
+        tree.Files["registry.json"] = """
+            {"format":"xregistry-document-tree","formatversion":"1","kind":"group",
+             "entity":{"xid":"/documents/main","documentid":"main"},"collections":[]}
+            """u8.ToArray();
+        await Check.Error(() => DirectoryMapping.OpenAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Single()).IsEqualTo("registry.json");
     }
 
     [Test]

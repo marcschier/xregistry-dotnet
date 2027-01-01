@@ -9,12 +9,15 @@ namespace XRegistry.Models;
 
 internal static partial class EndpointDefinitionSemantics
 {
+    internal static bool IsKnownProtocol(string? protocol) =>
+        HttpProtocolSemantics.IsHttp(protocol) ||
+        protocol is "AMQP/1.0" or "MQTT/3.1.1" or "MQTT/5.0" or "KAFKA" or "NATS" ||
+        MediaEndpointSemantics.IsDraftMediaProtocol(protocol);
+
     internal static string? ValidateConsumer(JsonElement endpoint, EndpointDefinitionEvaluation evaluation)
     {
         var protocol = Protocol(endpoint);
-        var known = HttpProtocolSemantics.IsHttp(protocol) ||
-            protocol is "AMQP/1.0" or "MQTT/3.1.1" or "MQTT/5.0" or "KAFKA" or "NATS" ||
-            MediaEndpointSemantics.IsDraftMediaProtocol(protocol);
+        var known = IsKnownProtocol(protocol);
         if (!known)
         {
             evaluation.Defer("protocol_contract", "/protocol", "An explicit protocol contract must be supplied by the consumer.");
@@ -111,7 +114,7 @@ internal static partial class EndpointDefinitionSemantics
                 throw new RegistryException(new("invalid_attribute", "/protocoloptions/willmessage",
                     "The Will message must be a Message Resource or Version XID."), exception);
             }
-            if (reference.IsDetails || reference.ResourceType != "messages" ||
+            if (reference.HasView || reference.ResourceType != "messages" ||
                 reference.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
             {
                 throw Invalid("/protocoloptions/willmessage", "The Will message must be a Message Resource or Version XID.");

@@ -13,7 +13,7 @@ internal static class RegistryFormatPattern
         var first = pattern.IndexOf('*');
         if (first < 0)
         {
-            return string.Equals(pattern, value, StringComparison.OrdinalIgnoreCase);
+            return RegistryCaseFolding.CapabilityComparer.Equals(pattern, value);
         }
 
         var last = pattern.LastIndexOf('*');

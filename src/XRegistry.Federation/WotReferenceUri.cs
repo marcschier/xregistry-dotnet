@@ -74,7 +74,15 @@ public static class WotReferenceUriResolver
                 "The URI resolver could not retain the IPv6 scope of the reference authority.");
         }
 
-        return ResolveTarget(resolved, containingUri);
+        var target = ResolveTarget(resolved, containingUri);
+        var exact = explicitTarget is not null && !reference.StartsWith("//", StringComparison.Ordinal)
+            ? reference : DocumentUriReference.ResolveSpelling(effectiveBaseUri, reference, resolved);
+        return target with
+        {
+            DocumentUri = new Uri(DocumentUriReference.WithoutFragment(exact), UriKind.Absolute),
+            IsDocumentLocal = DocumentUriReference.WithoutFragment(exact) ==
+                DocumentUriReference.WithoutFragment(containingDocumentUri.OriginalString)
+        };
     }
 
     /// <summary>Classifies an absolute resolved target against the containing document URI.</summary>
@@ -91,15 +99,14 @@ public static class WotReferenceUriResolver
         }
 
         var absolute = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(resolvedTarget));
-        var containingUri = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(containingDocumentUri));
+        _ = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(containingDocumentUri));
         RequireUnambiguousIpv4Host(resolvedTarget);
         RequireUnambiguousIpv4Host(containingDocumentUri);
         var fragment = absolute.Fragment.Length == 0 ? null : absolute.Fragment;
-        var documentUri = FederationJson.WithoutFragment(absolute);
-        containingUri = FederationJson.WithoutFragment(containingUri);
-
+        var documentUri = new Uri(DocumentUriReference.WithoutFragment(resolvedTarget.OriginalString), UriKind.Absolute);
         return new(documentUri, fragment,
-            DocumentUriReference.DocumentIdentityComparer.Equals(documentUri, containingUri));
+            DocumentUriReference.WithoutFragment(resolvedTarget.OriginalString) ==
+            DocumentUriReference.WithoutFragment(containingDocumentUri.OriginalString));
     }
 
     internal static void RequireUnambiguousIpv4Host(Uri uri) =>

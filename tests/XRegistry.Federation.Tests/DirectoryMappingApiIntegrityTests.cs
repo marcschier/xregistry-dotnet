@@ -4,6 +4,10 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Models;
@@ -64,6 +68,73 @@ public class DirectoryMappingApiIntegrityTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task PreparedExternalVersionRetainsOnlyAvailableIntegrityEvidence(bool known)
+    {
+        var tree = CapturedApi(known ? "exact" : "absent");
+        var prepared = await DirectoryMapping.PreparePublicationAsync(tree);
+        tree.Files.Clear();
+        await using var mapping = await DirectoryMapping.OpenAsync(prepared);
+        var result = await mapping.ReadAsync(new(FederationOperation.Document, Version));
+        var descriptor = result.ExternalDocument;
+        await Assert.That(descriptor.GetProperty("uri").GetString()).IsEqualTo("api.json");
+        await Assert.That(descriptor.GetProperty("base").GetString()).IsEqualTo("https://source.example/contracts/");
+        await Assert.That(descriptor.TryGetProperty("size", out var size)).IsEqualTo(known);
+        await Assert.That(descriptor.TryGetProperty("sha256", out var digest)).IsEqualTo(known);
+        if (known)
+        {
+            await Assert.That(size.GetInt64()).IsEqualTo(Bytes.LongLength);
+            await Assert.That(digest.GetString()).IsEqualTo(Convert.ToHexString(SHA256.HashData(Bytes)).ToLowerInvariant());
+        }
+        await Assert.That(result.Document).IsNull();
+    }
+
+    [Test]
+    public async Task ExternalMappingChecksDestinationBeforeSendingDocumentCredentials()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.Listen(System.Net.IPAddress.Loopback, 0));
+        await using var documents = builder.Build();
+        var requests = 0;
+        documents.MapGet("/contracts/api.json", (HttpContext context) =>
+        {
+            Interlocked.Increment(ref requests);
+            return context.Request.Headers.Authorization.ToString() == "Fixture document-reader"
+                ? Results.Bytes(Bytes, "application/json")
+                : Results.StatusCode(StatusCodes.Status403Forbidden);
+        });
+        await documents.StartAsync();
+        var origin = documents.Urls.Single();
+        var allowed = new Uri(origin + "/contracts/api.json");
+        using var http = new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false, UseProxy = false, UseCookies = false
+        }) { MaxResponseContentBufferSize = 4096, Timeout = TimeSpan.FromSeconds(10) };
+        async ValueTask<FederationDocument?> Resolve(Uri uri, CancellationToken token)
+        {
+            if (uri.AbsoluteUri != allowed.AbsoluteUri) { throw new UnauthorizedAccessException(); }
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Authorization = new("Fixture", "document-reader");
+            using var response = await http.SendAsync(request, token);
+            response.EnsureSuccessStatusCode();
+            return new(await response.Content.ReadAsByteArrayAsync(token), "application/json", documentOrigin: uri.AbsoluteUri);
+        }
+        await using (var denied = await DirectoryMapping.OpenAsync(CapturedApi("exact")))
+        {
+            await Check.Error(async () => await ApiRegistryDocumentAcquirer.AcquireAsync(denied, Version,
+                resolveExternal: Resolve), FederationErrorCode.PolicyDenied);
+        }
+        await Assert.That(Volatile.Read(ref requests)).IsZero();
+        var tree = CapturedApi("exact", origin + "/contracts/");
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var acquired = await ApiRegistryDocumentAcquirer.AcquireAsync(mapping, Version, resolveExternal: Resolve);
+        await Assert.That(await DirectoryMappingTests.ReadHex(acquired.Document)).IsEqualTo(Convert.ToHexString(Bytes));
+        await Assert.That(Volatile.Read(ref requests)).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task AnExternalMappingDescriptorDoesNotAuthorizeItsOwnRetrieval()
     {
         var tree = CapturedApi("exact");
@@ -73,7 +144,7 @@ public class DirectoryMappingApiIntegrityTests
         await Assert.That(string.Join(",", tree.Reads)).IsEqualTo("registry.json");
     }
 
-    private static MemoryTreeReader CapturedApi(string change)
+    private static MemoryTreeReader CapturedApi(string change, string documentBase = "https://source.example/contracts/")
     {
         var tree = MemoryTreeReader.Load();
         var root = JsonNode.Parse(tree.Files["registry.json"])!.AsObject();
@@ -93,7 +164,7 @@ public class DirectoryMappingApiIntegrityTests
         {
             ["kind"] = "external",
             ["uri"] = "api.json",
-            ["base"] = "https://source.example/contracts/"
+            ["base"] = documentBase
         };
         if (change != "absent")
         {

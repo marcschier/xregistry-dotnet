@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using XRegistry.Models;
 
@@ -30,9 +31,10 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         ArgumentNullException.ThrowIfNull(options.TimeProvider);
         ArgumentNullException.ThrowIfNull(options.Limits);
         ArgumentNullException.ThrowIfNull(options.QueryLimits);
-        if (options.DescriptorPublicationValidator is not null && !options.ProtectPublishedDescriptors)
+        if ((options.DescriptorPublicationValidator is not null || options.DescriptorRetention is not null) &&
+            !options.ProtectPublishedDescriptors)
         {
-            throw new ArgumentException("Descriptor publication validation requires protected publication history.", nameof(options));
+            throw new ArgumentException("Descriptor publication validation and retention require protected publication history.", nameof(options));
         }
         ValidatePublicRoot(options.PublicRoot, nameof(options));
         var discoveryRegistries = SnapshotDiscoveryRegistries(options.DiscoveryRegistries, nameof(options));
@@ -59,13 +61,34 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         root["modifiedat"] ??= now;
         AddCollectionLinks(root, options.Model.Groups.Keys, "");
         var initial = RegistryMetadataValidator.Validate(ServerJson.Own(root, options.Limits.Json), options.Model.Attributes,
-            new() { Model = options.Model, Limits = options.Limits.Json });
+            new() { Model = options.Model, Limits = options.Limits.Json, IsExtensionDisabled = ExtensionPolicy("/") });
         if (initial.Obligations.Count != 0)
         {
             throw new ArgumentException("InitialMetadata has external validation obligations; submit it through an authorized engine operation instead.", nameof(options));
         }
 
+        ValidateRegistryIdentity(options.Model, initial.Metadata);
         _initialRoot = initial.Metadata;
+    }
+
+    private static void ValidateRegistryIdentity(RegistryModel model, RegistryJson metadata)
+    {
+        if (metadata.RootElement.TryGetProperty("registryuri", out var identity) &&
+            (!model.Attributes.TryGetValue("registryuri", out var definition) ||
+             definition.Type != RegistryValueType.UriAbsolute || identity.ValueKind != JsonValueKind.String ||
+             identity.GetString()!.Contains('#')))
+        {
+            throw ServerErrors.With("invalid_attribute", "/",
+                "Registry identity requires an explicit uriabsolute declaration and no fragment.",
+                ("name", "registryuri"));
+        }
+    }
+
+    private Func<string, bool>? ExtensionPolicy(string subject)
+    {
+        if (_options.IsExtensionDisabled is not { } disabled) { return null; }
+        var path = RegistryPath.Parse(subject);
+        return pointer => disabled(path, pointer);
     }
 
     internal static Uri[] SnapshotDiscoveryRegistries(IReadOnlyList<Uri> registries, string parameterName)
@@ -172,7 +195,7 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         await AuthorizeRequestAsync(operation.Action, operation.Path, context, cancellationToken).ConfigureAwait(false);
         if (operation.MetadataHeaders is not null &&
             (operation.Metadata is not null || operation.Action is not (RegistryAction.Replace or RegistryAction.Post) ||
-             operation.Path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || operation.Path.IsDetails))
+             operation.Path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || operation.Path.HasView))
         {
             throw ServerErrors.Create("bad_request", operation.Path.EscapedPath,
                 "Metadata headers are exclusive with metadata bodies and require a Document-form Resource or Version write.");
@@ -218,21 +241,27 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
             {
                 var detailsRequired = operation.Action == RegistryAction.Patch && operation.Path.ResourceType is not null &&
                     operation.Path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
-                    !operation.Path.IsDetails && model.Groups[operation.Path.GroupType!].Resources[operation.Path.ResourceType].HasDocument;
-                throw ServerErrors.With(detailsRequired ? "details_required" : "action_not_supported", ServerJson.Key(operation.Path),
+                    !operation.Path.HasView && model.Groups[operation.Path.GroupType!].Resources[operation.Path.ResourceType].HasDocument;
+                throw ServerErrors.With(detailsRequired ? "view_required" : "action_not_supported", ServerJson.Key(operation.Path),
                     detailsRequired ? "PATCH requires the metadata view for document-bearing entities." : "This action is not supported on this route.",
                     ("action", ActionName(operation.Action)));
             }
 
             CheckAvailability(operation.Path, operation.Action, capabilities);
+            if (operation.NativeCreation is { } creation)
+            {
+                await AuthorizeAsync(context, operation.Path, RegistryAccess.Read, cancellationToken).ConfigureAwait(false);
+                operation = ResolveNativeCreation(operation, creation, snapshot, model);
+            }
             if (operation.DeploymentCommit is { } stage)
             {
-                var definition = model.Groups[operation.Path.GroupType!].Resources[operation.Path.ResourceType!];
-                CheckDeploymentTarget(snapshot, operation.Path, stage, definition);
+                CheckDeploymentTarget(snapshot, operation.Path, stage, model);
             }
             if (operation.Action == RegistryAction.Options)
             {
-                _ = RequestFlags.Parse(operation, Limits, capabilities);
+                using var options = new Request(this, operation, context, snapshot, model, compiled.Source, capabilities, cancellationToken);
+                var path = operation.Path.Kind == RegistryPathKind.Export ? RegistryPath.Parse("/") : operation.Path;
+                await options.InitializeQueryAsync(path, validateOnly: true).ConfigureAwait(false);
                 var result = new RegistryResult(RegistryResultKind.Success, operation.Path) { AllowedActions = EffectiveAllowed(operation.Path, allowed, capabilities) };
                 if (context.PrepareResponseAsync is { } prepare)
                 {
@@ -283,12 +312,13 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
     }
 
     private static void CheckDeploymentTarget(IRegistrySnapshot snapshot, RegistryPath path, RegistryDeploymentCommit guard,
-        RegistryResourceDefinition definition)
+        RegistryModel model)
     {
-        if (RegistryDeploymentProtection.IsProtected(snapshot, path))
+        if (RegistryDeploymentProtection.IsProtected(snapshot, path, model))
         {
             throw ServerErrors.Create("policy_denied", path.EscapedPath, "The target is protected from deployment.");
         }
+        var definition = model.Groups[path.GroupType!].Resources[path.ResourceType!];
         if (definition.HasDocument != guard.HasDocument)
         {
             throw ServerErrors.Create("validation_error", path.EscapedPath, "The stage descriptor does not match the destination model.");
@@ -324,6 +354,45 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         static bool HasAttribute(System.Text.Json.JsonElement envelope, string name) =>
             envelope.GetProperty("attributes").TryGetProperty(name, out var value) &&
             value.ValueKind != System.Text.Json.JsonValueKind.Null;
+    }
+
+    private static RegistryOperation ResolveNativeCreation(RegistryOperation operation, RegistryNativeCreation creation,
+        IRegistrySnapshot snapshot, RegistryModel model)
+    {
+        var path = operation.Path;
+        var isGroup = path.Kind == RegistryPathKind.Group;
+        var identity = path;
+        if (isGroup)
+        {
+            if (!creation.CollectionQualified && model.Groups.Count != 1)
+            {
+                throw ServerErrors.Create("bad_request", path.EscapedPath, "A unique Group collection is required.");
+            }
+        }
+        else
+        {
+            var collections = model.Groups[path.GroupType!].Resources;
+            if (!collections[path.ResourceType!].HasDocument ||
+                !creation.CollectionQualified && collections.Values.Count(static resource => resource.HasDocument) != 1)
+            {
+                throw ServerErrors.Create("bad_request", path.EscapedPath, "A unique document collection is required.");
+            }
+            var group = RegistryPath.ForGroup(path.GroupType!, path.GroupId!);
+            if (snapshot.Find(ServerJson.Key(group)) is null)
+            {
+                throw ServerErrors.Create("not_found", group.EscapedPath, "The owning Group does not exist.");
+            }
+            identity = RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!);
+        }
+        var exists = snapshot.Find(ServerJson.Key(path)) is not null;
+        if ((!isGroup || !exists) && creation.AllocateId(identity) != (isGroup ? path.GroupId : path.ResourceId))
+        {
+            throw ServerErrors.Create("bad_request", identity.EscapedPath, "The domain identity does not match.");
+        }
+        if (!exists) { return operation; }
+        if (creation.GetOrCreate) { return new(RegistryAction.Read, path) { CaptureLocalDocument = !isGroup }; }
+        if (path.Kind == RegistryPathKind.Resource) { return operation; }
+        throw ServerErrors.Create("already_exists", path.EscapedPath, "The exact entity already exists.");
     }
 
     private static void DisposeAfterOperation(IDisposable resource, Exception? failure, bool committed, string key)
@@ -496,7 +565,7 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         }
 
         if (path.ResourceType is { } type && model.Groups[path.GroupType!].Resources[type].HasDocument &&
-            path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && !path.IsDetails)
+            path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && !path.HasView)
         {
             actions.Remove(RegistryAction.Patch);
         }

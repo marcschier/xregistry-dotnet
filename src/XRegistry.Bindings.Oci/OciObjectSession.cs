@@ -74,7 +74,7 @@ internal sealed class OciObjectSession(IOciObjectReader reader, FederationReadBu
             nodes.Add(descriptor.Digest, node);
         }
         if (node.Kind != kind || !OciFormat.SameXid(node.Xid, xid, kind == "collection") || node.MediaType != descriptor.MediaType ||
-            descriptor.ArtifactType is not null && descriptor.ArtifactType != node.ArtifactType)
+            descriptor.ArtifactType is not null && descriptor.ArtifactType != (node.Config?.MediaType ?? node.ArtifactType))
         {
             throw OciJson.Invalid("An OCI descriptor and its referenced node disagree.");
         }
@@ -115,7 +115,7 @@ internal sealed class OciObjectSession(IOciObjectReader reader, FederationReadBu
             if (response is null)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                throw new FederationException(root ? FederationErrorCode.NotFound : FederationErrorCode.InvalidPackage,
+                throw new FederationException(root && descriptor is null ? FederationErrorCode.NotFound : FederationErrorCode.InvalidPackage,
                     root ? "The selected OCI root is absent." : "A required OCI descendant is absent.");
             }
             await using (response.ConfigureAwait(false))

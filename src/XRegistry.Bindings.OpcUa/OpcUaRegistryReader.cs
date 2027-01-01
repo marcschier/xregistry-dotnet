@@ -17,8 +17,14 @@ public sealed record OpcUaReference(NodeId Target, QualifiedName BrowseName,
 /// <summary>A JSON value and its OPC UA type identity, retained for exact attribute type checks.</summary>
 public sealed record OpcUaJsonValue(JsonElement Value, BuiltInType BuiltInType, string? DataTypeName = null);
 
+/// <summary>One enabled capability. A missing field is distinct from an explicit JSON null.</summary>
+public sealed record OpcUaCapabilityObservation(bool FromSnapshot, JsonElement? Value);
+
 /// <summary>One Browse or BrowseNext page; a continuation point means more results remain.</summary>
 public sealed record OpcUaBrowsePage(IReadOnlyList<OpcUaReference> References, byte[]? ContinuationPoint = null);
+
+/// <summary>Namespace XML bytes and whether this read refreshed the exposed file first.</summary>
+public sealed record OpcUaNamespaceFile(ReadOnlyMemory<byte> Bytes, bool Refreshed);
 
 /// <summary>The session operations used by Registry reads and document replacement.</summary>
 public interface IOpcUaRegistrySession
@@ -32,6 +38,8 @@ public interface IOpcUaRegistrySession
     ValueTask<NamespaceTable> ReadNamespaceArrayAsync(CancellationToken cancellationToken);
     /// <summary>Returns true when the node exists and its TypeDefinition is the RegistryType or a subtype.</summary>
     ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken);
+    /// <summary>Checks that the actual TypeDefinition is a nonabstract ObjectType.</summary>
+    ValueTask<bool> IsConcreteObjectTypeAsync(NodeId type, CancellationToken cancellationToken);
     /// <summary>Checks an OPC UA ObjectType against a declared type or its supertypes.</summary>
     ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType, CancellationToken cancellationToken);
     /// <summary>Checks an OPC UA ReferenceType against a declared type or its supertypes.</summary>
@@ -58,10 +66,18 @@ public interface IOpcUaRegistrySession
     /// <summary>Calls a Method selected by its BrowseName on an Object.</summary>
     ValueTask<IReadOnlyList<Variant>> CallMethodAsync(NodeId target, string methodBrowseName,
         IReadOnlyList<Variant> inputArguments, CancellationToken cancellationToken);
+    /// <summary>Calls the optional namespace-zero ExportNamespace Method. Returns false only if absent.</summary>
+    ValueTask<bool> TryExportNamespaceAsync(NodeId file, CancellationToken cancellationToken) =>
+        throw new FederationException(FederationErrorCode.UnsupportedOperation,
+            "This Session cannot discover the namespace export Method.");
     /// <summary>Reads the Value attribute of a String Variable.</summary>
     ValueTask<string> ReadStringAsync(NodeId variable, CancellationToken cancellationToken);
     /// <summary>Reads a Variable Value and converts supported OPC UA scalar values to JSON.</summary>
     ValueTask<OpcUaJsonValue> ReadJsonValueAsync(NodeId variable, CancellationToken cancellationToken);
+    /// <summary>Reads one scalar CapabilitiesSnapshotDataType, verifying its declaration and encoding.
+    /// Returns null when the Session has no typed reader or the value is unavailable.</summary>
+    ValueTask<ExtensionObject?> ReadCapabilitiesSnapshotAsync(NodeId variable, NodeId dataType,
+        CancellationToken cancellationToken) => ValueTask.FromResult<ExtensionObject?>(null);
     /// <summary>Reads a Variable Value as an OPC UA ExpandedNodeId.</summary>
     ValueTask<ExpandedNodeId> ReadExpandedNodeIdAsync(NodeId variable, CancellationToken cancellationToken);
     /// <summary>Reads the exact declared RegistryOriginDataType without a JSON conversion.</summary>
@@ -89,6 +105,8 @@ public sealed class OpcUaRegistryReader
     private readonly Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping;
     private readonly Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping;
     private readonly string? modelSourceProperty;
+    private readonly Func<NodeId, string, NodeId?>? collectionReference;
+    private readonly Func<NodeId, RegistryJson?>? resolvedModelSource;
     private RegistryModel? registryModel;
     private bool specVersionValidated;
     private string? acceptedSpecVersion;
@@ -99,13 +117,18 @@ public sealed class OpcUaRegistryReader
     /// The binding-name mapping selects domain Variables that reuse a binding Property BrowseName;
     /// a false result leaves the Variable in its binding role.
     /// An optional ModelSource Property mapping names a domain String Property carrying JSON object text.
+    /// The collection reference mapping can declare one additional forward hierarchical ReferenceType
+    /// for an owner and exact collection key. Entries always require Organizes.
+    /// The optional resolved source must independently establish the selected root's current import
+    /// relationships. Its compiled effective model must agree with the complete Model file.
     /// </summary>
     public OpcUaRegistryReader(IOpcUaRegistrySession session, int maxBytes = 64 * 1024 * 1024,
         int chunkSize = 64 * 1024, int maxReferences = 1_000_000, int maxBrowsePages = 10_000,
         Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping = null,
         Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping = null,
         Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping = null,
-        string? modelSourceProperty = null)
+        string? modelSourceProperty = null, Func<NodeId, string, NodeId?>? collectionReference = null,
+        Func<NodeId, RegistryJson?>? resolvedModelSource = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
@@ -125,6 +148,8 @@ public sealed class OpcUaRegistryReader
         this.wildcardPropertyMapping = wildcardPropertyMapping;
         this.bindingNameDomainMapping = bindingNameDomainMapping;
         this.modelSourceProperty = modelSourceProperty;
+        this.collectionReference = collectionReference;
+        this.resolvedModelSource = resolvedModelSource;
     }
 
     /// <summary>Maps the advertised root and confirms it is a Registry; never selects another Registry.</summary>
@@ -188,14 +213,18 @@ public sealed class OpcUaRegistryReader
         var budget = sharedBudget ?? new BrowseBudget(maxReferences, maxBrowsePages);
         var all = new List<OpcUaReference>();
         budget.ConsumePage();
+        var identity = session.SessionIdentity;
         var page = await session.BrowseAsync(node, cancellationToken).ConfigureAwait(false);
         while (true)
         {
             var continuation = page.ContinuationPoint is { Length: > 0 } c ? c : null;
             try
             {
+                RequireBrowseSession();
+                cancellationToken.ThrowIfCancellationRequested();
                 budget.ConsumeReferences(page.References.Count);
                 all.AddRange(page.References);
+                RequireBrowseSession();
                 if (continuation is null)
                 {
                     return all;
@@ -211,9 +240,25 @@ public sealed class OpcUaRegistryReader
             {
                 if (exception.Data[ContinuationConsumedKey] is not true)
                 {
-                    await ReleaseAsync(continuation, exception).ConfigureAwait(false);
+                    if (session.SessionIdentity == identity)
+                    {
+                        await ReleaseAsync(continuation, exception).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        OpcUaSessionAdapter.RetainUnavailableContinuation(exception);
+                    }
                 }
                 throw;
+            }
+        }
+
+        void RequireBrowseSession()
+        {
+            if (session.SessionIdentity != identity)
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The OPC UA Session changed during Browse.");
             }
         }
     }
@@ -265,6 +310,11 @@ public sealed class OpcUaRegistryReader
             : browsed;
         var bindingDomainSelections = new Dictionary<OpcUaReference, bool>();
         var fixedNames = new HashSet<string>(StringComparer.Ordinal);
+        if (owner != ModelPropertyOwner.Registry)
+        {
+            fixedNames.Add(identifierName);
+            if (owner == ModelPropertyOwner.Version) { fixedNames.Add("versionid"); }
+        }
         foreach (var reference in references)
         {
             if (FixedAttributeName(reference, owner, identifierName, mayProjectResourceUrl) is { } name &&
@@ -432,12 +482,22 @@ public sealed class OpcUaRegistryReader
         CancellationToken cancellationToken) =>
         ReadFileAsync(file, null, cancellationToken, Math.Min(maxBytes, maximumBytes));
 
+    internal void RequireFileSession(NodeId? expected)
+    {
+        if (session.SessionIdentity != expected)
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The OPC UA Session changed during a FileType transfer.");
+        }
+    }
+
     private async ValueTask<byte[]> ReadFileAsync(NodeId file, Func<ValueTask>? whileOpen,
         CancellationToken cancellationToken, int? maximumBytes = null)
     {
         EnsureSpecVersionValidated();
         cancellationToken.ThrowIfCancellationRequested();
         var limit = maximumBytes ?? maxBytes;
+        var identity = session.SessionIdentity;
         var size = await session.ReadFileSizeAsync(file, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (size > (ulong)limit)
@@ -446,12 +506,14 @@ public sealed class OpcUaRegistryReader
                 "The reported file Size exceeds the byte budget.");
         }
         var readChunkSize = await FileChunkSizeAsync(file, cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
         var handle = await session.OpenAsync(file, ReadMode, cancellationToken).ConfigureAwait(false);
         using var buffer = new MemoryStream();
         Exception? failure = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            RequireFileSession(identity);
             if (whileOpen is not null)
             {
                 await whileOpen().ConfigureAwait(false);
@@ -459,9 +521,11 @@ public sealed class OpcUaRegistryReader
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                RequireFileSession(identity);
                 var length = Math.Min(readChunkSize, Math.Max(1, limit - (int)buffer.Length));
                 var chunk = await session.ReadAsync(file, handle, length, cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
+                RequireFileSession(identity);
                 if (chunk.Length == 0)
                 {
                     if (size is { } expected && (ulong)buffer.Length != expected)
@@ -504,7 +568,9 @@ public sealed class OpcUaRegistryReader
 
         try
         {
+            RequireFileSession(identity);
             await session.CloseAsync(file, handle, CancellationToken.None).ConfigureAwait(false);
+            RequireFileSession(identity);
         }
         catch (Exception closeFailure) when (failure is not null)
         {
@@ -612,7 +678,7 @@ public sealed class OpcUaRegistryReader
         {
             entity[CoreName(pair.Key)] = JsonNode.Parse(pair.Value.Value.GetRawText());
         }
-        foreach (var name in new[] { "Name", "Description", "Documentation" })
+        foreach (var name in new[] { "Name", "Description", "Documentation", "RegistryUri" })
         {
             if (!components.TryGetValue(name, out var matches))
             {
@@ -625,6 +691,10 @@ public sealed class OpcUaRegistryReader
                 throw new FederationException(FederationErrorCode.InvalidPackage,
                     $"The Registry's optional {name} Property is not a String.");
             }
+            if (name == "RegistryUri")
+            {
+                _ = FederationSyntax.RegistryIdentity(value.Value.GetString());
+            }
             entity[CoreName(name)] = JsonNode.Parse(value.Value.GetRawText());
         }
         if (registryModel is { } model)
@@ -635,14 +705,9 @@ public sealed class OpcUaRegistryReader
         return RegistryJson.Parse(entity.ToJsonString()).RootElement;
     }
 
-    /// <summary>Reads one model-typed Group and maps its required Core Properties.</summary>
-    public ValueTask<JsonElement> ReadGroupPropertiesAsync(NodeId registryRoot, string groupCollection,
-        string groupId, NodeId groupType, CancellationToken cancellationToken = default)
-        => ReadGroupPropertiesAsync(registryRoot, groupCollection, groupId, groupType, null, cancellationToken);
-
-    /// <summary>Reads one Group from the direct layout or a mapped GroupCollectionType view.</summary>
+    /// <summary>Reads one Group from the mapped GroupCollectionType folder.</summary>
     public async ValueTask<JsonElement> ReadGroupPropertiesAsync(NodeId registryRoot, string groupCollection,
-        string groupId, NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken = default)
+        string groupId, NodeId groupType, NodeId groupCollectionType, CancellationToken cancellationToken = default)
     {
         EnsureSpecVersionValidated();
         _ = RequireGroupDefinition(groupCollection);
@@ -652,18 +717,13 @@ public sealed class OpcUaRegistryReader
             cancellationToken).ConfigureAwait(false);
         var group = Unique(groups.Where(candidate =>
                 string.Equals(candidate.BrowseName.Name, groupId, StringComparison.Ordinal)).ToArray(), groupId);
-        return await ReadGroupEntityAsync(group, groupCollection, groupId, groupCollectionType is not null,
+        return await ReadGroupEntityAsync(group, groupCollection, groupId,
             cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Resolves and validates one model-typed Group and returns its Session-local NodeId.</summary>
-    public ValueTask<NodeId> ResolveGroupNodeAsync(NodeId registryRoot, string groupCollection,
-        string groupId, NodeId groupType, CancellationToken cancellationToken = default)
-        => ResolveGroupNodeAsync(registryRoot, groupCollection, groupId, groupType, null, cancellationToken);
-
-    /// <summary>Resolves one Group from the direct layout or a mapped GroupCollectionType view.</summary>
+    /// <summary>Resolves one Group from the mapped GroupCollectionType folder.</summary>
     public async ValueTask<NodeId> ResolveGroupNodeAsync(NodeId registryRoot, string groupCollection,
-        string groupId, NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken = default)
+        string groupId, NodeId groupType, NodeId groupCollectionType, CancellationToken cancellationToken = default)
     {
         EnsureSpecVersionValidated();
         _ = RequireGroupDefinition(groupCollection);
@@ -674,19 +734,14 @@ public sealed class OpcUaRegistryReader
             cancellationToken).ConfigureAwait(false);
         var group = Unique(groups.Where(candidate =>
                 string.Equals(candidate.BrowseName.Name, groupId, StringComparison.Ordinal)).ToArray(), groupId);
-        _ = await ReadGroupEntityAsync(group, groupCollection, groupId, groupCollectionType is not null,
+        _ = await ReadGroupEntityAsync(group, groupCollection, groupId,
             cancellationToken).ConfigureAwait(false);
         return group.Target;
     }
 
-    /// <summary>Reads all direct Group instances of one model-declared GroupType.</summary>
-    public ValueTask<JsonElement> ReadGroupCollectionAsync(NodeId registryRoot, string groupCollection,
-        NodeId groupType, CancellationToken cancellationToken = default)
-        => ReadGroupCollectionAsync(registryRoot, groupCollection, groupType, null, cancellationToken);
-
-    /// <summary>Reads Groups from the direct layout or a mapped GroupCollectionType view.</summary>
+    /// <summary>Reads Groups from the mapped GroupCollectionType folder.</summary>
     public async ValueTask<JsonElement> ReadGroupCollectionAsync(NodeId registryRoot, string groupCollection,
-        NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken = default)
+        NodeId groupType, NodeId groupCollectionType, CancellationToken cancellationToken = default)
     {
         EnsureSpecVersionValidated();
         _ = RequireGroupDefinition(groupCollection);
@@ -704,8 +759,8 @@ public sealed class OpcUaRegistryReader
                     "The Group collection contains an empty or duplicate GroupId.");
             }
             _ = new FederationReadRequest(FederationOperation.Entity, GroupXid(groupCollection, groupId));
-            var entity = await ReadGroupEntityAsync(group, groupCollection, groupId,
-                groupCollectionType is not null, cancellationToken).ConfigureAwait(false);
+            var entity = await ReadGroupEntityAsync(group, groupCollection, groupId, cancellationToken)
+                .ConfigureAwait(false);
             collection.Add(JsonNode.Parse(entity.GetRawText()));
         }
         return RegistryJson.Parse(collection.ToJsonString()).RootElement;
@@ -783,16 +838,10 @@ public sealed class OpcUaRegistryReader
         ValidateMappedPropertyNames(references, definition.MetaAttributes, ModelPropertyOwner.ResourceMeta,
             definition.Singular + "id", "Resource Meta");
         var properties = await ReadPropertyValuesAsync(references,
-            ["ResourceId", "Xid", "MetaEpoch", "MetaCreatedAt", "MetaModifiedAt", "MetaName", "MetaDescription",
+            ["Xid", "MetaEpoch", "MetaCreatedAt", "MetaModifiedAt", "MetaName", "MetaDescription",
                 "MetaDocumentation", "MetaXref", "MetaDefaultVersionSticky", "MetaReadonly",
                 "MetaCompatibility", "MetaDeprecated", "VersionId"],
             cancellationToken).ConfigureAwait(false);
-        if (!TryReadUaString(properties, "ResourceId", out var actualResourceId) ||
-            actualResourceId != resourceId)
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The logical Resource ResourceId Property does not match the selected Resource.");
-        }
         if (properties.TryGetValue("Xid", out var xid) &&
             (xid.BuiltInType != BuiltInType.String || xid.Value.ValueKind != JsonValueKind.String ||
              xid.Value.GetString() != resourceXid))
@@ -866,12 +915,11 @@ public sealed class OpcUaRegistryReader
             entity["deprecated"] = ReadDeprecationValue(deprecated, cancellationToken);
         }
 
-        if (properties.ContainsKey("MetaXref") && properties.ContainsKey("VersionId"))
+        if (properties.TryGetValue("MetaXref", out var xref))
         {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "An xref Resource cannot also select a default Version.");
+            _ = ValidateXref(registryModel!, definition, xref.Value.GetString()!);
         }
-        else if (properties.TryGetValue("VersionId", out var defaultVersion))
+        if (properties.TryGetValue("VersionId", out var defaultVersion))
         {
             if (defaultVersion.BuiltInType != BuiltInType.String ||
                 defaultVersion.Value.ValueKind != JsonValueKind.String ||
@@ -888,6 +936,26 @@ public sealed class OpcUaRegistryReader
             "Resource Meta", cancellationToken).ConfigureAwait(false);
 
         return RegistryJson.Parse(entity.ToJsonString()).RootElement;
+    }
+
+    internal static string[] ValidateXref(RegistryModel model, RegistryResourceDefinition source, string xref)
+    {
+        const string message = "MetaXref must name a same-typed Resource in the selected Registry.";
+        string[] parts;
+        try
+        {
+            parts = new FederationReadRequest(FederationOperation.Entity, xref).Parts;
+        }
+        catch (FederationException exception) when (exception.Code == FederationErrorCode.InvalidPackage)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage, message, "malformed_xref", exception);
+        }
+        if (parts.Length != 4 || !model.Groups.TryGetValue(parts[0], out var group) ||
+            !group.Resources.TryGetValue(parts[2], out var target) || !ReferenceEquals(source, target))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage, message, "malformed_xref");
+        }
+        return parts;
     }
 
     private static JsonObject ReadDeprecationValue(OpcUaJsonValue value, CancellationToken cancellationToken)
@@ -957,15 +1025,27 @@ public sealed class OpcUaRegistryReader
     }
 
     /// <summary>Resolves and validates the logical Resource or exact Version selected by the request.</summary>
-    public async ValueTask<NodeId> ResolveResourceNodeAsync(NodeId groupNode, string groupXid,
+    public ValueTask<NodeId> ResolveResourceNodeAsync(NodeId groupNode, string groupXid,
         string resourceCollection, string resourceId, NodeId resourceType, string? versionId = null,
-        NodeId? resourceVersionsType = null, CancellationToken cancellationToken = default)
+        NodeId? resourceVersionsType = null, CancellationToken cancellationToken = default) =>
+        ResolveResourceNodeAsync(groupNode, groupXid, resourceCollection, resourceId, resourceType,
+            versionId, resourceVersionsType, requireFileType: false, cancellationToken);
+
+    internal async ValueTask<NodeId> ResolveResourceNodeAsync(NodeId groupNode, string groupXid,
+        string resourceCollection, string resourceId, NodeId resourceType, string? versionId,
+        NodeId? resourceVersionsType, bool requireFileType, CancellationToken cancellationToken)
     {
         EnsureSpecVersionValidated();
         _ = RequireResourceDefinition(groupXid, resourceCollection);
         _ = new FederationReadRequest(FederationOperation.Entity, groupXid);
         var resource = await FindSelectedResourceAsync(groupNode, resourceId, resourceType,
             resourceVersionsType, versionId, cancellationToken).ConfigureAwait(false);
+        if (requireFileType && (resource.Logical.TypeDefinition is not { } actualType ||
+            !await session.IsTypeOrSubtypeAsync(actualType, s_fileType, cancellationToken).ConfigureAwait(false)))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The external Resource must be a FileType Object or a subtype.");
+        }
         _ = await ReadResourceEntityAsync(resource.Selected, resource.Logical.Target, groupXid, resourceCollection,
             resourceId, versionId, cancellationToken).ConfigureAwait(false);
         return resource.Selected.Target;
@@ -1050,7 +1130,7 @@ public sealed class OpcUaRegistryReader
             GroupXidFromParent(groupXid, resourceCollection, resourceId, versionId));
     }
 
-    /// <summary>Reads default resources identified by matching ResourceId and BrowseName values.</summary>
+    /// <summary>Reads logical Resources identified by the qualified BrowseNames in their collection.</summary>
     public async ValueTask<JsonElement> ReadResourceCollectionAsync(NodeId groupNode, string groupXid,
         string resourceCollection, NodeId resourceType, CancellationToken cancellationToken = default)
     {
@@ -1069,18 +1149,6 @@ public sealed class OpcUaRegistryReader
             {
                 throw new FederationException(FederationErrorCode.InvalidPackage,
                     "A ResourceType child has an empty BrowseName.");
-            }
-            var idValues = await ReadPropertyValuesAsync(resource.Target, ["ResourceId"], cancellationToken)
-                .ConfigureAwait(false);
-            if (!idValues.TryGetValue("ResourceId", out var idValue) ||
-                idValue.BuiltInType != BuiltInType.String || idValue.Value.ValueKind != JsonValueKind.String)
-            {
-                throw new FederationException(FederationErrorCode.InvalidPackage,
-                    "A ResourceType child has no valid ResourceId Property.");
-            }
-            if (!string.Equals(idValue.Value.GetString(), resourceId, StringComparison.Ordinal))
-            {
-                continue;
             }
             if (!identifiers.Add(resourceId))
             {
@@ -1204,15 +1272,19 @@ public sealed class OpcUaRegistryReader
             }
             else if (versionId is not null)
             {
-                throw new FederationException(FederationErrorCode.NotFound,
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
                     "The metadata Resource has no observed VersionId to select.");
             }
-            projected = BuildEntityProperties(properties, "ResourceId", definition.Singular + "id", resourceId,
+            if (!TryReadUaString(properties, "ResourceId", out var observedId) || observedId != resourceId)
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    "The MetadataResourceType ResourceId does not match its BrowseName.");
+            }
+            projected = BuildEntityProperties(properties, definition.Singular + "id", resourceId,
                 resourceXid,
                 ["Name", "Description", "Documentation"]);
         }, cancellationToken).ConfigureAwait(false);
         var entity = JsonNode.Parse(projected.GetRawText())!.AsObject();
-        entity["xid"] = selectedXid;
         if (observedVersionId is not null)
         {
             entity["versionid"] = observedVersionId;
@@ -1267,6 +1339,8 @@ public sealed class OpcUaRegistryReader
             }
             meta["xid"] = metaXid;
         }
+        // The raw Metadata file describes the Resource even when selecting its sole Version.
+        entity["xid"] = selectedXid;
         return (RegistryJson.Parse(entity.ToJsonString()).RootElement, observedVersionId);
     }
 
@@ -1305,6 +1379,7 @@ public sealed class OpcUaRegistryReader
         var versionIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var resource in resources)
         {
+            CheckVersionType(logicalResource, resource);
             var browseName = resource.BrowseName.Name;
             if (string.IsNullOrEmpty(browseName))
             {
@@ -1510,26 +1585,29 @@ public sealed class OpcUaRegistryReader
         }
         var entityName = versionId is null ? "Resource" : "Version";
         ValidateMappedPropertyNames(references, definition.Attributes, owner, definition.Singular + "id", entityName);
-        var properties = await ReadPropertyValuesAsync(references,
-            ["ResourceId", "VersionId", "Xid", "Epoch", "CreatedAt", "ModifiedAt", "Name",
-                "Description", "Documentation", "Format", "ContentType", "ResourceUrl"],
-            cancellationToken).ConfigureAwait(false);
-        var entity = BuildEntityProperties(properties, "ResourceId", definition.Singular + "id", resourceId, resourceXid,
+        List<string> propertyNames = ["Xid", "Epoch", "CreatedAt", "ModifiedAt", "Name", "Description", "Documentation",
+            "Format", "ContentType", "ResourceUrl"];
+        if (versionId is null)
+        {
+            propertyNames.Add("VersionId");
+        }
+        var properties = await ReadPropertyValuesAsync(references, propertyNames, cancellationToken).ConfigureAwait(false);
+        var entity = BuildEntityProperties(properties, definition.Singular + "id", resourceId, resourceXid,
             ["Name", "Description", "Documentation", "VersionId", "Format", "ContentType"]);
         var entityObject = JsonNode.Parse(entity.GetRawText())!.AsObject();
-        if (properties.TryGetValue("VersionId", out var actualVersion) &&
-            (actualVersion.BuiltInType != BuiltInType.String ||
-             actualVersion.Value.ValueKind != JsonValueKind.String ||
-             string.IsNullOrEmpty(actualVersion.Value.GetString())) ||
-            versionId is not null && (!properties.TryGetValue("VersionId", out actualVersion) ||
-                actualVersion.Value.GetString() != versionId))
+        if (versionId is not null)
+        {
+            entityObject["versionid"] = resource.BrowseName.Name;
+        }
+        var observedVersion = entityObject["versionid"]?.GetValue<string>();
+        if (observedVersion is { Length: 0 })
         {
             throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The ResourceType VersionId does not match the selected resource or version.");
+                "The logical Resource VersionId is not a nonempty String.");
         }
         if (observesDefault && versionId is null)
         {
-            capturedDefault = actualVersion?.Value.GetString();
+            capturedDefault = observedVersion;
         }
         if (observesDefault && capturedDefault is not null)
         {
@@ -1556,7 +1634,7 @@ public sealed class OpcUaRegistryReader
             }
             var text = value.Value.GetString()!;
             var context = new OpcUaResourceUrlContext(groupXid, resourceCollection, resourceId,
-                actualVersion?.Value.GetString(), versionId is null, text);
+                observedVersion, versionId is null, text);
             var mapping = resourceUrlMapping?.Invoke(context) ??
                 throw new FederationException(FederationErrorCode.UnsupportedOperation,
                     "No caller mapping interprets the selected ResourceUrl.");
@@ -1713,14 +1791,8 @@ public sealed class OpcUaRegistryReader
             identifierName, [identifierName, "xid"], cancellationToken: cancellationToken).ConfigureAwait(false);
         ValidateMappedPropertyNames(identity.Mapped, null, ModelPropertyOwner.LogicalResource,
             identifierName, "Logical Resource");
-        var identityProperties = await ReadPropertyValuesAsync(identity.Mapped, ["ResourceId", "Xid"],
+        var identityProperties = await ReadPropertyValuesAsync(identity.Mapped, ["Xid"],
             cancellationToken).ConfigureAwait(false);
-        if (!TryReadUaString(identityProperties, "ResourceId", out var observedId) ||
-            !string.Equals(observedId, resourceId, StringComparison.Ordinal))
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The logical Resource ResourceId Property does not match the selected Resource.");
-        }
         var resourceXid = GroupXidFromParent(groupXid, resourceCollection, resourceId, null);
         if (identityProperties.TryGetValue("Xid", out var xid) &&
             (xid.BuiltInType != BuiltInType.String || xid.Value.ValueKind != JsonValueKind.String ||
@@ -1882,7 +1954,18 @@ public sealed class OpcUaRegistryReader
             .ConfigureAwait(false);
         var selected = await FindTypedChildAsync(versions.Target, versionId, resourceType, cancellationToken)
             .ConfigureAwait(false);
+        CheckVersionType(logicalResource, selected);
         return (logicalResource, selected);
+    }
+
+    private static void CheckVersionType(OpcUaReference logicalResource, OpcUaReference version)
+    {
+        if (logicalResource.TypeDefinition != version.TypeDefinition ||
+            logicalResource.BrowseName.NamespaceIndex != version.BrowseName.NamespaceIndex)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The exact Version and its logical Resource must share a concrete ResourceType and identifier namespace.");
+        }
     }
 
     private async ValueTask<OpcUaReference> FindVersionsContainerAsync(NodeId logicalResource,
@@ -1898,6 +1981,7 @@ public sealed class OpcUaRegistryReader
     {
         var candidates = references
             .Where(reference => reference.NodeClass == NodeClass.Object &&
+                reference.ReferenceType == ReferenceTypeIds.HasComponent &&
                 string.Equals(reference.BrowseName.Name, "Versions", StringComparison.Ordinal))
             .ToArray();
         var versions = Unique(candidates, "Versions");
@@ -1908,88 +1992,108 @@ public sealed class OpcUaRegistryReader
             throw new FederationException(FederationErrorCode.NotFound,
                 "The logical Resource has no ResourceVersionsType component named Versions.");
         }
+        await RequireConcreteTypeAsync(actualType, cancellationToken).ConfigureAwait(false);
         return versions;
     }
 
     private async ValueTask<IReadOnlyList<OpcUaReference>> FindGroupsAsync(NodeId registryRoot,
-        string groupCollection, NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken)
+        string groupCollection, NodeId groupType, NodeId groupCollectionType, CancellationToken cancellationToken)
     {
-        if (groupCollectionType is { } mappedType && mappedType.IsNull)
+        if (groupCollectionType.IsNull)
         {
             throw new ArgumentException("GroupCollectionType NodeId must be non-null.",
                 nameof(groupCollectionType));
         }
-        var budget = new BrowseBudget(maxReferences, maxBrowsePages);
-        var candidates = await BrowseAllCoreAsync(registryRoot, cancellationToken, budget).ConfigureAwait(false);
-        if (groupCollectionType is { } collectionType)
+        var folder = await FindCollectionAsync(registryRoot, groupCollection, groupCollectionType, cancellationToken)
+            .ConfigureAwait(false);
+        return await SelectEntriesAsync(folder.Children, groupType, cancellationToken, groupCollectionType.NamespaceIndex)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves a ResourceCollectionType folder by its exact model key rather than its BrowseName.</summary>
+    public async ValueTask<NodeId> ResolveResourceCollectionNodeAsync(NodeId groupNode, string groupXid,
+        string resourceCollection, NodeId resourceCollectionType, CancellationToken cancellationToken = default)
+    {
+        EnsureSpecVersionValidated();
+        _ = RequireResourceDefinition(groupXid, resourceCollection);
+        if (resourceCollectionType.IsNull)
         {
-            var collections = new List<OpcUaReference>();
-            IReadOnlyList<OpcUaReference>? collectionChildren = null;
-            foreach (var candidate in candidates.Where(reference => reference.NodeClass == NodeClass.Object))
-            {
-                if (candidate.TypeDefinition is not { } actualType ||
-                    !await session.IsTypeOrSubtypeAsync(actualType, collectionType, cancellationToken)
-                        .ConfigureAwait(false))
-                {
-                    continue;
-                }
-                var children = await BrowseAllCoreAsync(candidate.Target, cancellationToken, budget)
-                    .ConfigureAwait(false);
-                var matchingProperties = children.Where(reference => reference.NodeClass == NodeClass.Variable &&
-                    reference.BrowseName.Name == "CollectionName").ToArray();
-                var mapped = await FilterPropertyVariablesAsync(matchingProperties, cancellationToken)
-                    .ConfigureAwait(false);
-                var properties = await ReadPropertyValuesAsync(mapped, ["CollectionName"], cancellationToken)
-                    .ConfigureAwait(false);
-                if (!TryReadUaString(properties, "CollectionName", out var name) || string.IsNullOrEmpty(name))
-                {
-                    throw new FederationException(FederationErrorCode.InvalidPackage,
-                        "A GroupCollectionType view must have a non-empty String CollectionName.");
-                }
-                if (string.Equals(name, groupCollection, StringComparison.Ordinal))
-                {
-                    collections.Add(candidate);
-                    collectionChildren = children;
-                }
-            }
-            _ = Unique(collections, $"Group collection '{groupCollection}'");
-            candidates = collectionChildren!;
+            throw new ArgumentException("ResourceCollectionType NodeId must be non-null.", nameof(resourceCollectionType));
         }
-        var matches = new List<OpcUaReference>();
+        return (await FindCollectionAsync(groupNode, resourceCollection, resourceCollectionType, cancellationToken)
+            .ConfigureAwait(false)).Node;
+    }
+
+    private async ValueTask<(NodeId Node, IReadOnlyList<OpcUaReference> Children)> FindCollectionAsync(
+        NodeId owner, string collection, NodeId collectionType, CancellationToken cancellationToken)
+    {
+        var budget = new BrowseBudget(maxReferences, maxBrowsePages);
+        var candidates = await BrowseAllCoreAsync(owner, cancellationToken, budget).ConfigureAwait(false);
+        var namespaces = await session.ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+        var collections = new List<OpcUaReference>();
+        IReadOnlyList<OpcUaReference>? collectionChildren = null;
+        var declared = collectionReference?.Invoke(owner, collection);
+        if (declared is { } relation && relation != ReferenceTypeIds.Organizes &&
+            (relation.IsNull || !await session.IsReferenceTypeOrSubtypeAsync(relation,
+                ReferenceTypeIds.HierarchicalReferences, cancellationToken).ConfigureAwait(false)))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "A domain collection ReferenceType must be hierarchical.");
+        }
         foreach (var candidate in candidates.Where(reference => reference.NodeClass == NodeClass.Object))
         {
-            if (candidate.TypeDefinition is { } actualType &&
-                await session.IsTypeOrSubtypeAsync(actualType, groupType, cancellationToken).ConfigureAwait(false))
+            if (candidate.ReferenceType != ReferenceTypeIds.Organizes &&
+                (declared is null || candidate.ReferenceType != declared)) { continue; }
+            if (candidate.TypeDefinition is not { } actualType ||
+                !await session.IsTypeOrSubtypeAsync(actualType, collectionType, cancellationToken)
+                    .ConfigureAwait(false))
             {
-                matches.Add(candidate);
+                continue;
+            }
+            if (string.IsNullOrEmpty(candidate.BrowseName.Name) || candidate.BrowseName.NamespaceIndex == 0 ||
+                string.IsNullOrEmpty(namespaces.GetString(candidate.BrowseName.NamespaceIndex)))
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    "The collection folder requires a qualified BrowseName in the Session NamespaceArray.");
+            }
+            var children = await BrowseAllCoreAsync(candidate.Target, cancellationToken, budget)
+                .ConfigureAwait(false);
+            var matchingProperties = children.Where(reference => reference.NodeClass == NodeClass.Variable &&
+                reference.BrowseName.Name == "CollectionName" &&
+                reference.BrowseName.NamespaceIndex == collectionType.NamespaceIndex).ToArray();
+            var mapped = await FilterPropertyVariablesAsync(matchingProperties, cancellationToken)
+                .ConfigureAwait(false);
+            var properties = await ReadPropertyValuesAsync(mapped, ["CollectionName"], cancellationToken)
+                .ConfigureAwait(false);
+            if (!TryReadUaString(properties, "CollectionName", out var name) || string.IsNullOrEmpty(name))
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    "A collection folder must have a non-empty String CollectionName.");
+            }
+            if (string.Equals(name, collection, StringComparison.Ordinal))
+            {
+                collections.Add(candidate);
+                collectionChildren = children;
             }
         }
-        return matches;
+        return (Unique(collections, $"Collection '{collection}'").Target, collectionChildren!);
     }
 
     private async ValueTask<JsonElement> ReadGroupEntityAsync(OpcUaReference group, string groupCollection,
-        string groupId, bool requireCollectionName, CancellationToken cancellationToken)
+        string groupId, CancellationToken cancellationToken)
     {
         var definition = RequireGroupDefinition(groupCollection);
         var expectedXid = GroupXid(groupCollection, groupId);
         var selection = await BrowseEntityReferencesAsync(group.Target, definition.Attributes,
-            ModelPropertyOwner.Group, definition.Singular + "id", additionalPropertyNames: ["CollectionName"],
+            ModelPropertyOwner.Group, definition.Singular + "id",
             cancellationToken: cancellationToken).ConfigureAwait(false);
         var references = selection.Mapped;
         ValidateMappedPropertyNames(references, definition.Attributes, ModelPropertyOwner.Group,
             definition.Singular + "id", "Group");
         var properties = await ReadPropertyValuesAsync(references,
-            ["GroupId", "Xid", "Epoch", "CreatedAt", "ModifiedAt", "Name", "Description", "Documentation",
-                "CollectionName"],
+            ["Xid", "Epoch", "CreatedAt", "ModifiedAt", "Name", "Description", "Documentation"],
             cancellationToken).ConfigureAwait(false);
-        if ((requireCollectionName || properties.ContainsKey("CollectionName")) &&
-            (!TryReadUaString(properties, "CollectionName", out var name) ||
-                !string.Equals(name, groupCollection, StringComparison.Ordinal)))
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The Group CollectionName is missing, invalid or does not match its selected collection.");
-        }
-        var entity = JsonNode.Parse(BuildEntityProperties(properties, "GroupId", definition.Singular + "id",
+        var entity = JsonNode.Parse(BuildEntityProperties(properties, definition.Singular + "id",
             groupId, expectedXid,
             ["Name", "Description", "Documentation"]).GetRawText())!.AsObject();
         await AddModelledPropertiesAsync(group.Target, selection, entity,
@@ -2116,15 +2220,15 @@ public sealed class OpcUaRegistryReader
         var container = Unique(labels, containerName);
         var attributes = await BrowseMappedReferencesAsync(container.Target, cancellationToken).ConfigureAwait(false);
         var variables = attributes.Where(reference => reference.NodeClass == NodeClass.Variable).ToArray();
-        if (variables.Any(reference => string.IsNullOrEmpty(reference.BrowseName.Name)))
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                $"A {containerName} Property has an empty BrowseName.");
-        }
         var properties = new Dictionary<string, List<OpcUaReference>>(StringComparer.Ordinal);
         foreach (var variable in variables)
         {
             var name = variable.BrowseName.Name!;
+            if (variable.BrowseName.NamespaceIndex != 1 || !OpcUaLabelKey.IsValid(name))
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    $"A {containerName} Property has an invalid BrowseName.");
+            }
             if (!properties.TryGetValue(name, out var matches))
             {
                 matches = [];
@@ -2160,9 +2264,111 @@ public sealed class OpcUaRegistryReader
         return Unique(matches, browseName).Target;
     }
 
+    /// <summary>Reads the NamespaceFile of a caller-selected NamespaceMetadata Object.</summary>
+    /// <remarks>Refresh is opt-in. An absent ExportNamespace Method leaves the existing file unchanged.
+    /// A denied or failed Call is not treated as an absent Method. This is not a Registry export.</remarks>
+    public async ValueTask<OpcUaNamespaceFile> ReadNamespaceFileAsync(NodeId namespaceMetadata,
+        bool refresh = false, CancellationToken cancellationToken = default)
+    {
+        EnsureSpecVersionValidated();
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = session.SessionIdentity;
+        var references = await BrowseAllAsync(namespaceMetadata, cancellationToken).ConfigureAwait(false);
+        var components = new List<OpcUaReference>();
+        foreach (var reference in references)
+        {
+            if (reference.BrowseName.NamespaceIndex == 0 && reference.BrowseName.Name == BrowseNames.NamespaceFile &&
+                reference.ReferenceType is { } relation &&
+                (relation == ReferenceTypeIds.HasComponent || await session.IsReferenceTypeOrSubtypeAsync(
+                    relation, ReferenceTypeIds.HasComponent, cancellationToken).ConfigureAwait(false)))
+            {
+                components.Add(reference);
+            }
+        }
+        RequireFileSession(identity);
+        var file = Unique(components, BrowseNames.NamespaceFile);
+        if (file.NodeClass != NodeClass.Object || file.TypeDefinition is not { } type ||
+            !await session.IsTypeOrSubtypeAsync(type, ObjectTypeIds.AddressSpaceFileType, cancellationToken).ConfigureAwait(false))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "NamespaceFile must be an AddressSpaceFileType Object.");
+        }
+        RequireFileSession(identity);
+        cancellationToken.ThrowIfCancellationRequested();
+        var refreshed = refresh && await session.TryExportNamespaceAsync(file.Target, cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
+        return new(await ReadFileAsync(file.Target, cancellationToken).ConfigureAwait(false), refreshed);
+    }
+
     /// <summary>Reads the authoritative <c>Capabilities</c> JSON document through its FileType Object.</summary>
     public ValueTask<System.Text.Json.JsonDocument> ReadCapabilitiesAsync(NodeId root,
         CancellationToken cancellationToken = default) => ReadJsonAsync(root, "Capabilities", cancellationToken);
+
+    /// <summary>Reads an enabled standard field from a canonical snapshot when represented, otherwise
+    /// reads the authoritative FileType. Extension fields always use the raw file.</summary>
+    /// <remarks>Supply the registered companion DataType and a trusted codec for this Session.
+    /// The codec must preserve field presence and native values, returning null for unsupported encodings.
+    /// CapabilitiesInfo is never consulted. Separate calls are not a revision-matched pair.</remarks>
+    public async ValueTask<OpcUaCapabilityObservation> ReadCapabilityAsync(NodeId root, string name,
+        NodeId snapshotDataType, Func<ExtensionObject, RegistryJson?> decode,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(decode);
+        EnsureSpecVersionValidated();
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = session.SessionIdentity;
+        if (!snapshotDataType.IsNull && FederationCapabilities.IsStandardField(name))
+        {
+            var namespaces = await session.ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+            RequireFileSession(identity);
+            var ns = namespaces.GetIndex("http://opcfoundation.org/UA/xRegistry/");
+            if (ns <= 0 || snapshotDataType.NamespaceIndex != ns)
+            {
+                throw new ArgumentException("Use the Session's xRegistry CapabilitiesSnapshotDataType.", nameof(snapshotDataType));
+            }
+            var matches = (await BrowseAllCoreAsync(root, cancellationToken).ConfigureAwait(false))
+                .Where(child => child.BrowseName == new QualifiedName("CapabilitiesSnapshot", (ushort)ns) &&
+                    child.NodeClass == NodeClass.Variable).ToArray();
+            var properties = await FilterPropertyVariablesAsync(matches, cancellationToken).ConfigureAwait(false);
+            RequireFileSession(identity);
+            if (properties.Count != 0)
+            {
+                var node = Unique(properties, "CapabilitiesSnapshot").Target;
+                var snapshot = await session.ReadCapabilitiesSnapshotAsync(node, snapshotDataType, cancellationToken)
+                    .ConfigureAwait(false);
+                RequireFileSession(identity);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (snapshot is { } encoded && decode(encoded) is { } decoded)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    RequireFileSession(identity);
+                    var fields = ParseMappedJsonObject(decoded.RootElement.GetRawText(), "CapabilitiesSnapshot");
+                    if (fields.TryGetProperty(name, out var value))
+                    {
+                        var valid = name switch
+                        {
+                            "pagination" or "shortself" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+                            "available" or "compatibilities" or "events" => value.ValueKind == JsonValueKind.Object,
+                            _ => value.ValueKind == JsonValueKind.Array &&
+                                value.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String)
+                        };
+                        if (!valid)
+                        {
+                            throw new FederationException(FederationErrorCode.InvalidPackage,
+                                "The typed capability has the wrong value kind.");
+                        }
+                        return new(true, value);
+                    }
+                }
+            }
+        }
+        RequireFileSession(identity);
+        using var document = await ReadCapabilitiesAsync(root, cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
+        var raw = ParseMappedJsonObject(document.RootElement.GetRawText(), "Capabilities FileType");
+        return new(false, raw.TryGetProperty(name, out var member) ? member : null);
+    }
 
     /// <summary>Reads offered capabilities from an explicitly mapped domain String Property or Capabilities member.</summary>
     /// <remarks>The mapping names a JSON object. The enabled Capabilities document is never used as a fallback.</remarks>
@@ -2254,18 +2460,32 @@ public sealed class OpcUaRegistryReader
     {
         EnsureSpecVersionValidated();
         using var document = await ReadModelAsync(root, cancellationToken).ConfigureAwait(false);
-        return CompileModelDefinition(document.RootElement, options, cancellationToken);
+        return CompileModelDefinition(root, document.RootElement, options, cancellationToken);
     }
 
-    internal RegistryModel CompileModelDefinition(JsonElement document,
+    internal RegistryModel CompileModelDefinition(NodeId root, JsonElement document,
         RegistryModelCompilationOptions? options = null, CancellationToken cancellationToken = default)
     {
         EnsureSpecVersionValidated();
+        registryModel = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var compiled = RegistryModel.CompileWithCancellation(RegistryJson.FromElement(document, options?.JsonLimits),
-                options, cancellationToken);
+            var source = resolvedModelSource?.Invoke(root);
+            if (source is not null && options is not null) { options = options with { Resolver = null }; }
+            var compiled = RegistryModel.CompileWithCancellation(
+                RegistryJson.FromElement(source?.RootElement ?? document, options?.JsonLimits), options, cancellationToken);
+            if (source is not null)
+            {
+                var budget = new FederationReadBudget();
+                var matches = FederationJson.EqualBounded(document, compiled.EffectiveModel.RootElement, budget, cancellationToken);
+                options?.ChargeWork?.Invoke(budget.Work);
+                if (!matches)
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The supplied resolved source does not describe the selected Registry Model.");
+                }
+            }
             cancellationToken.ThrowIfCancellationRequested();
             registryModel = compiled;
             return registryModel;
@@ -2312,16 +2532,6 @@ public sealed class OpcUaRegistryReader
                 string.Equals(reference.BrowseName.Name, name, StringComparison.Ordinal)).ToArray();
         var matches = await FilterPropertyVariablesAsync(references, cancellationToken).ConfigureAwait(false);
         return Unique(matches, name).Target;
-    }
-
-    private async ValueTask<Dictionary<string, OpcUaJsonValue>> ReadPropertyValuesAsync(NodeId entity,
-        IReadOnlyCollection<string> propertyNames, CancellationToken cancellationToken)
-    {
-        var references = (await BrowseAllAsync(entity, cancellationToken).ConfigureAwait(false))
-            .Where(reference => reference.NodeClass == NodeClass.Variable && reference.BrowseName.Name is { } name &&
-                propertyNames.Contains(name, StringComparer.Ordinal)).ToArray();
-        var mapped = await FilterPropertyVariablesAsync(references, cancellationToken).ConfigureAwait(false);
-        return await ReadPropertyValuesAsync(mapped, propertyNames, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<Dictionary<string, OpcUaJsonValue>> ReadPropertyValuesAsync(
@@ -2617,6 +2827,12 @@ public sealed class OpcUaRegistryReader
                   owner is ModelPropertyOwner.LogicalResource or ModelPropertyOwner.Version))
             {
                 var candidate = ModelAttributeName(browseName, owner);
+                if (owner != ModelPropertyOwner.Registry &&
+                    (candidate == identifierName || owner == ModelPropertyOwner.Version && candidate == "versionid"))
+                {
+                    throw new FederationException(FederationErrorCode.Ambiguous,
+                        $"The {entityName} Property '{browseName}' conflicts with a BrowseName identifier.");
+                }
                 if (candidate is not null &&
                     (fixedNames.Contains(candidate) || declarations?.ContainsKey(candidate) == true))
                 {
@@ -2681,6 +2897,7 @@ public sealed class OpcUaRegistryReader
         return name switch
         {
             "RegistryId" when owner == ModelPropertyOwner.Registry => identifierName,
+            "RegistryUri" when owner == ModelPropertyOwner.Registry => "registryuri",
             "SpecVersion" when owner == ModelPropertyOwner.Registry => "specversion",
             "GroupId" when owner == ModelPropertyOwner.Group => identifierName,
             "ResourceId" when owner is ModelPropertyOwner.LogicalResource or ModelPropertyOwner.Version =>
@@ -2860,7 +3077,7 @@ public sealed class OpcUaRegistryReader
                 $"The Registry Model has no group collection '{groupCollection}'.");
     }
 
-    private RegistryResourceDefinition RequireResourceDefinition(string groupXid, string resourceCollection)
+    internal RegistryResourceDefinition RequireResourceDefinition(string groupXid, string resourceCollection)
     {
         var model = registryModel ?? throw new FederationException(FederationErrorCode.UnsupportedOperation,
             "The Registry Model must be read and compiled before collection operations.");
@@ -2892,32 +3109,67 @@ public sealed class OpcUaRegistryReader
         CancellationToken cancellationToken)
     {
         var references = await BrowseAllAsync(parent, cancellationToken).ConfigureAwait(false);
+        return await SelectEntriesAsync(references, expectedType, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<IReadOnlyList<OpcUaReference>> SelectEntriesAsync(IReadOnlyList<OpcUaReference> references,
+        NodeId expectedType, CancellationToken cancellationToken, ushort? identifierNamespace = null)
+    {
         var matches = new List<OpcUaReference>();
+        var checkedTypes = new HashSet<NodeId>();
+        var namespaces = await session.ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+        if (identifierNamespace is null)
+        {
+            foreach (var property in references.Where(static reference => reference.NodeClass == NodeClass.Variable &&
+                reference.ReferenceType == ReferenceTypeIds.HasProperty && reference.BrowseName.Name == "CollectionName"))
+            {
+                if (identifierNamespace is { } prior && prior != property.BrowseName.NamespaceIndex)
+                {
+                    throw new FederationException(FederationErrorCode.Ambiguous,
+                        "The collection has conflicting CollectionName namespaces.");
+                }
+                identifierNamespace = property.BrowseName.NamespaceIndex;
+            }
+        }
         foreach (var reference in references.Where(reference => reference.NodeClass == NodeClass.Object))
         {
-            if (reference.TypeDefinition is { } actualType &&
+            if (reference.ReferenceType == ReferenceTypeIds.Organizes && reference.TypeDefinition is { } actualType &&
                 await session.IsTypeOrSubtypeAsync(actualType, expectedType, cancellationToken).ConfigureAwait(false))
             {
+                if (reference.BrowseName.NamespaceIndex == 0 ||
+                    string.IsNullOrEmpty(namespaces.GetString(reference.BrowseName.NamespaceIndex)))
+                {
+                    throw new FederationException(FederationErrorCode.InvalidPackage,
+                        "An entry identifier requires a qualified BrowseName in the Session NamespaceArray.");
+                }
+                if (identifierNamespace is { } expected && reference.BrowseName.NamespaceIndex != expected)
+                {
+                    continue;
+                }
+                if (checkedTypes.Add(actualType))
+                {
+                    await RequireConcreteTypeAsync(actualType, cancellationToken).ConfigureAwait(false);
+                }
                 matches.Add(reference);
             }
         }
         return matches;
     }
 
-    private static JsonElement BuildEntityProperties(Dictionary<string, OpcUaJsonValue> properties,
-        string identifierProperty, string identifierName, string expectedIdentifier, string expectedXid,
-        IReadOnlyCollection<string> optionalStringProperties)
+    private async ValueTask RequireConcreteTypeAsync(NodeId type, CancellationToken cancellationToken)
     {
-        if (!properties.TryGetValue(identifierProperty, out var identifier) ||
-            identifier.BuiltInType != BuiltInType.String ||
-            identifier.Value.ValueKind != JsonValueKind.String ||
-            identifier.Value.GetString() != expectedIdentifier)
+        if (!await session.IsConcreteObjectTypeAsync(type, cancellationToken).ConfigureAwait(false))
         {
             throw new FederationException(FederationErrorCode.InvalidPackage,
-                $"The entity's {identifierProperty} Property does not match the selected entity.");
+                "An OPC UA Registry entry or Versions component must have a concrete ObjectType.");
         }
+    }
 
-        var entity = new JsonObject { [identifierName] = JsonNode.Parse(identifier.Value.GetRawText()) };
+    private static JsonElement BuildEntityProperties(Dictionary<string, OpcUaJsonValue> properties,
+        string identifierName, string expectedIdentifier, string expectedXid,
+        IReadOnlyCollection<string> optionalStringProperties)
+    {
+        var entity = new JsonObject { [identifierName] = expectedIdentifier };
         if (properties.TryGetValue("Xid", out var xid))
         {
             if (xid.BuiltInType != BuiltInType.String ||

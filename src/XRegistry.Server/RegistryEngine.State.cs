@@ -23,6 +23,7 @@ public sealed partial class RegistryEngine
         internal string? ShortId { get; set; }
         internal RegistryDeploymentOwnership? DeploymentOwnership { get; init; }
         internal string? GroupIncarnation { get; init; }
+        internal string? VersionIncarnation { get; init; }
         internal bool HadDocument { get; set; }
         internal BigInteger NextVersion { get; set; }
         internal RegistryDocumentAction DocumentAction { get; set; }
@@ -52,6 +53,7 @@ public sealed partial class RegistryEngine
         private byte[]? _wotDocumentInput;
         private int _work;
         private long _workingBytes;
+        private readonly WotDiscoveryVisibility _discoveryVisibility;
 
         internal Request(RegistryEngine engine, RegistryOperation operation, RegistryOperationContext context,
             IRegistrySnapshot snapshot, RegistryModel model, RegistryJson modelSource, CapabilityProfile capabilities,
@@ -60,6 +62,7 @@ public sealed partial class RegistryEngine
             _engine = engine;
             _operation = operation;
             _context = context;
+            _discoveryVisibility = engine.DiscoveryVisibility(context);
             _snapshot = snapshot;
             _initialModel = _model = model;
             _initialModelSource = _modelSource = modelSource;
@@ -174,6 +177,7 @@ public sealed partial class RegistryEngine
                         entity.Document = await input(_ct).ConfigureAwait(false);
                         WorkingBytes(entity.Document.Length);
                         entity.DocumentAction = RegistryDocumentAction.Replace;
+                        if (!entity.Deleted) { await ObserveWotDescriptionAsync(entity).ConfigureAwait(false); }
                     }
 
                     if (!entity.Deleted)
@@ -196,6 +200,21 @@ public sealed partial class RegistryEngine
                 }
                 foreach (var entity in _entities.Values)
                 {
+                    if (entity.Stored && (entity.Dirty || entity.StorageDirty))
+                    {
+                        CheckDescriptorRetention(entity);
+                    }
+                    if (_operation.ValidateNativeTimestamp is { } validate && entity.Dirty && !entity.Deleted)
+                    {
+                        validate(ServerJson.Text(entity.Attributes, "createdat")!);
+                        validate(ServerJson.Text(entity.Attributes, "modifiedat")!);
+                        if (_operation.IsProjectedLabelKey is { } valid && entity.Attributes["labels"] is JsonObject labels &&
+                            labels.Any(pair => !valid(pair.Key)))
+                        {
+                            throw ServerErrors.Create("invalid_attribute", entity.Key,
+                                "The label key cannot be projected as an OPC UA QualifiedName.");
+                        }
+                    }
                     if ((entity.Deleted || entity.DocumentAction != RegistryDocumentAction.Preserve) &&
                         RegistryDeploymentProtection.IsRetainedDocument(_snapshot, entity.Key))
                     {
@@ -207,7 +226,8 @@ public sealed partial class RegistryEngine
                          (!ServerJson.Equal(entity.Original["wotid"], entity.Attributes["wotid"]) ||
                           !ServerJson.Equal(entity.Original["contenttype"], entity.Attributes["contenttype"]) ||
                           !ServerJson.Equal(entity.Original["format"], entity.Attributes["format"]))) &&
-                        RegistryDeploymentProtection.IsRetainedWotView(_snapshot, entity.Key))
+                        (RegistryDeploymentProtection.IsRetainedWotView(_snapshot, entity.Key) ||
+                         HasDescriptorRetention(DescriptorPinKey + entity.Key)))
                     {
                         throw ServerErrors.Create("policy_denied", _operation.Path.EscapedPath,
                             "The operation would remove or change a retained WoT publication view, its identity, or its format.");
@@ -217,7 +237,7 @@ public sealed partial class RegistryEngine
                 {
                     foreach (var entity in _entities.Values.Where(static entity => entity.Dirty || entity.StorageDirty))
                     {
-                        if (RegistryDeploymentProtection.IsProtected(_snapshot, RegistryPath.Parse(entity.Key)))
+                        if (RegistryDeploymentProtection.IsProtected(_snapshot, RegistryPath.Parse(entity.Key), _model))
                         {
                             throw ServerErrors.Create("policy_denied", _operation.Path.EscapedPath,
                                 "The deployment would affect a protected Publication Version.");
@@ -243,7 +263,7 @@ public sealed partial class RegistryEngine
             if (write)
             {
                 SetOutcome(result);
-                result.Notices = WotPublicationNotices();
+                SetWotPublicationResults(result);
                 result.CorrelationId = NewCorrelationId();
                 preparedEvents = EventMutation(result.CorrelationId);
             }
@@ -307,6 +327,7 @@ public sealed partial class RegistryEngine
                 ShortId = envelope?["shortid"]?.GetValue<string>(),
                 DeploymentOwnership = record is null ? null : RegistryDeploymentOwnership.Read(record.Metadata.RootElement),
                 GroupIncarnation = envelope?["groupincarnation"]?.GetValue<string>(),
+                VersionIncarnation = envelope?["versionincarnation"]?.GetValue<string>(),
                 HadDocument = record?.HasDocument == true,
                 NextVersion = envelope?["nextversion"] is { } counter ? ServerJson.Unsigned(counter, key) : BigInteger.Zero
             };
@@ -356,7 +377,10 @@ public sealed partial class RegistryEngine
                 ["createdat"] = _now,
                 ["modifiedat"] = _now
             }, true, false)
-            { Dirty = true };
+            {
+                Dirty = true,
+                VersionIncarnation = RegistryPath.Parse(key).Kind == RegistryPathKind.Version ? Guid.NewGuid().ToString("N") : null
+            };
             _entities.Add(key, entity);
             AddMember(collection, key);
             return entity;
@@ -366,7 +390,13 @@ public sealed partial class RegistryEngine
         {
             if (!entity.Dirty)
             {
-                entity.Attributes["epoch"] = ServerJson.Integer(ServerJson.Unsigned(entity.Original["epoch"]!, entity.Key) + 1);
+                var epoch = ServerJson.Unsigned(entity.Original["epoch"]!, entity.Key);
+                if ((_operation.OpcUaDeleteEpoch is not null || _operation.OpcUaWriteEpoch is not null) &&
+                    epoch >= uint.MaxValue)
+                {
+                    throw ServerErrors.Create("epoch_overflow", entity.Key, "The updated epoch would exceed UInt32.");
+                }
+                entity.Attributes["epoch"] = ServerJson.Integer(epoch + 1);
                 entity.Attributes["modifiedat"] = _now;
                 entity.Dirty = true;
             }
@@ -418,7 +448,25 @@ public sealed partial class RegistryEngine
         private void Merge(Entity entity, JsonObject input, IReadOnlyDictionary<string, RegistryAttributeDefinition> definitions,
             bool patch, string idName, string id, bool? defaultMembership = null)
         {
+            if (_operation.OpcUaWriteEpoch is not null)
+            {
+                if (entity.IsNew) { input.Remove("epoch"); }
+                else if (input["epoch"] is { } epoch && ServerJson.Unsigned(epoch, entity.Key) > uint.MaxValue)
+                {
+                    throw ServerErrors.Create("epoch_overflow", entity.Key, "The document epoch exceeds UInt32.");
+                }
+            }
             Guard(entity, input, idName, id);
+            if (!entity.IsNew)
+            {
+                foreach (var definition in definitions.Values)
+                {
+                    if (definition.Immutable && !definition.ReadOnly && entity.Original[definition.Name] is not null)
+                    {
+                        input.Remove(definition.Name);
+                    }
+                }
+            }
             var path = RegistryPath.Parse(entity.Key);
             var subject = path.Kind == RegistryPathKind.Resource ? entity.Key + "/meta" : entity.Key;
             if (path.Kind == RegistryPathKind.Version &&
@@ -466,7 +514,8 @@ public sealed partial class RegistryEngine
             var output = patch ? (JsonObject)entity.Attributes.DeepClone() : new JsonObject();
             foreach (var definition in definitions.Values)
             {
-                if ((definition.ReadOnly || definition.Immutable) &&
+                if ((definition.ReadOnly || definition.Immutable ||
+                    path.Kind == RegistryPathKind.Registry && definition.Name == "registryuri") &&
                     entity.Attributes.TryGetPropertyValue(definition.Name, out var retained))
                 {
                     output[definition.Name] = retained?.DeepClone();
@@ -484,6 +533,11 @@ public sealed partial class RegistryEngine
                 output[property.Key] = property.Value?.DeepClone();
             }
 
+            if (path.Kind == RegistryPathKind.Version && ResourceDefinition(path).Annotations.ModelCompatibleWith == RegistryDomainRules.MessageModelUri)
+            {
+                try { RegistryDomainRules.PrepareMessageWrite(output, _ct); }
+                catch (RegistryException exception) { throw MetadataError(exception, subject); }
+            }
             output[idName] = id;
             output["createdat"] = submitted.ContainsKey("createdat")
                 ? submitted["createdat"]?.DeepClone() ?? JsonValue.Create(_now)
@@ -656,6 +710,7 @@ public sealed partial class RegistryEngine
                     Group = path.Kind == RegistryPathKind.Version ? group : null,
                     Resource = path.Kind == RegistryPathKind.Version ? resource : null,
                     GroupMetadata = owningGroupMetadata,
+                    IsExtensionDisabled = _engine.ExtensionPolicy(entityKey),
                     PreserveStoredValues = preserveAttributes,
                     Limits = _engine.Limits.Json
                 }, entityKey, entity.IsNew ? null : entity.Original);
@@ -675,12 +730,17 @@ public sealed partial class RegistryEngine
                         result.Metadata.RootElement, owningGroupMetadata, _ct);
                 }
 
-                if (path.Kind == RegistryPathKind.Group &&
-                    string.Equals(group!.Annotations.ModelCompatibleWith,
-                        "https://xregistry.io/xreg/domains/endpoint/specs/model.json", StringComparison.Ordinal))
+                var explicitMedia = path.Kind == RegistryPathKind.Group && _engine._options.IsMediaEndpoint?.Invoke(path) == true;
+                if (explicitMedia && group!.Annotations.ModelCompatibleWith != RegistryDomainRules.EndpointModelUri)
+                {
+                    throw ServerErrors.With("invalid_attribute", entityKey, "A Media Endpoint requires an Endpoint Group.",
+                        ("name", "protocol"));
+                }
+                if (path.Kind == RegistryPathKind.Group && group!.Annotations.ModelCompatibleWith == RegistryDomainRules.EndpointModelUri)
                 {
                     var endpointGroup = group!;
-                    if (MediaEndpointSemantics.IsDraftMediaEndpoint(result.Metadata.RootElement))
+                    var media = explicitMedia || MediaEndpointSemantics.IsDraftMediaEndpoint(result.Metadata.RootElement);
+                    if (media)
                     {
                         foreach (var messageType in endpointGroup.Resources.Values)
                         {
@@ -692,7 +752,10 @@ public sealed partial class RegistryEngine
                             }
                         }
                     }
-                    RegistryDomainRules.ValidateEndpointMetadata(result.Metadata.RootElement, _ct);
+                    if (explicitMedia) { RegistryDomainRules.ValidateMediaEndpointMetadata(result.Metadata.RootElement, _ct); }
+                    else { RegistryDomainRules.ValidateEndpointMetadata(result.Metadata.RootElement, _ct); }
+                    CheckEndpointAuthorization(path, result.Metadata.RootElement);
+                    if (media) { CheckPublicMetadata(path, result.Metadata.RootElement); }
                 }
                 else if (path.Kind == RegistryPathKind.Group &&
                     string.Equals(group!.Annotations.ModelCompatibleWith,
@@ -716,6 +779,12 @@ public sealed partial class RegistryEngine
                         RegistryDomainRules.CatalogModelUri, StringComparison.Ordinal))
                 {
                     RegistryDomainRules.ValidateCatalogMetadata(result.Metadata.RootElement, _ct);
+                    if (entity.Stored && !ServerJson.Equal(entity.Original["registryuri"], attributes["registryuri"]))
+                    {
+                        throw ServerErrors.With("mismatched_version_attribute", ResourceKey(path),
+                            "A different Registry identity requires a new catalog entry.", ("name", "registryuri"));
+                    }
+                    CheckPublicMetadata(path, result.Metadata.RootElement);
                 }
                 else if (path.Kind == RegistryPathKind.Version &&
                     string.Equals(resource!.Annotations.ModelCompatibleWith,
@@ -730,6 +799,20 @@ public sealed partial class RegistryEngine
             }
 
             var completed = ServerJson.Object(completedMetadata);
+            if (path.Kind == RegistryPathKind.Registry)
+            {
+                if (!ServerJson.Equal(entity.Original["registryuri"], completed["registryuri"]))
+                {
+                    if (_modelChanged)
+                    {
+                        throw ServerErrors.Create("model_compliance_error", "/model",
+                            "A model update cannot assign or change the Registry identity.");
+                    }
+                    throw ServerErrors.With("invalid_attribute", "/",
+                        "Only the operator can assign the Registry identity.", ("name", "registryuri"));
+                }
+                ValidateRegistryIdentity(_model, completedMetadata);
+            }
             if (path.Kind == RegistryPathKind.Version)
             {
                 completed["isdefault"] = false;
@@ -754,6 +837,43 @@ public sealed partial class RegistryEngine
             return completedMetadata;
         }
 
+        private void CheckEndpointAuthorization(RegistryPath path, JsonElement metadata)
+        {
+            if (_engine._options.ApproveEndpointAuthorization is not { } approve ||
+                !metadata.TryGetProperty("protocoloptions", out var options) || options.ValueKind != JsonValueKind.Object ||
+                !options.TryGetProperty("authorization", out var alternatives) || alternatives.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+            var index = 0;
+            foreach (var alternative in alternatives.EnumerateArray())
+            {
+                Work();
+                var approved = approve(path, alternative, _ct);
+                _ct.ThrowIfCancellationRequested();
+                if (!approved)
+                {
+                    throw new RegistryException(new("invalid_attribute",
+                        "/protocoloptions/authorization/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        "The Endpoint authorization alternative does not match an approved provider configuration."));
+                }
+                index++;
+            }
+        }
+
+        private void CheckPublicMetadata(RegistryPath path, JsonElement metadata)
+        {
+            if (_engine._options.ApprovePublicMetadata is not { } approve) { return; }
+            _ct.ThrowIfCancellationRequested();
+            var approved = approve(path, metadata, _ct);
+            _ct.ThrowIfCancellationRequested();
+            if (!approved)
+            {
+                throw ServerErrors.Create("forbidden", path.EscapedPath,
+                    "The publisher did not approve the public metadata.");
+            }
+        }
+
         private void CollectionFields(JsonObject attributes, IEnumerable<string> names, string parent)
         {
             foreach (var name in names)
@@ -774,26 +894,30 @@ public sealed partial class RegistryEngine
 
             var path = result.Path;
             var key = path.Kind == RegistryPathKind.Meta ? ResourceKey(path) : ServerJson.Key(path);
-            if (_operation.Action is RegistryAction.Replace or RegistryAction.Patch)
+            if (_operation.Action is RegistryAction.Replace or RegistryAction.Patch ||
+                _operation.Action == RegistryAction.Post && result.IsDocument)
             {
-                if (Find(key)?.IsNew == true && result.Kind != RegistryResultKind.SeeOther)
+                if (Find(key)?.IsNew == true)
                 {
                     result.Kind = RegistryResultKind.Created;
-                    result.Location = new Uri(_engine.Url(ServerJson.Key(path),
-                        path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
+                    result.Location = new Uri(EntityUrl(ServerJson.Key(path),
+                        !result.IsDocument && path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
                         ResourceDefinition(path).HasDocument));
                 }
             }
 
-            if (_operation.Path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version or RegistryPathKind.Meta)
+            if (_context.EncodeDocumentNavigation is not null && _operation.Path.Kind == RegistryPathKind.Resource)
             {
-                for (var index = _newVersions.Count - 1; index >= 0; index--)
-                {
-                    if (Find(_newVersions[index]) is not { IsNew: true }) { continue; }
-                    result.ContentLocation = new Uri(_engine.Url(_newVersions[index],
-                        ResourceDefinition(_operation.Path).HasDocument));
-                    break;
-                }
+                // MQTT also identifies a newly created Version on a Resource metadata write.
+                var surviving = _newVersions.LastOrDefault(key => Find(key) is { IsNew: true });
+                if (surviving is not null) { result.ContentLocation = new Uri(EntityUrl(surviving)); }
+            }
+            else if ((_operation.Path.Kind == RegistryPathKind.Version ||
+                _operation.Path.Kind == RegistryPathKind.Resource && (result.IsDocument || _operation.Action == RegistryAction.Post)) &&
+                _newVersions.Count == 1 && Find(_newVersions[0]) is { IsNew: true })
+            {
+                result.ContentLocation = new Uri(EntityUrl(_newVersions[0],
+                    !result.IsDocument && ResourceDefinition(_operation.Path).HasDocument));
             }
         }
 
@@ -823,6 +947,10 @@ public sealed partial class RegistryEngine
                     if (kind == RegistryPathKind.Group && (entity.GroupIncarnation is not null || entity.IsNew))
                     {
                         envelope["groupincarnation"] = entity.GroupIncarnation ?? Guid.NewGuid().ToString("N");
+                    }
+                    if (kind == RegistryPathKind.Version && entity.VersionIncarnation is not null)
+                    {
+                        envelope["versionincarnation"] = entity.VersionIncarnation;
                     }
                     var ownership = entity.DeploymentOwnership;
                     if (deployment is not null && entity.IsNew && kind is RegistryPathKind.Resource or RegistryPathKind.Version)
@@ -880,6 +1008,10 @@ public sealed partial class RegistryEngine
                 foreach (var (key, history) in _descriptorHistory)
                 {
                     mutations.Add(RegistryMutation.Put(key, history));
+                }
+                if (_publishingWotVersion && _snapshot.Find(WotProfilePublishedKey) is null)
+                {
+                    mutations.Add(RegistryMutation.Put(WotProfilePublishedKey, RegistryJson.Parse("{}")));
                 }
                 foreach (var allocation in _wotAllocations)
                 {

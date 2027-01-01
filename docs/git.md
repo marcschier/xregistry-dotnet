@@ -75,16 +75,47 @@ Commit acquisition precedes the XID request and may transfer other objects in a
 self-contained pack. The later XID traversal is selective and does not open
 unrelated domain Documents. This module does **not** claim target-aware minimal
 network transfer, blob filtering or implicit lazy fetching; those are different
-acquisition features. The source-boundary clarification is recorded in the
-current implementation scope and is not silently imposed on the specification.
+acquisition features. `PinnedReadsOpenOnlyTheSelectedPayloadAfterExplicitPackAcquisition`
+checks the transferred object inventory with and without an unrelated
+payload. After the peer stops, a label lookup opens no domain payload,
+the explicit Version opens only its own blob, and a Resource read opens
+the different blob selected by Meta. Both reads use the peeled commit.
+If the network transfer itself must exclude unrelated bytes, supply an
+independently acquired object set covering the requested operation rather
+than using the general commit fetch as a selective downloader.
 
-Current evidence includes managed public tests on Windows and a .NET 10 Windows
-x64 Native AOT development run. Source-bound native gates, Linux and ARM
-execution, mapped-share coherency and permitted-origin TLS certificate
-experiments remain separate. No loopback TLS, certificate, network-address or
-credential policy was weakened to manufacture a platform/transport
-qualification result.
+### Repository HTTPS fixture
 
-The Git package claims the native read-only resolver role, not a Git publication
-implementation. Producer duties in the specification are not labeled as
-implemented by parsing or fixture construction.
+On Linux with unprivileged user and network namespaces, `ip`, OpenSSL and
+Python 3, build the test projects first. Then run each built project inside
+the isolated network, for example:
+
+```sh
+python3 eng/test-repository-https.py -- dotnet test --no-build -c Release \
+  --project tests/XRegistry.Git.Tests/XRegistry.Git.Tests.csproj --max-parallel-test-modules 1
+```
+
+The fixture assigns a private address to the namespace's only interface,
+creates two short-lived certificates and trusts only one in the child
+process. It never changes system trust. The Git test requires a successful
+authenticated advertisement and pack fetch, an anonymous denial and a TLS
+failure before HTTP on the untrusted peer. The launcher rejects missing or
+unexpected routes. Outside the launcher, the address-policy check still
+runs but does not establish the positive TLS result. This is managed
+transport evidence, not native or mapped-share qualification.
+
+## Single-commit publication
+
+`GitMappingPublisher.PublishAsync` prepares a complete mapping and builds one
+parentless SHA-1 or SHA-256 commit at the supplied root path. An empty path
+selects the repository root. The producer includes only reachable files, uses
+regular blobs without checkout conversion and reopens the mapping by commit
+ID before publication. Both traversals share the caller's Federation budget.
+Linked locators remain external. An offline-complete mapping with missing or
+external-only bytes fails before the destination receives any objects.
+
+The host provides an independently authorized `IGitMappingDestination`.
+It stores the complete object set before atomically publishing the selected
+ref and returns the actual commit ID. A changed repository or a different
+receipt fails without retry. The binding does not implement receive-pack,
+merge into an existing branch or invoke a local Git executable.

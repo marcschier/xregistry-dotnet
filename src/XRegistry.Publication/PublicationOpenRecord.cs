@@ -104,13 +104,38 @@ public sealed class PublicationOpenRecord
     /// <summary>Creates a schema-checked xregistry-open/1 record for one selected snapshot.</summary>
     public static PublicationOpenRecord Create(string scope, PublicationByteDescriptor snapshot,
         PublicationByteDescriptor registry, string completeness, PublicationChannelSelection? channel = null,
-        IReadOnlyList<PublicationSnapshotSource>? sources = null, RegistryJsonLimits? limits = null)
+        RegistryJsonLimits? limits = null) =>
+        CreateCore(scope, snapshot, registry, completeness, channel, [], limits);
+
+    /// <summary>Creates an open record repeating the sources of the selected manifest's verified composition.</summary>
+    /// <remarks>Checks the exact manifest and composition pins without fetching any constituent snapshots.</remarks>
+    public static PublicationOpenRecord CreateWithSources(PublicationManifest manifest, PublicationByteDescriptor snapshot,
+        ReadOnlySpan<byte> exactCompositionBytes, PublicationChannelSelection? channel = null, RegistryJsonLimits? limits = null)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        manifest.ValidateSnapshotDescriptor(snapshot);
+        var descriptor = RequireComposition(manifest);
+        limits ??= new RegistryJsonLimits();
+        if (exactCompositionBytes.Length > limits.MaxBytes)
+        {
+            throw PublicationJson.Error("object_limit", "/sources", "The composition exceeds the configured byte limit.");
+        }
+        var bytes = exactCompositionBytes.ToArray();
+        PublicationIntegrity.Verify(bytes, descriptor);
+        var composition = PublicationComposition.Parse(bytes, limits);
+        return CreateCore(manifest.Scope, snapshot, manifest.Registry, manifest.Completeness,
+            channel, composition.Sources, limits);
+    }
+
+    private static PublicationOpenRecord CreateCore(string scope, PublicationByteDescriptor snapshot,
+        PublicationByteDescriptor registry, string completeness, PublicationChannelSelection? channel,
+        IReadOnlyList<PublicationSnapshotSource> sources, RegistryJsonLimits? limits)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(completeness);
-        sources ??= [];
 
         var buffer = RegistryJson.WriteBounded(writer =>
         {
@@ -157,7 +182,21 @@ public sealed class PublicationOpenRecord
     }
 
     /// <summary>Checks this open record against its exact manifest and selected descriptor.</summary>
+    /// <remarks>Before using repeated sources, additionally verify their composition with
+    /// <see cref="PublicationOpenedSnapshot.ReadCompositionAsync"/>.</remarks>
     public void ValidateAgainstManifest(PublicationManifest manifest)
+    {
+        ValidateMaterializedView(manifest);
+        if (HasRepeatedSources) { _ = RequireComposition(manifest); }
+    }
+
+    private static PublicationByteDescriptor RequireComposition(PublicationManifest manifest) =>
+        manifest.Extensions.TryGetValue(PublicationComposition.ExtensionUri, out var descriptor)
+            ? descriptor
+            : throw PublicationJson.Error("inconsistent_snapshot", "/sources",
+                "A repeated source list requires a composition extension.");
+
+    internal void ValidateMaterializedView(PublicationManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         manifest.ValidateSnapshotDescriptor(Snapshot);
@@ -165,7 +204,7 @@ public sealed class PublicationOpenRecord
             !string.Equals(Completeness, manifest.Completeness, StringComparison.Ordinal) ||
             !PublicationReferenceComparer.DescriptorsEqual(Registry, manifest.Registry))
         {
-            throw PublicationJson.Error("open_context_mismatch", "",
+            throw PublicationJson.Error("inconsistent_snapshot", "",
                 "The open record's scope, Registry descriptor or completeness does not match the manifest.");
         }
     }
@@ -176,7 +215,7 @@ public sealed class PublicationOpenRecord
         ArgumentNullException.ThrowIfNull(head);
         if (!PublicationReferenceComparer.DescriptorsEqual(Snapshot, head))
         {
-            throw PublicationJson.Error("open_head_mismatch", "",
+            throw PublicationJson.Error("inconsistent_snapshot", "",
                 "The open record's snapshot must equal the selected channel head.");
         }
     }
@@ -235,20 +274,28 @@ public static class PublicationReferenceComparer
     public static string GetReferenceIdentityKey(PublicationVersionReference reference)
     {
         ArgumentNullException.ThrowIfNull(reference);
+        ArgumentNullException.ThrowIfNull(reference.Version);
+        return IdentityKey(reference.Registry, reference.Version);
+    }
+
+    internal static string GetAccessIdentityKey(PublicationRegistryAccess registry) => IdentityKey(registry, null);
+
+    private static string IdentityKey(PublicationRegistryAccess registry, string? version)
+    {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            writer.WriteString("binding", reference.Registry.Binding);
-            writer.WriteString("endpoint", reference.Registry.Endpoint);
+            writer.WriteString("binding", registry.Binding);
+            writer.WriteString("endpoint", registry.Endpoint);
             writer.WriteStartObject("parameters");
-            foreach (var parameter in NormalizeParameters(reference.Registry)
+            foreach (var parameter in NormalizeParameters(registry)
                 .OrderBy(static pair => pair.Key, StringComparer.Ordinal))
             {
                 writer.WriteString(parameter.Key, parameter.Value);
             }
             writer.WriteEndObject();
-            writer.WriteString("version", PublicationJson.GetVersionIdentity(reference.Version));
+            if (version is not null) { writer.WriteString("version", PublicationJson.GetVersionIdentity(version)); }
             writer.WriteEndObject();
             writer.Flush();
         }

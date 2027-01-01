@@ -23,7 +23,7 @@ internal sealed class RequestFlags
 
     internal static RequestFlags Parse(RegistryOperation operation, RegistryLimits limits, CapabilityProfile? capabilities = null)
     {
-        var flags = new RequestFlags();
+        var flags = new RequestFlags { Doc = operation.Path.View == RegistryView.Document };
         var singletons = new HashSet<string>(StringComparer.Ordinal);
         long characters = 0;
         var inlineSpecified = false;
@@ -33,7 +33,8 @@ internal sealed class RequestFlags
             throw ServerErrors.Create("bad_cursor", operation.Path.EscapedPath,
                 "A continuation must use its opaque cursor without added query values.");
         }
-        if (operation.FilterGroups.Count != 0)
+        if (operation.FilterGroups.Count != 0 &&
+            (operation.RequireEnabledFlags || capabilities is null || capabilities.Flags.Contains("filter")))
         {
             if (operation.Parameters.Any(static parameter => parameter.Key == "filter"))
             {
@@ -92,7 +93,7 @@ internal sealed class RequestFlags
             Charge((long)parameter.Key.Length + (parameter.Value?.Length ?? 0) + 2);
 
             if (capabilities is not null &&
-                (parameter.Key is "binary" or "collections" or "doc" or "epoch" or "filter" or "ignore" or "inline" or "limit" or "setdefaultversionid" or "sort" or "specversion" &&
+                (parameter.Key is "binary" or "collections" or "epoch" or "filter" or "ignore" or "inline" or "limit" or "setdefaultversionid" or "sort" or "specversion" &&
                     !capabilities.Flags.Contains(parameter.Key) || parameter.Key == "limit" && !capabilities.Pagination))
             {
                 if (operation.RequireEnabledFlags)
@@ -103,7 +104,7 @@ internal sealed class RequestFlags
                 continue;
             }
 
-            if (parameter.Key is "doc" or "binary" or "collections" or "epoch" or "setdefaultversionid" or "specversion" or "sort" or "limit" or "cursor" &&
+            if (parameter.Key is "binary" or "collections" or "epoch" or "setdefaultversionid" or "specversion" or "sort" or "limit" or "cursor" &&
                 !singletons.Add(parameter.Key))
             {
                 throw ServerErrors.With(parameter.Key == "sort" ? "bad_sort" : parameter.Key == "cursor" ? "bad_cursor" : "bad_flag",
@@ -113,6 +114,7 @@ internal sealed class RequestFlags
 
             switch (parameter.Key)
             {
+                // Native bindings can request document serialization independently of the target.
                 case "doc": flags.Doc = true; break;
                 case "binary": flags.Binary = true; break;
                 case "collections":

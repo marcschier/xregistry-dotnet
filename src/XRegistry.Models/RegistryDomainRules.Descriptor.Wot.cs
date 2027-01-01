@@ -212,7 +212,7 @@ public static partial class RegistryDomainRules
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(metadata);
-        ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
+        ValidateDescriptorDocument(metadata.RootElement, cancellationToken);
         return SelectDescriptorPayloadSchema(metadata.RootElement, dataschema, namedEntry, required, cancellationToken);
     }
 
@@ -228,32 +228,34 @@ public static partial class RegistryDomainRules
             return new(dataschema, null);
         }
 
-        var entries = metadata.GetProperty("entries");
+        if (!metadata.TryGetProperty("schema", out var entries) || entries.ValueKind == JsonValueKind.Null)
+        {
+            return required || namedEntry is not null
+                ? throw Invalid("The publication profile requires a payload schema.", "/schema") : null;
+        }
+        ValidateDescriptorLinks("schema", entries, null, cancellationToken);
         if (namedEntry is not null)
         {
-            if (entries.TryGetProperty(namedEntry, out var entry) && IsSchemaEntry(entry))
+            if (entries.TryGetProperty(namedEntry, out var entry))
             {
                 return new(entry.GetProperty("url").GetString()!, namedEntry);
             }
-            throw Invalid("The named Descriptor schema entry is missing or has the wrong class.", "/entries");
+            throw Invalid("The named Descriptor schema entry is missing.", "/schema");
         }
 
         DescriptorWotPayloadSchema? selected = null;
         foreach (var entry in entries.EnumerateObject())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsSchemaEntry(entry.Value)) { continue; }
             if (selected is not null)
             {
-                throw Invalid("More than one Descriptor schema entry matches; select one by name.", "/entries");
+                throw Invalid("More than one Descriptor schema entry matches; select one by name.", "/schema");
             }
             selected = new(entry.Value.GetProperty("url").GetString()!, entry.Name);
         }
         return selected is null && required
-            ? throw Invalid("The publication profile requires a payload schema.", "/entries")
+            ? throw Invalid("The publication profile requires a payload schema.", "/schema")
             : selected;
-
-        static bool IsSchemaEntry(JsonElement entry) => entry.GetProperty("class").GetString() == "schema";
     }
 
     /// <summary>Selects the named or unique Thing Description entry in ordinary Descriptor metadata.</summary>
@@ -261,15 +263,18 @@ public static partial class RegistryDomainRules
         string? namedEntry = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(metadata);
-        ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
-        var entries = metadata.RootElement.GetProperty("entries");
+        ValidateDescriptorDocument(metadata.RootElement, cancellationToken);
+        if (!metadata.RootElement.TryGetProperty("thingdescription", out var entries) || entries.ValueKind == JsonValueKind.Null)
+        {
+            throw Invalid("The Descriptor does not contain a Thing Description map.", "/thingdescription");
+        }
         if (namedEntry is not null)
         {
-            if (entries.TryGetProperty(namedEntry, out var named) && IsThingDescription(named))
+            if (entries.TryGetProperty(namedEntry, out var named))
             {
                 return (namedEntry, named);
             }
-            throw Invalid("The named Thing Description entry is missing or has the wrong class.", "/entries");
+            throw Invalid("The named Thing Description entry is missing.", "/thingdescription");
         }
 
         var selected = default(JsonProperty);
@@ -277,15 +282,12 @@ public static partial class RegistryDomainRules
         foreach (var entry in entries.EnumerateObject())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsThingDescription(entry.Value)) { continue; }
-            if (found) { throw Invalid("More than one Thing Description entry matches; select one by name.", "/entries"); }
+            if (found) { throw Invalid("More than one Thing Description entry matches; select one by name.", "/thingdescription"); }
             selected = entry;
             found = true;
         }
         return found ? (selected.Name, selected.Value) :
-            throw Invalid("The Descriptor does not contain a Thing Description entry.", "/entries");
-
-        static bool IsThingDescription(JsonElement entry) => entry.GetProperty("class").GetString() == "thingdescription";
+            throw Invalid("The Descriptor does not contain a Thing Description entry.", "/thingdescription");
     }
 
     /// <summary>Selects the unique Thing Model entry bound to a decoded WoT event type in ordinary Descriptor metadata.</summary>
@@ -301,15 +303,18 @@ public static partial class RegistryDomainRules
             throw Invalid("The decoded event type does not identify a WoT contract revision.", "/type");
         }
 
-        ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
-        var entries = metadata.RootElement.GetProperty("entries");
+        ValidateDescriptorDocument(metadata.RootElement, cancellationToken);
+        if (!metadata.RootElement.TryGetProperty("thingmodel", out var entries) || entries.ValueKind == JsonValueKind.Null)
+        {
+            throw Invalid("The Descriptor does not contain a Thing Model map.", "/thingmodel");
+        }
         if (namedEntry is not null)
         {
             if (entries.TryGetProperty(namedEntry, out var named) && Matches(named))
             {
                 return (namedEntry, named);
             }
-            throw Invalid("The named Thing Model entry does not bind the event type.", "/entries");
+            throw Invalid("The named Thing Model entry does not bind the event type.", "/thingmodel");
         }
 
         string? match = null;
@@ -320,16 +325,15 @@ public static partial class RegistryDomainRules
             if (!Matches(entry.Value)) { continue; }
             if (match is not null)
             {
-                throw Invalid("More than one Thing Model entry binds the event type.", "/entries");
+                throw Invalid("More than one Thing Model entry binds the event type.", "/thingmodel");
             }
             match = entry.Name;
             selected = entry.Value;
         }
         return match is not null ? (match, selected) :
-            throw Invalid("No Thing Model entry binds the event type.", "/entries");
+            throw Invalid("No Thing Model entry binds the event type.", "/thingmodel");
 
         bool Matches(JsonElement entry) =>
-            entry.GetProperty("class").GetString() == "thingmodel" &&
             entry.TryGetProperty("type", out var type) && type.GetString() == eventType;
     }
 

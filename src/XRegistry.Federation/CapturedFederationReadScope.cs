@@ -40,11 +40,13 @@ internal sealed class CapturedFederationReadScope
         }
     }
 
-    internal async ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request)
+    internal async ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, string? wotId = null)
     {
         Check();
         _budget.ChargeRequest();
-        var pending = _source.ReadAsync(request, _token);
+        var pending = wotId is not null && _source is HttpFederationReadSource http
+            ? http.ReadWotCandidatesAsync(request, wotId, _token)
+            : _source.ReadAsync(request, _token);
         var result = pending.IsCompletedSuccessfully ? pending.Result :
             await pending.AsTask().WaitAsync(_token).ConfigureAwait(false);
         Check();
@@ -61,11 +63,11 @@ internal sealed class CapturedFederationReadScope
         return result;
     }
 
-    internal async ValueTask<JsonElement> MetadataAsync(FederationReadRequest request)
+    internal async ValueTask<JsonElement> MetadataAsync(FederationReadRequest request, string? wotId = null)
     {
         Check();
         _budget.CheckRemainingObjects(1);
-        var result = await ReadAsync(request).ConfigureAwait(false);
+        var result = await ReadAsync(request, wotId).ConfigureAwait(false);
         return Metadata(result.Metadata);
     }
 

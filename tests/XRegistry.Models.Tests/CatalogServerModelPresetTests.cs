@@ -79,11 +79,11 @@ public class CatalogServerModelPresetTests
     {
         using var before = BuiltInRegistryModels.OpenSource(RegistryModelKind.Registry);
         await Assert.That(Convert.ToHexString(SHA256.HashData(before)).ToLowerInvariant())
-            .IsEqualTo("47bafa8618545f0f5bfb80f234117fed66f3008dddd11102c3cc406f46052b74");
+            .IsEqualTo("63ce770398d37d57aa2d36ff13d07da03f4f1166a428655eba7edaea01998b13");
         _ = all ? BuiltInRegistryModels.CompileAllForServer() : BuiltInRegistryModels.CompileForServer(RegistryModelKind.Registry);
         using var after = BuiltInRegistryModels.OpenSource(RegistryModelKind.Registry);
         await Assert.That(Convert.ToHexString(SHA256.HashData(after)).ToLowerInvariant())
-            .IsEqualTo("47bafa8618545f0f5bfb80f234117fed66f3008dddd11102c3cc406f46052b74");
+            .IsEqualTo("63ce770398d37d57aa2d36ff13d07da03f4f1166a428655eba7edaea01998b13");
         using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Registry);
         await Assert.That(source.RootElement.GetProperty("groups").GetProperty("categories").GetProperty("resources")
             .GetProperty("registries").TryGetProperty("modelcompatiblewith", out _)).IsFalse();

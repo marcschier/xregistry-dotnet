@@ -846,6 +846,7 @@ public class BuiltInValidationCapabilityIsolationTests
     [Arguments("backward", "BACKWARD", true)]
     [Arguments("BaCkWaRd", "backward", true)]
     [Arguments("forward_transitive", "FORWARD_TRANSITIVE", true)]
+    [Arguments("backward", "bacKward", false)]
     [Arguments("backward", "forward", false)]
     public async Task AdapterComparesEnabledCompatibilityModesIgnoringCase(string mode, string enabledMode, bool enabled)
     {

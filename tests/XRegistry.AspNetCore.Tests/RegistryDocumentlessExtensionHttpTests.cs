@@ -72,8 +72,7 @@ public class RegistryDocumentlessExtensionHttpTests
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
         await Assert.That(created.Headers.Location!.AbsoluteUri)
             .IsEqualTo("https://public.example" + resource);
-        await Assert.That(created.Content.Headers.ContentLocation!.AbsoluteUri)
-            .IsEqualTo("https://public.example" + version);
+        await Assert.That(created.Content.Headers.ContentLocation).IsNull();
         var createdBody = RegistryJson.Parse(await created.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(createdBody.GetProperty("self").GetString()).IsEqualTo("https://public.example" + resource);
         await Assert.That(createdBody.GetProperty("metaurl").GetString()).IsEqualTo("https://public.example" + resource + "/meta");
@@ -242,14 +241,21 @@ public class RegistryDocumentlessExtensionHttpTests
     }
 
     [Test]
-    public async Task HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined(bool wildcard)
     {
-        await using var host = await HttpTests.TestHost.StartAsync(model: ModelWithAttributes("{}"),
+        await using var host = await HttpTests.TestHost.StartAsync(model: ModelWithAttributes(wildcard ? """{"*":"any"}""" : "{}"),
             httpOptions: new() { MountPath = "/registry" });
         const string resource = "/registry/gs/g/rs/x";
         const string version = resource + "/versions/1";
         using var created = await host.Client.PutAsync(resource, Json("""{"name":"documentless resource"}"""));
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var attempted = await host.Client.PatchAsync(version + "$details",
+            Json("""{"documenturl":"https://example.org/forged","name":"uncommitted"}"""));
+        await Assert.That(attempted.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await attempted.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("unknown_attribute");
 
         var direct = (await GetMetadataAsync(host.Client, version + "$details?inline=*")).RootElement;
         var parent = (await GetMetadataAsync(host.Client, resource + "$details?inline=*")).RootElement;
@@ -257,7 +263,8 @@ public class RegistryDocumentlessExtensionHttpTests
         foreach (var metadata in new[] { direct, embedded })
         {
             await Assert.That(metadata.GetProperty("xid").GetString()).IsEqualTo("/gs/g/rs/x/versions/1");
-            foreach (var member in new[] { "r", "rurl", "rbase64" })
+            await Assert.That(metadata.GetProperty("name").GetString()).IsEqualTo("documentless resource");
+            foreach (var member in new[] { "r", "rurl", "rbase64", "documenturl" })
             {
                 await Assert.That(metadata.TryGetProperty(member, out _)).IsFalse();
             }

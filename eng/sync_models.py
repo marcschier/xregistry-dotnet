@@ -31,7 +31,7 @@ MODELS = {
     "openusd": "workingdrafts/models/openusd/model.json",
 }
 DRAFT_MODELS = "eng/draft-models.json"
-SUCCESSOR_MODELS = {"registry": "pr571-d757328e"}
+SUCCESSOR_MODELS = {"registry": "pr571-351e3fb1", "openusd": "pr571-351e3fb1"}
 HTTP_SELECTOR_MODELS = {
     "http-endpoint-model": "endpoint/model.json",
     "http-message-model": "message/model.json",
@@ -39,25 +39,34 @@ HTTP_SELECTOR_MODELS = {
     "http-media-message-source": "workingdrafts/models/media-endpoints/sources/message-model.source.json",
 }
 HTTP_SELECTOR_SOURCE = "pr571-a1da400e"
-MESSAGE_HTTP_QUERY_SOURCE = "upstream-4165ba00"
+MESSAGE_SOURCE = "pr867-7d0f7a8b"
 
 
-def message_http_options(model: dict) -> dict:
-    return model["groups"]["messagegroups"]["resources"]["messages"]["attributes"]["protocol"][
-        "ifvalues"]["HTTP"]["siblingattributes"]["protocoloptions"]["attributes"]
+def message_protocols(model: dict) -> dict:
+    return model["groups"]["messagegroups"]["resources"]["messages"]["attributes"]["protocol"]["ifvalues"]
 
 
-def compose_message_model(base: bytes, merged: bytes) -> bytes:
+def compose_message_model(base: bytes, selected: bytes) -> bytes:
     model = source_tool.parse_json_bytes(base)
-    upstream = source_tool.parse_json_bytes(merged)
+    upstream = source_tool.parse_json_bytes(selected)
     try:
-        target = message_http_options(model)
-        query = message_http_options(upstream)["query"]
-        if target["query"]["type"] != "map" or query["type"] != "array":
-            raise source_tool.SpecificationError("Unexpected Message HTTP query source shapes.")
-        target["query"] = query
+        protocols = message_protocols(model)
+        for name, branch in message_protocols(upstream).items():
+            current = branch["siblingattributes"]["protocoloptions"]["attributes"]
+            target = protocols[name]["siblingattributes"]["protocoloptions"]
+            # Keep native declaration records opaque until the Message validator sees the authored JSON.
+            for key, old in target["attributes"].items():
+                if key in current and old["type"] == "any":
+                    current[key] = old
+                elif key in current and old.get("item", {}).get("type") == "any" and "item" in current[key]:
+                    current[key]["item"] = old["item"]
+            target["attributes"] = current
+        query = protocols["HTTP"]["siblingattributes"]["protocoloptions"]["attributes"]["query"]
+        if query["type"] != "array" or query["item"]["type"] != "object":
+            raise source_tool.SpecificationError("Unexpected Message HTTP query source shape.")
+        query["item"] = {"type": "any"}
     except (KeyError, TypeError) as error:
-        raise source_tool.SpecificationError("Invalid Message HTTP query source models.") from error
+        raise source_tool.SpecificationError("Invalid Message protocol source models.") from error
     return source_tool.encoded(model)
 
 
@@ -83,13 +92,13 @@ def synchronize(root: Path, check: bool) -> int:
                 raise source_tool.SpecificationError(f"The selected successor model is missing: {source_id}/{path}")
             expected[filename] = source_tool.verify_source(root, selected["file"], selected)
         if name == "message":
-            query_source = next((entry for entry in successors
-                if entry["sourceId"] == MESSAGE_HTTP_QUERY_SOURCE and entry["path"] == path
+            message_source = next((entry for entry in successors
+                if entry["sourceId"] == MESSAGE_SOURCE and entry["path"] == path
                 and entry["kind"] == "artifact"), None)
-            if query_source is None:
-                raise source_tool.SpecificationError("The selected Message HTTP query source is missing.")
+            if message_source is None:
+                raise source_tool.SpecificationError("The selected Message protocol source is missing.")
             expected[filename] = compose_message_model(expected[filename],
-                source_tool.verify_source(root, query_source["file"], query_source))
+                source_tool.verify_source(root, message_source["file"], message_source))
     occupied = {filename.casefold() for filename in expected}
     if len(occupied) != len(expected):
         raise source_tool.SpecificationError("Pinned model resource names conflict case-insensitively.")

@@ -67,10 +67,15 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
             throw Unsupported("mutable");
         }
         var wildcard = false;
+        var documentIndex = -1;
         if (body.TryGetProperty("flags", out var flags) && flags.ValueKind == JsonValueKind.Array)
         {
+            var seen = new HashSet<string>(RegistryCaseFolding.CapabilityComparer);
+            var duplicate = false;
+            var index = -1;
             foreach (var flag in flags.EnumerateArray())
             {
+                index++;
                 if (flag.ValueKind != JsonValueKind.String) { continue; }
                 var name = flag.GetString()!;
                 if (name == "*")
@@ -86,6 +91,19 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
                 {
                     throw Unsupported("flags");
                 }
+                else if (!seen.Add(name))
+                {
+                    duplicate = true;
+                }
+                else if (seen.Comparer.Equals(name, "doc"))
+                {
+                    documentIndex = index;
+                }
+            }
+            if (duplicate)
+            {
+                throw new RegistryException(new("capability_value", "/capabilities/flags",
+                    "Capability values must be case-insensitively unique."));
             }
         }
         if (body.TryGetProperty("available", out var available) && available.ValueKind == JsonValueKind.Object)
@@ -99,10 +117,21 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
                 }
             }
         }
-        if (!wildcard) { return RegistryJson.FromElement(body, limits); }
+        if (!wildcard && documentIndex < 0)
+        {
+            return RegistryJson.FromElement(body, limits);
+        }
         var input = JsonNode.Parse(body.GetRawText())!.AsObject();
-        input["flags"] = new JsonArray(s_nativeFlags.Where(flag => IsSupportedFlag(flag, HasPager, HasPager || HasCollectionMutations))
-            .Select(static flag => (JsonNode?)JsonValue.Create(flag)).ToArray());
+        if (wildcard)
+        {
+            input["flags"] = new JsonArray(s_nativeFlags.Where(flag => flag != "doc" &&
+                IsSupportedFlag(flag, HasPager, HasPager || HasCollectionMutations))
+                .Select(static flag => (JsonNode?)JsonValue.Create(flag)).ToArray());
+        }
+        else
+        {
+            input["flags"]!.AsArray().RemoveAt(documentIndex);
+        }
         return RegistryJson.Parse(input.ToJsonString(), limits);
     }
 
@@ -130,6 +159,7 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
                 flags.RemoveAt(index);
             }
         }
+        if (!flags.Any(static flag => flag!.GetValue<string>() == "doc")) { flags.Add((JsonNode)JsonValue.Create("doc")!); }
     }
 
     private static void SetOfferedValues(JsonObject profile, string key, params JsonNode?[] values)

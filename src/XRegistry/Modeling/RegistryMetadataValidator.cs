@@ -42,6 +42,7 @@ public sealed record RegistryMetadataValidationOptions
     public Action<long>? ChargeWork { get; init; }
     internal bool PreserveStoredValues { get; init; }
     internal bool RequireKnownReadonlyConditionals { get; init; }
+    internal Func<string, bool>? IsExtensionDisabled { get; init; }
 }
 
 /// <summary>Normalized, owned metadata with explicit cross-entity obligations still belonging to the host.</summary>
@@ -87,7 +88,7 @@ public static class RegistryMetadataValidator
             return first is null && second is null;
         }
 
-        return ScalarValues.Equal(type,
+        return MatchVersionsEqual(resource, attributePath, type,
             JsonSerializer.SerializeToElement(first, RegistryMetadataJsonContext.Default.JsonNode),
             JsonSerializer.SerializeToElement(second, RegistryMetadataJsonContext.Default.JsonNode));
     }
@@ -104,7 +105,9 @@ public static class RegistryMetadataValidator
         {
             return firstMissing && secondMissing;
         }
-        return ScalarValues.Equal(type, first, second);
+        return type == RegistryValueType.String
+            ? ScalarValues.FilterEqual(type, first, second)
+            : ScalarValues.Equal(type, first, second);
     }
 
     /// <summary>Merges a Group instance's constraints with its Group type constraints.</summary>
@@ -394,7 +397,8 @@ public static class RegistryMetadataValidator
                 }
 
                 if (!definitions.TryGetValue(property.Key, out var definition) &&
-                    !definitions.TryGetValue("*", out definition))
+                    (property.Key == "documenturl" && declared.GetValueOrDefault("isdefault") is { IsSystemDefined: true } ||
+                     !definitions.TryGetValue("*", out definition)))
                 {
                     throw Diagnostics.Error("unknown_attribute", at, "The attribute is not allowed by the effective model.");
                 }
@@ -418,6 +422,10 @@ public static class RegistryMetadataValidator
                     continue;
                 }
 
+                if (!definition.IsSystemDefined && options.IsExtensionDisabled?.Invoke(at) == true)
+                {
+                    throw Diagnostics.Error("invalid_attribute", at, "The corresponding extension feature is disabled.");
+                }
                 output[property.Key] = Value(property.Value, definition, at, depth + 1, property.Key);
             }
 
@@ -756,7 +764,7 @@ public static class RegistryMetadataValidator
                     {
                         Work(1);
                     }
-                    if (value is null || !ScalarValues.Equal(definition.Type, expected, actual))
+                    if (value is null || !ScalarValues.FilterEqual(definition.Type, expected, actual))
                     {
                         throw Diagnostics.Error("constraint_failure", path, "The value differs from its owning Group's equals constraint.");
                     }

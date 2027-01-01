@@ -12,6 +12,8 @@ internal sealed class OpcUaEventSubscriptionEngineFactory(int maxRememberedIds) 
 {
     private readonly object gate = new();
     private readonly HashSet<uint> rememberedIds = [];
+    private readonly Dictionary<uint, (NodeId SessionId, Subscription Subscription)> active = [];
+    private readonly List<SubscriptionAcknowledgement> pending = [];
     private readonly int maxRememberedIds = maxRememberedIds > 0
         ? maxRememberedIds : throw new ArgumentOutOfRangeException(nameof(maxRememberedIds));
     private int reservations;
@@ -21,6 +23,55 @@ internal sealed class OpcUaEventSubscriptionEngineFactory(int maxRememberedIds) 
         DefaultSubscriptionEngineFactory.Instance.Create(new GuardedContext(context, this));
 
     internal long IgnoredResponses => Interlocked.Read(ref ignoredResponses);
+
+    internal void Track(uint id, NodeId sessionId, Subscription subscription)
+    {
+        lock (gate)
+        {
+            active.Add(id, (sessionId, subscription));
+        }
+    }
+
+    internal void Untrack(uint id, Subscription subscription)
+    {
+        lock (gate)
+        {
+            if (active.TryGetValue(id, out var entry) && ReferenceEquals(entry.Subscription, subscription))
+            {
+                active.Remove(id);
+                pending.RemoveAll(item => item.SubscriptionId == id);
+            }
+        }
+    }
+
+    private bool Owned(uint id, NodeId sessionId) =>
+        active.TryGetValue(id, out var entry) && entry.SessionId == sessionId &&
+        entry.Subscription.Created && entry.Subscription.Id == id;
+
+    private void Acknowledge(uint id, uint sequence, NodeId sessionId)
+    {
+        lock (gate)
+        {
+            if (Owned(id, sessionId))
+            {
+                pending.Add(new SubscriptionAcknowledgement { SubscriptionId = id, SequenceNumber = sequence });
+            }
+        }
+    }
+
+    private ArrayOf<SubscriptionAcknowledgement> TakeAcknowledgements(NodeId sessionId,
+        ArrayOf<SubscriptionAcknowledgement> original)
+    {
+        lock (gate)
+        {
+            if (pending.Count == 0) { return original; }
+            pending.RemoveAll(item => !Owned(item.SubscriptionId, sessionId));
+            if (pending.Count == 0) { return original; }
+            ArrayOf<SubscriptionAcknowledgement> combined = [.. original, .. pending];
+            pending.Clear();
+            return combined;
+        }
+    }
 
     internal Reservation Reserve()
     {
@@ -118,9 +169,33 @@ internal sealed class OpcUaEventSubscriptionEngineFactory(int maxRememberedIds) 
         public IMonitoredItemServiceSetClientMethods MonitoredItemServiceSet => inner.MonitoredItemServiceSet;
         public IMethodServiceSetClientMethods MethodServiceSet => inner.MethodServiceSet;
 
-        public ValueTask<PublishResponse> PublishAsync(RequestHeader requestHeader,
-            ArrayOf<SubscriptionAcknowledgement> acknowledgements, CancellationToken ct = default) =>
-            inner.PublishAsync(requestHeader, acknowledgements, ct);
+        public async ValueTask<PublishResponse> PublishAsync(RequestHeader requestHeader,
+            ArrayOf<SubscriptionAcknowledgement> acknowledgements, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            var sent = owner.TakeAcknowledgements(inner.SessionId, acknowledgements);
+            var response = await inner.PublishAsync(requestHeader, sent, ct).ConfigureAwait(false);
+            var count = acknowledgements.Count;
+            if (sent.Count == count) { return response; }
+
+            // The manager validates one result per acknowledgment that it supplied.
+            ClientBase.ValidateResponse(response.Results, sent);
+            ClientBase.ValidateDiagnosticInfos(response.DiagnosticInfos, sent);
+            for (var index = count; index < sent.Count; index++)
+            {
+                if (!StatusCode.IsGood(response.Results[index]))
+                {
+                    inner.OnPublishError(new ServiceResult(response.Results[index]),
+                        sent[index].SubscriptionId, sent[index].SequenceNumber);
+                }
+            }
+            response.Results = [.. response.Results.Span[..count]];
+            if (response.DiagnosticInfos.Count != 0)
+            {
+                response.DiagnosticInfos = [.. response.DiagnosticInfos.Span[..count]];
+            }
+            return response;
+        }
 
         public ValueTask<TransferSubscriptionsResponse> TransferSubscriptionsAsync(RequestHeader? requestHeader,
             ArrayOf<uint> subscriptionIds, bool sendInitialValues, CancellationToken ct = default) =>
@@ -155,8 +230,20 @@ internal sealed class OpcUaEventSubscriptionEngineFactory(int maxRememberedIds) 
             inner.DeleteOrphanedSubscriptionAsync(subscriptionId);
 
         public bool TryDispatchToSessionSubscription(uint subscriptionId, NotificationMessage message,
-            ArrayOf<uint> availableSequenceNumbers, ArrayOf<string> stringTable, bool moreNotifications) =>
-            inner.TryDispatchToSessionSubscription(subscriptionId, message, availableSequenceNumbers, stringTable,
-                moreNotifications) || owner.ConsumeRemembered(subscriptionId);
+            ArrayOf<uint> availableSequenceNumbers, ArrayOf<string> stringTable, bool moreNotifications)
+        {
+            if (!inner.TryDispatchToSessionSubscription(subscriptionId, message, availableSequenceNumbers, stringTable,
+                moreNotifications))
+            {
+                return owner.ConsumeRemembered(subscriptionId);
+            }
+            // The SDK manager only queues acknowledgments for its own subscriptions,
+            // not classic Session subscriptions dispatched through this fallback.
+            if (message.NotificationData.Count != 0)
+            {
+                owner.Acknowledge(subscriptionId, message.SequenceNumber, inner.SessionId);
+            }
+            return true;
+        }
     }
 }

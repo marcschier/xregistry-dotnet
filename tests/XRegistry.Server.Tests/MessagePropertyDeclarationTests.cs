@@ -484,24 +484,27 @@ public class MessagePropertyDeclarationTests
     [Test]
     [Arguments("boolean", "true")]
     [Arguments("integer", "42")]
-    [Arguments("number", "1.25")]
-    [Arguments("any", "null")]
+    [Arguments("decimal", "1.25")]
+    [Arguments("uinteger", "18446744073709551617")]
+    [Arguments("array", "[true,false,true]")]
+    [Arguments("array", "[]")]
+    [Arguments("map", """{"one":1,"two":2}""")]
+    [Arguments("object", """{"nested":[1,2]}""")]
     [Arguments("any", """{"nested":null,"numbers":[1,2]}""")]
     [Arguments("binary", "\"AAH/\"")]
     [Arguments("timestamp", "\"0000-01-01T00:00:00Z\"")]
     [Arguments("uri", "\"urn:device:42\"")]
-    [Arguments("duration", "\"P999999999999999999999D\"")]
-    [Arguments("duration", "\"-P1Y2M3DT4H5M6.75S\"")]
-    [Arguments("symbol", "\"Alpha_42\"")]
-    [Arguments("stringified integer", "\"-12345678901234567890\"")]
+    [Arguments("string", "\"{literal.part}\"")]
+    [Arguments("stringtemplate", "\"text {id_1}\"")]
+    [Arguments("uri", "\"relative/path\"")]
     [Arguments("integer", "2147483647")]
     [Arguments("integer", "-2147483648")]
-    public async Task TypedCloudEventsPropertyValuesRetainTheirActualJsonTypesAndNullPresence(string type, string value)
+    public async Task TypedCloudEventsPropertyValuesRetainTheirActualJsonTypes(string type, string value)
     {
         var engine = MessageEndpointRuntimeTests.CreateDomain(RegistryModelKind.Message);
-        var input = Definition("CloudEvents/1.0", null, "count", type, JsonNode.Parse(value));
+        var input = Definition("CloudEvents/1.0", null, "1foo", type, JsonNode.Parse(value));
         var result = await Send(engine, RegistryAction.Replace, "/messagegroups/g/messages/m", input.ToJsonString());
-        var declaration = result.Metadata!.RootElement.GetProperty("envelopemetadata").GetProperty("count");
+        var declaration = result.Metadata!.RootElement.GetProperty("envelopemetadata").GetProperty("1foo");
 
         await Assert.That(declaration.GetProperty("type").GetString()).IsEqualTo(type);
         await Assert.That(declaration.TryGetProperty("value", out var actual)).IsTrue();
@@ -518,12 +521,63 @@ public class MessagePropertyDeclarationTests
     public async Task AmqpMapsPreserveSymbolNamesAndTypedValues(string section)
     {
         var engine = MessageEndpointRuntimeTests.CreateDomain(RegistryModelKind.Message);
-        var input = Definition(null, section, "Upper_Case", "boolean", JsonValue.Create(false));
+        var input = Definition(null, section, "X-Custom/Flag~1", "boolean", JsonValue.Create(false));
         var result = await Send(engine, RegistryAction.Replace, "/messagegroups/g/messages/m", input.ToJsonString());
-        var declaration = result.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty(section).GetProperty("Upper_Case");
+        var declaration = result.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty(section).GetProperty("X-Custom/Flag~1");
 
         await Assert.That(declaration.GetProperty("value").GetBoolean()).IsFalse();
         await Assert.That(declaration.GetProperty("type").GetString()).IsEqualTo("boolean");
+    }
+
+    [Test]
+    public async Task NullAtTheDeclarationBoundaryIsNotALiteralMember()
+    {
+        var engine = MessageEndpointRuntimeTests.CreateDomain(RegistryModelKind.Message);
+        const string path = "/messagegroups/g/messages/m";
+        await Send(engine, RegistryAction.Replace, path, """
+            {"envelope":"CloudEvents/1.0","envelopemetadata":{"subject":{"value":"old"}}}
+            """);
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path, """
+            {"envelopemetadata":{"subject":{"value":null}}}
+            """), "invalid_attribute");
+        var result = await Send(engine, RegistryAction.Patch, path, """
+            {"envelopemetadata":{"subject":null,"1foo":{"value":"new"}}}
+            """);
+        var declarations = result.Metadata!.RootElement.GetProperty("envelopemetadata");
+        await Assert.That(declarations.TryGetProperty("subject", out _)).IsFalse();
+        await Assert.That(declarations.GetProperty("1foo").GetProperty("value").GetString()).IsEqualTo("new");
+    }
+
+    [Test]
+    [Arguments("number")]
+    [Arguments("decimal")]
+    public async Task ApplicationPropertiesPreserveLiteralNullAndWholeRecords(string type)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = MessageEndpointRuntimeTests.CreateDomain(RegistryModelKind.Message, store);
+        const string path = "/messagegroups/g/messages/m";
+        var result = await Send(engine, RegistryAction.Replace, path, $$$$$"""
+            {"protocol":"AMQP/1.0","protocoloptions":{"application-properties":{
+                "Diagnostic Flag":{"type":"boolean","value":null,"required":true,"specurl":"#diagnostic"},
+                "Operation":{},"Amount":{"type":"{{{{{type}}}}}","value":1.234567890123456789}}}}
+            """);
+        var properties = result.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty("application-properties");
+        await Assert.That(properties.GetProperty("Diagnostic Flag").GetProperty("value").ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(properties.GetProperty("Operation").TryGetProperty("value", out _)).IsFalse();
+        await Assert.That(properties.GetProperty("Amount").GetProperty("value").GetRawText()).IsEqualTo("1.234567890123456789");
+        var restarted = MessageEndpointRuntimeTests.CreateDomain(RegistryModelKind.Message, store);
+        var persisted = (await Send(restarted, RegistryAction.Read, path)).Metadata!.RootElement.GetProperty("protocoloptions")
+            .GetProperty("application-properties").GetProperty("Diagnostic Flag");
+        await Assert.That(persisted.GetProperty("value").ValueKind).IsEqualTo(JsonValueKind.Null);
+        var updated = await Send(restarted, RegistryAction.Patch, path, """
+            {"protocoloptions":{"application-properties":{"Diagnostic Flag":{"value":"new"}}}}
+            """);
+        var replacement = updated.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty("application-properties")
+            .GetProperty("Diagnostic Flag");
+        await Assert.That(replacement.GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(replacement.GetProperty("required").GetBoolean()).IsFalse();
+        await Assert.That(replacement.TryGetProperty("specurl", out _)).IsFalse();
+        await Assert.That(replacement.GetProperty("value").GetString()).IsEqualTo("new");
     }
 
     [Test]
@@ -546,6 +600,15 @@ public class MessagePropertyDeclarationTests
     [Arguments("boolean", "\"true\"")]
     [Arguments("integer", "1.25")]
     [Arguments("number", "\"1.25\"")]
+    [Arguments("number", "1.25")]
+    [Arguments("decimal", "\"1.25\"")]
+    [Arguments("uinteger", "-1")]
+    [Arguments("any", "null")]
+    [Arguments("array", "true")]
+    [Arguments("array", "[1,null]")]
+    [Arguments("array", "[1,\"two\"]")]
+    [Arguments("object", "[1,2]")]
+    [Arguments("map", "[]")]
     [Arguments("binary", "\"not-base64\"")]
     [Arguments("symbol", "\"has space\"")]
     [Arguments("timestamp", "\"2026-02-30T00:00:00Z\"")]
@@ -560,7 +623,6 @@ public class MessagePropertyDeclarationTests
     [Arguments("stringified integer", "\"1.5\"")]
     [Arguments("integer", "2147483648")]
     [Arguments("integer", "-2147483649")]
-    [Arguments("uri", "\"relative/path\"")]
     [Arguments("string", "\"bad\\nvalue\"")]
     [Arguments("string", "\"\\uFDD0\"")]
     public async Task MismatchedTypedConstraintsRejectWithoutPublication(string type, string value)
@@ -596,6 +658,7 @@ public class MessagePropertyDeclarationTests
     [Arguments("""{"id":{"required":false}}""")]
     [Arguments("""{"type":{"required":false}}""")]
     [Arguments("""{"source":{"required":false}}""")]
+    [Arguments("""{"specversion":{"required":false}}""")]
     [Arguments("""{"specversion":{"value":"2.0"}}""")]
     [Arguments("""{"specversion":{"type":"uritemplate","value":"1.0"}}""")]
     [Arguments("""{"time":{"type":"string","value":"text"}}""")]
@@ -623,11 +686,11 @@ public class MessagePropertyDeclarationTests
     {
         var engine = MessageEndpointRuntimeTests.CreateDomain(RegistryModelKind.Message);
         await Send(engine, RegistryAction.Replace, "/messagegroups/g/messages/m",
-            Definition("CloudEvents/1.0", null, "nullable", "any", null).ToJsonString());
+            Definition(null, "application-properties", "nullable", "boolean", null).ToJsonString());
         var before = (await Send(engine, RegistryAction.Read, "/messagegroups/g/messages/m")).Metadata!.RootElement.GetRawText();
         var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/messagegroups/g/messages/m", """
-            {"envelopemetadata":{"nullable":{"type":"boolean","value":null}}}
+            {"protocoloptions":{"application-properties":{"nullable":{"type":"boolean","value":"bad"}}}}
             """), "invalid_attribute");
         await Assert.That((await Send(engine, RegistryAction.Read, "/messagegroups/g/messages/m")).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
@@ -683,13 +746,13 @@ public class MessagePropertyDeclarationTests
     {
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
-        var input = RegistryJson.Parse("""{"envelope":"CloudEvents/1.0","envelopemetadata":{"x":{"type":"any","value":null}}}""");
+        var input = RegistryJson.Parse("""{"envelope":"CloudEvents/1.0","envelopemetadata":{"x":{"type":"any","value":true}}}""");
         await Assert.That(() => RegistryDomainRules.CompleteMessageMetadata(input, cancellationToken: cancellation.Token))
             .Throws<OperationCanceledException>();
         var result = RegistryDomainRules.CompleteMessageMetadata(input);
         await Assert.That(input.RootElement.GetProperty("envelopemetadata").GetProperty("x").TryGetProperty("required", out _)).IsFalse();
         await Assert.That(result.RootElement.GetProperty("envelopemetadata").GetProperty("x").GetProperty("required").GetBoolean()).IsFalse();
-        await Assert.That(result.RootElement.GetProperty("envelopemetadata").GetProperty("x").GetProperty("value").ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(result.RootElement.GetProperty("envelopemetadata").GetProperty("x").GetProperty("value").GetBoolean()).IsTrue();
     }
 
     private static JsonObject Definition(string? envelope, string? section, string name, string type, JsonNode? value)

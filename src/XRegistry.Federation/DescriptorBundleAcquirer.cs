@@ -107,9 +107,72 @@ public readonly record struct DescriptorBundleHttpResult(RegistryJson Bundle, Ur
 /// <summary>Acquires a bundle for one already selected Descriptor Version.</summary>
 /// <remarks>Cancellation stops waiting for incomplete reader and validation callbacks.
 /// Callbacks remain responsible for stopping their own work.</remarks>
-public static class DescriptorBundleAcquirer
+public static partial class DescriptorBundleAcquirer
 {
     private const string NegotiatedMediaType = "application/vnd.xregistry.descriptor-bundle+json";
+
+    // The opt-in bundle transport classifies its links in a separate entries map. Do not merge
+    // that map into an ordinary Descriptor or use it as fallback for a missing named link.
+    private static RegistryJson BundleSelectors(RegistryJson metadata, RegistryJsonLimits limits, CancellationToken token)
+    {
+        var root = metadata.RootElement;
+        if (!root.TryGetProperty("entries", out var entries) || root.TryGetProperty("thingdescription", out _) ||
+            root.TryGetProperty("thingmodel", out _) || root.TryGetProperty("usdasset", out _) ||
+            root.TryGetProperty("schema", out _) || root.TryGetProperty("opcua", out _))
+        {
+            return metadata;
+        }
+        RegistryDomainRules.ValidateDescriptorDocument(root, token, bundleEntries: true);
+        try
+        {
+            return RegistryJson.Create(WriteSelectors, limits);
+        }
+        catch (RegistryException exception) when (exception.Diagnostic.Code.EndsWith("_limit", StringComparison.Ordinal))
+        {
+            throw FederationJson.FromCore(exception);
+        }
+
+        void WriteSelectors(Utf8JsonWriter writer)
+        {
+            writer.WriteStartObject();
+            foreach (var group in entries.EnumerateObject().GroupBy(static entry => entry.Value.GetProperty("class").GetString()!))
+            {
+                token.ThrowIfCancellationRequested();
+                if (group.Key == "opcuawriter")
+                {
+                    if (group.Skip(1).Any()) { throw FederationJson.Invalid("The bundle must select one OPC UA writer."); }
+                    writer.WritePropertyName("opcua");
+                    group.First().Value.WriteTo(writer);
+                }
+                else if (group.Key is "thingdescription" or "thingmodel" or "usdasset" or "schema")
+                {
+                    writer.WriteStartObject(group.Key);
+                    foreach (var entry in group)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        entry.WriteTo(writer);
+                    }
+                    writer.WriteEndObject();
+                }
+            }
+            writer.WriteEndObject();
+        }
+    }
+
+    private static (string Name, JsonElement Entry) SelectDescription(RegistryJson metadata, string? namedEntry,
+        RegistryJsonLimits limits, bool allowBundleEntries, CancellationToken token)
+    {
+        var selection = allowBundleEntries ? BundleSelectors(metadata, limits, token) : metadata;
+        try
+        {
+            return RegistryDomainRules.SelectDescriptorThingDescription(selection, namedEntry, token);
+        }
+        catch (RegistryException exception) when (!ReferenceEquals(selection, metadata) &&
+            exception.Diagnostic.Path == "/thingdescription")
+        {
+            throw new RegistryException(exception.Diagnostic with { Path = "/entries" }, exception);
+        }
+    }
 
     /// <summary>Reads root asset bytes from a matching bundle or through an explicit external reader.</summary>
     /// <remarks>A supplied bundle is checked without external fallback. The root asset is not a
@@ -128,7 +191,8 @@ public static class DescriptorBundleAcquirer
         ArgumentNullException.ThrowIfNull(reader);
         limits ??= new RegistryJsonLimits();
         limits.Validate();
-        var entry = DescriptorOpenUsdAssociations.SelectAsset(selectedMetadata, namedEntry, budget, cancellationToken);
+        var entry = DescriptorOpenUsdAssociations.SelectAsset(BundleSelectors(selectedMetadata, limits, cancellationToken),
+            namedEntry, budget, cancellationToken);
         var metadata = selectedMetadata.RootElement;
         var selected = ReadVersion(metadata);
         var url = entry.Value.GetProperty("url").GetString()!;
@@ -137,12 +201,12 @@ public static class DescriptorBundleAcquirer
         {
             FederationJson.CountWork(bundle.RootElement, budget, cancellationToken);
             ValidateSelectedBundle(metadata, selected, bundle, requireExactPath: false, limits, cancellationToken);
-            var linked = bundle.RootElement.GetProperty("entries").GetProperty(entry.Name).GetProperty("document");
+            var linked = LinkedDocument(bundle, "usdasset", entry.Name);
             if (!linked.TryGetProperty("contentbase64", out _))
             {
                 throw FederationJson.Invalid("A bundled OpenUSD asset must carry its source bytes.");
             }
-            (document, _) = ReadEmbeddedDocument(bundle, entry.Name, url, limits, budget, cancellationToken);
+            (document, _) = ReadEmbeddedDocument(bundle, "usdasset", entry.Name, url, limits, budget, cancellationToken);
         }
         else
         {
@@ -181,7 +245,7 @@ public static class DescriptorBundleAcquirer
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(descriptorUri);
         if (expectedVersion is not null &&
-            (expectedVersion.Kind != RegistryPathKind.Version || expectedVersion.IsDetails || !IsDescriptorPath(expectedVersion)))
+            (expectedVersion.Kind != RegistryPathKind.Version || expectedVersion.HasView || !IsDescriptorPath(expectedVersion)))
         {
             throw new ArgumentException("Expected Descriptor identity must be an exact Version XID.", nameof(expectedVersion));
         }
@@ -195,7 +259,7 @@ public static class DescriptorBundleAcquirer
             RequireHttpMediaType(response, "application/json", "Descriptor metadata");
             using var document = await response.ReadMetadataWithinLimitAsync(limits.MaxBytes, cancellationToken).ConfigureAwait(false);
             var metadata = RegistryJson.FromElement(document.RootElement, limits);
-            RegistryDomainRules.ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
+            RegistryDomainRules.ValidateDescriptorBundleMetadata(metadata.RootElement, cancellationToken);
             var selected = ReadVersion(metadata.RootElement);
             if (expectedVersion is not null && selected.ToXid() != expectedVersion.ToXid())
             {
@@ -258,7 +322,7 @@ public static class DescriptorBundleAcquirer
     /// </remarks>
     public static async ValueTask<DescriptorThingDescriptionCorrelation> AcquireWotThingDescriptionAsync(
         string describedBy, DescriptorCorrelationReader reader, string? namedEntry = null, bool useAdvertisedBundle = false,
-        RegistryJsonLimits? limits = null, CancellationToken cancellationToken = default)
+        RegistryJsonLimits? limits = null, bool allowBundleEntries = true, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(describedBy);
         ArgumentNullException.ThrowIfNull(reader);
@@ -273,7 +337,7 @@ public static class DescriptorBundleAcquirer
         }
         RequireDescriptorJson(descriptor, "The describedby Descriptor metadata");
         var metadata = RegistryJson.Parse(descriptor.ExactBytes, limits);
-        var (name, entry) = RegistryDomainRules.SelectDescriptorThingDescription(metadata, namedEntry, cancellationToken);
+        var (name, entry) = SelectDescription(metadata, namedEntry, limits, allowBundleEntries, cancellationToken);
         var url = entry.GetProperty("url").GetString()!;
         FederationDocument document;
         var exactBytes = true;
@@ -295,7 +359,7 @@ public static class DescriptorBundleAcquirer
             var bundle = RegistryJson.Parse(representation.ExactBytes, limits);
             ValidateSelectedBundle(root, selected, bundle, requireExactPath: true, limits, cancellationToken);
             ValidateDirectBundleSelfLink(bundle, bundleUri);
-            (document, exactBytes) = ReadEmbeddedDocument(bundle, name, url, limits, binaryBudget: null, cancellationToken);
+            (document, exactBytes) = ReadEmbeddedDocument(bundle, "thingdescription", name, url, limits, binaryBudget: null, cancellationToken);
         }
         else
         {
@@ -304,6 +368,27 @@ public static class DescriptorBundleAcquirer
                 throw new FederationException(FederationErrorCode.Unavailable, "The selected Thing Description is unavailable.");
         }
         return CreateThingDescriptionCorrelation(descriptorUrl, name, entry, document, exactBytes, limits, cancellationToken);
+    }
+
+    internal static async ValueTask<DescriptorThingDescriptionCorrelation> AcquirePublishedDescriptionAsync(
+        string describedBy, DescriptorCorrelationReader reader, string publicationUrl, Func<FederationDocument> published,
+        Func<RegistryJson, bool> validateDescriptor, Func<RegistryJson, bool> validateDescription,
+        string? namedEntry, RegistryJsonLimits limits, CancellationToken token)
+    {
+        var descriptorUrl = ReadDescribedByUrl(describedBy);
+        var descriptor = await AwaitCallbackAsync(reader(descriptorUrl, token), token).ConfigureAwait(false)
+            ?? throw new FederationException(FederationErrorCode.Unavailable, "The describedby Descriptor is unavailable.");
+        RequireDescriptorJson(descriptor, "The describedby Descriptor metadata");
+        var metadata = RegistryJson.Parse(descriptor.ExactBytes, limits);
+        if (!validateDescriptor(metadata)) { throw FederationJson.Invalid("The Descriptor failed its publication profile."); }
+        token.ThrowIfCancellationRequested();
+        var (name, entry) = SelectDescription(metadata, namedEntry, limits, false, token);
+        if (entry.GetProperty("url").GetString() != publicationUrl)
+        {
+            throw new FederationException(FederationErrorCode.IntegrityError,
+                "The selected entry does not name the authorized published TD.");
+        }
+        return CreateThingDescriptionCorrelation(descriptorUrl, name, entry, published(), true, limits, token, validateDescription);
     }
 
     /// <summary>Correlates a Thing Description from a bundle supplied for the Descriptor selected by describedby.</summary>
@@ -318,15 +403,15 @@ public static class DescriptorBundleAcquirer
         var descriptorUrl = ReadDescribedByUrl(describedBy);
         limits ??= new RegistryJsonLimits();
         limits.Validate();
-        var (name, entry) = RegistryDomainRules.SelectDescriptorThingDescription(selectedMetadata, namedEntry, cancellationToken);
+        var (name, entry) = SelectDescription(selectedMetadata, namedEntry, limits, true, cancellationToken);
         var metadata = selectedMetadata.RootElement;
         ValidateSelectedBundle(metadata, ReadVersion(metadata), bundle, requireExactPath: false, limits, cancellationToken);
-        var (document, exactBytes) = ReadEmbeddedDocument(bundle, name, entry.GetProperty("url").GetString()!,
+        var (document, exactBytes) = ReadEmbeddedDocument(bundle, "thingdescription", name, entry.GetProperty("url").GetString()!,
             limits, binaryBudget: null, cancellationToken);
         return CreateThingDescriptionCorrelation(descriptorUrl, name, entry, document, exactBytes, limits, cancellationToken);
     }
 
-    private static Uri ReadDescribedByUrl(string describedBy)
+    internal static Uri ReadDescribedByUrl(string describedBy)
     {
         var url = FederationJson.AbsoluteUri(describedBy);
         return url.Scheme is ("http" or "https") && url.Host.Length != 0 && !describedBy.Contains('#')
@@ -334,11 +419,17 @@ public static class DescriptorBundleAcquirer
     }
 
     private static DescriptorThingDescriptionCorrelation CreateThingDescriptionCorrelation(Uri descriptorUrl, string name,
-        JsonElement entry, FederationDocument document, bool exactBytes, RegistryJsonLimits limits, CancellationToken cancellationToken)
+        JsonElement entry, FederationDocument document, bool exactBytes, RegistryJsonLimits limits, CancellationToken cancellationToken,
+        Func<RegistryJson, bool>? validateDescription = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ValidateWotDocumentMediaType(document);
         var view = RegistryJson.Parse(document.ExactBytes, limits);
+        if (validateDescription is not null && !validateDescription(view))
+        {
+            throw FederationJson.Invalid("The selected TD is not a valid resolved publication.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
         var affordance = RegistryDomainRules.SelectDescriptorAffordance(entry, view.RootElement);
         cancellationToken.ThrowIfCancellationRequested();
         return new(descriptorUrl, name, WithEffectiveDocumentBase(document, entry.GetProperty("url").GetString()!, limits), affordance)
@@ -435,13 +526,13 @@ public static class DescriptorBundleAcquirer
         ArgumentNullException.ThrowIfNull(bundle);
         limits ??= new RegistryJsonLimits();
         limits.Validate();
-        var (name, entry) = RegistryDomainRules.SelectDescriptorThingModel(selectedMetadata, eventType,
+        var (name, entry) = RegistryDomainRules.SelectDescriptorThingModel(BundleSelectors(selectedMetadata, limits, cancellationToken), eventType,
             namedEntry, cancellationToken);
         var metadata = selectedMetadata.RootElement;
         var selected = ReadVersion(metadata);
         ValidateSelectedBundle(metadata, selected, bundle, requireExactPath: false, limits, cancellationToken);
 
-        var (document, hasBytes) = ReadEmbeddedDocument(bundle, name, entry.GetProperty("url").GetString()!,
+        var (document, hasBytes) = ReadEmbeddedDocument(bundle, "thingmodel", name, entry.GetProperty("url").GetString()!,
             limits, binaryBudget: null, cancellationToken);
         return CreateThingModelContract(selected, name, entry, document, hasBytes, limits, cancellationToken);
     }
@@ -460,7 +551,8 @@ public static class DescriptorBundleAcquirer
         }
         limits ??= new RegistryJsonLimits();
         limits.Validate();
-        var (name, entry) = RegistryDomainRules.SelectDescriptorThingModel(selectedMetadata, eventType, namedEntry, cancellationToken);
+        var (name, entry) = RegistryDomainRules.SelectDescriptorThingModel(BundleSelectors(selectedMetadata, limits, cancellationToken),
+            eventType, namedEntry, cancellationToken);
         var selected = ReadVersion(selectedMetadata.RootElement);
         var origin = entry.GetProperty("url").GetString()!;
         cancellationToken.ThrowIfCancellationRequested();
@@ -496,7 +588,7 @@ public static class DescriptorBundleAcquirer
         ArgumentNullException.ThrowIfNull(bundle);
         limits ??= new RegistryJsonLimits();
         limits.Validate();
-        var schema = RegistryDomainRules.SelectDescriptorWotPayloadSchema(selectedMetadata, dataschema, namedEntry, required,
+        var schema = RegistryDomainRules.SelectDescriptorWotPayloadSchema(BundleSelectors(selectedMetadata, limits, cancellationToken), dataschema, namedEntry, required,
             cancellationToken);
         var metadata = selectedMetadata.RootElement;
         var selected = ReadVersion(metadata);
@@ -504,7 +596,7 @@ public static class DescriptorBundleAcquirer
         if (schema is null) { return null; }
         if (schema.EntryName is null) { return new(selected.ToXid(), schema, null, false); }
 
-        var (document, hasBytes) = ReadEmbeddedDocument(bundle, schema.EntryName, schema.Url, limits, binaryBudget: null,
+        var (document, hasBytes) = ReadEmbeddedDocument(bundle, "schema", schema.EntryName, schema.Url, limits, binaryBudget: null,
             cancellationToken);
         return new(selected.ToXid(), schema, document, hasBytes);
     }
@@ -529,7 +621,7 @@ public static class DescriptorBundleAcquirer
             return await ReadExternalSchemaAsync(bundled.Selection, reader, limits, cancellationToken).ConfigureAwait(false);
         }
 
-        var selection = RegistryDomainRules.SelectDescriptorWotPayloadSchema(selectedMetadata, dataschema, namedEntry,
+        var selection = RegistryDomainRules.SelectDescriptorWotPayloadSchema(BundleSelectors(selectedMetadata, limits, cancellationToken), dataschema, namedEntry,
             required, cancellationToken);
         return selection is null ? null :
             await ReadExternalSchemaAsync(selection, reader, limits, cancellationToken).ConfigureAwait(false);
@@ -588,17 +680,18 @@ public static class DescriptorBundleAcquirer
         }
         var metadata = selectedMetadata.RootElement;
         ValidateSelectedBundle(metadata, ReadVersion(metadata), bundle, requireExactPath: false, limits, cancellationToken);
+        var selectors = BundleSelectors(selectedMetadata, limits, cancellationToken);
         var binding = options.PayloadOnly
-            ? RegistryDomainRules.ResolveDescriptorOpcUaWotPayloadBinding(selectedMetadata, eventContext,
+            ? RegistryDomainRules.ResolveDescriptorOpcUaWotPayloadBinding(selectors, eventContext,
                 options.ThingModelEntry, options.WriterEntry, options.SchemaEntry, options.MatchesConfiguredWriter,
                 options.ReadConfiguredDataSetName, cancellationToken)
-            : RegistryDomainRules.ResolveDescriptorOpcUaWotJsonBinding(selectedMetadata, json, eventContext,
+            : RegistryDomainRules.ResolveDescriptorOpcUaWotJsonBinding(selectors, json, eventContext,
                 options.PublisherType, options.ThingModelEntry, options.WriterEntry, options.SchemaEntry,
                 options.MatchesConfiguredWriter, options.ReadConfiguredDataSetName, cancellationToken);
         var selection = binding.PayloadSchema ??
             throw FederationJson.Invalid("A payload schema is required for combined OPC UA/WoT payload validation.");
         var schema = selection.EntryName is { } entryName
-            ? ReadEmbeddedDocument(bundle, entryName, selection.Url, limits, binaryBudget: null, cancellationToken).Document
+            ? ReadEmbeddedDocument(bundle, "schema", entryName, selection.Url, limits, binaryBudget: null, cancellationToken).Document
             : await ReadExternalSchemaAsync(selection, reader, limits, cancellationToken).ConfigureAwait(false);
         await ValidatePayloadAsync(selection, schema, payload, validator, cancellationToken).ConfigureAwait(false);
         return binding;
@@ -659,12 +752,19 @@ public static class DescriptorBundleAcquirer
         return document.WithBase(documentBase);
     }
 
+    private static JsonElement LinkedDocument(RegistryJson bundle, string mapName, string entryName)
+    {
+        var map = bundle.RootElement.TryGetProperty(mapName, out var named)
+            ? named : bundle.RootElement.GetProperty("entries");
+        return map.GetProperty(entryName).GetProperty("document");
+    }
+
     private static (FederationDocument Document, bool HasExactSourceBytes) ReadEmbeddedDocument(
-        RegistryJson bundle, string entryName, string origin, RegistryJsonLimits limits, FederationReadBudget? binaryBudget,
+        RegistryJson bundle, string mapName, string entryName, string origin, RegistryJsonLimits limits, FederationReadBudget? binaryBudget,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var linked = bundle.RootElement.GetProperty("entries").GetProperty(entryName).GetProperty("document");
+        var linked = LinkedDocument(bundle, mapName, entryName);
         var documentBase = linked.TryGetProperty("baseurl", out var declaredBase) ? declaredBase.GetString()! : origin;
         var hasBytes = linked.TryGetProperty("contentbase64", out var encoded);
         byte[] bytes;
@@ -712,7 +812,7 @@ public static class DescriptorBundleAcquirer
         limits ??= new RegistryJsonLimits();
         limits.Validate();
         var metadata = selectedMetadata.RootElement;
-        RegistryDomainRules.ValidateDescriptorMetadata(metadata, cancellationToken);
+        RegistryDomainRules.ValidateDescriptorBundleMetadata(metadata, cancellationToken);
         var selected = ReadVersion(metadata);
         if (!negotiate && !metadata.TryGetProperty("bundleurl", out _))
         {
@@ -827,7 +927,7 @@ public static class DescriptorBundleAcquirer
         RegistryPath route;
         try { route = RegistryPath.Parse(xid.GetString()!); }
         catch (RegistryException exception) { throw FederationJson.FromCore(exception); }
-        if (route.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || route.IsDetails || !IsDescriptorPath(route) ||
+        if (route.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || route.HasView || !IsDescriptorPath(route) ||
             route.ResourceId!.Value != descriptor.GetString() ||
             (requireExactPath && route.Kind != RegistryPathKind.Version) ||
             (route.Kind == RegistryPathKind.Version && route.VersionId!.Value != version.GetString()))
@@ -844,12 +944,29 @@ public static class DescriptorBundleAcquirer
     private static bool MatchesMetadata(JsonElement metadata, JsonElement bundle, CancellationToken token)
     {
         var budget = new FederationReadBudget();
-        if (!MatchField("entityid") || !MatchField("entitytype"))
+        if (!MatchField("entityid") || !MatchField("entitytype") || !MatchField("opcua") ||
+            !MatchField("endpoint") || !MatchField("message") || !MatchField("documentation"))
         {
             return false;
         }
-        var expectedEntries = Index(metadata.GetProperty("entries"));
-        var actualEntries = bundle.GetProperty("entries");
+        foreach (var name in new[] { "entries", "thingdescription", "thingmodel", "usdasset", "schema" })
+        {
+            if (metadata.TryGetProperty(name, out var expected) != bundle.TryGetProperty(name, out var actual)) { return false; }
+            if (expected.ValueKind != actual.ValueKind ||
+                expected.ValueKind == JsonValueKind.Object && !MatchesEntries(expected, actual, budget, token)) { return false; }
+        }
+        return true;
+
+        bool MatchField(string name) =>
+            metadata.TryGetProperty(name, out var expected) == bundle.TryGetProperty(name, out var actual) &&
+            (expected.ValueKind == JsonValueKind.Undefined ||
+             FederationJson.EqualBounded(expected, actual, budget, token));
+    }
+
+    private static bool MatchesEntries(JsonElement entries, JsonElement actualEntries, FederationReadBudget budget,
+        CancellationToken token)
+    {
+        var expectedEntries = Index(entries);
         var matched = 0;
         foreach (var actualEntry in actualEntries.EnumerateObject())
         {
@@ -889,10 +1006,5 @@ public static class DescriptorBundleAcquirer
             }
             return index;
         }
-
-        bool MatchField(string name) =>
-            metadata.TryGetProperty(name, out var expected) == bundle.TryGetProperty(name, out var actual) &&
-            (expected.ValueKind == JsonValueKind.Undefined ||
-             FederationJson.EqualBounded(expected, actual, budget, token));
     }
 }

@@ -212,7 +212,7 @@ try {
     finally { $body.Dispose() }
     $cases = @(
         [pscustomobject]@{ Uri = "http://127.0.0.1:$port/registries/missing"; Status = 404; Check = 'missing-registry' },
-        [pscustomobject]@{ Uri = $root + '?doc'; Status = 200; Check = 'core-document-view' }
+        [pscustomobject]@{ Uri = $root.TrimEnd('/') + '/$doc'; Status = 200; Check = 'core-document-view' }
     )
     foreach ($case in $cases) {
         $response = $client.GetAsync($case.Uri).GetAwaiter().GetResult()

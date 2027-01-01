@@ -6,12 +6,14 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Win32.SafeHandles;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.File;
 using XRegistry.Bindings.Oci;
 using XRegistry.Federation;
+using XRegistry.Oci.Tests;
 using IOFile = System.IO.File;
 
 namespace XRegistry.File.Tests;
@@ -457,8 +459,8 @@ public class FileRegistrySourceTests
     }
 
     [Test]
-    [Arguments("document-tree", "not-allowed", FederationErrorCode.UnsupportedOperation)]
-    [Arguments("document-tree", "", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("document-tree", "not-allowed", FederationErrorCode.InvalidPackage)]
+    [Arguments("document-tree", "", FederationErrorCode.InvalidPackage)]
     [Arguments("oci-layout", null, FederationErrorCode.InvalidPackage)]
     [Arguments("oci-layout", "", FederationErrorCode.InvalidPackage)]
     [Arguments("automatic", null, FederationErrorCode.UnsupportedOperation)]
@@ -521,7 +523,10 @@ public class FileRegistrySourceTests
     [Arguments("fragment")]
     [Arguments("missing-scheme")]
     [Arguments("encoded-separator")]
+    [Arguments("separator-before-utf8")]
+    [Arguments("backslash-before-utf8")]
     [Arguments("encoded-control")]
+    [Arguments("nested-drive")]
     [Arguments("credentials")]
     public async Task UnsafeOriginalLocatorsCannotBecomeNormalizedAuthorizedPaths(string mutation)
     {
@@ -542,12 +547,16 @@ public class FileRegistrySourceTests
                 "fragment" => endpoint + "#other",
                 "missing-scheme" => root.FullName,
                 "encoded-separator" => endpoint + "a%2fb",
+                "separator-before-utf8" => endpoint + "%ff%2F",
+                "backslash-before-utf8" => endpoint + "%ff%5c",
                 "encoded-control" => endpoint + "%00/",
+                "nested-drive" => endpoint + "data/D%3A/registry/",
                 "credentials" => "file://user:password@localhost/C:/registry/",
                 _ => throw new InvalidOperationException(),
             };
-            await FileIntegrationFixture.Error(() => FileRegistrySource.OpenAsync(endpoint, "document-tree").AsTask(),
-                FederationErrorCode.PolicyDenied);
+            var expected = mutation is "bad-escape" or "bad-utf8" or "query" or "fragment" or "missing-scheme" or "credentials"
+                ? FederationErrorCode.InvalidPackage : FederationErrorCode.PolicyDenied;
+            await FileIntegrationFixture.Error(() => FileRegistrySource.OpenAsync(endpoint, "document-tree").AsTask(), expected);
         }
         finally { root.Delete(recursive: true); }
     }
@@ -622,8 +631,8 @@ public class FileRegistrySourceTests
 
 internal static class FileIntegrationFixture
 {
-    internal const string Offline = "sha256:c937f902c54ca9c63e510bab3b4ec07ec3775ad338ac030ac93d916a736efba6";
-    internal const string Linked = "sha256:dff871378d2678ee851fb7d97bae5a6b69b05c3d668f224a2f97127e8e8dee88";
+    internal const string Offline = AuthoredCapture.Offline;
+    internal const string Linked = AuthoredCapture.Linked;
 
     internal static DirectoryInfo CreateDirectory(string prefix = "xregistry-file-integration-")
     {
@@ -638,8 +647,17 @@ internal static class FileIntegrationFixture
 
     internal static void CopyFixture(string destination, FileRegistryLayout layout)
     {
-        var source = layout == FileRegistryLayout.OciLayout ? OciFixture :
-            Path.Combine(AppContext.BaseDirectory, "Fixtures", "Mapping");
+        if (layout == FileRegistryLayout.OciLayout)
+        {
+            foreach (var (path, bytes) in AuthoredCapture.LoadLayout(OciFixture))
+            {
+                var target = Path.Combine(destination, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                IOFile.WriteAllBytes(target, bytes);
+            }
+            return;
+        }
+        var source = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Mapping");
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
         {
             var target = Path.Combine(destination, Path.GetRelativePath(source, file));
@@ -716,9 +734,11 @@ internal static class FileIntegrationFixture
     [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, char[] path, uint count, uint flags);
 
-    internal static async ValueTask<OciSnapshotPackage> Package(string reference = "offline", string? registryId = null)
+    internal static async ValueTask<OciSnapshotPackage> Package(string reference = "offline", string? registryId = null,
+        string? registryUri = null)
     {
-        using var entrypoint = JsonDocument.Parse(IOFile.ReadAllBytes(Path.Combine(OciFixture, "index.json")));
+        var files = AuthoredCapture.LoadLayout(OciFixture);
+        using var entrypoint = JsonDocument.Parse(files["index.json"]);
         var root = entrypoint.RootElement.GetProperty("manifests").EnumerateArray().Single(e =>
             e.GetProperty("annotations").GetProperty("org.opencontainers.image.ref.name").GetString() == reference);
         var records = new List<RegistryJson>();
@@ -732,18 +752,31 @@ internal static class FileIntegrationFixture
             var digest = descriptor.GetProperty("digest").GetString()!;
             if (!visited.Add(digest)) { return; }
             var media = descriptor.GetProperty("mediaType").GetString();
-            using var node = JsonDocument.Parse(IOFile.ReadAllBytes(Path.Combine(OciFixture, "blobs", "sha256", digest[7..])));
+            using var node = JsonDocument.Parse(files["blobs/sha256/" + digest[7..]]);
             if (media == "application/vnd.oci.image.index.v1+json")
             {
                 foreach (var edge in node.RootElement.GetProperty("manifests").EnumerateArray()) { Walk(edge); }
                 return;
             }
             var config = node.RootElement.GetProperty("config").GetProperty("digest").GetString()!;
-            var record = RegistryJson.Parse(IOFile.ReadAllBytes(Path.Combine(OciFixture, "blobs", "sha256", config[7..])));
-            if (registryId is not null && record.RootElement.GetProperty("kind").GetString() == "registry")
+            var record = RegistryJson.Parse(files["blobs/sha256/" + config[7..]]);
+            if ((registryId is not null || registryUri is not null) && record.RootElement.GetProperty("kind").GetString() == "registry")
             {
-                var changed = System.Text.Json.Nodes.JsonNode.Parse(record.RootElement.GetRawText())!;
-                changed["entity"]!["registryid"] = registryId;
+                var changed = JsonNode.Parse(record.RootElement.GetRawText())!;
+                if (registryId is not null) { changed["entity"]!["registryid"] = registryId; }
+                if (registryUri is not null)
+                {
+                    var entity = changed["entity"]!;
+                    entity["registryuri"] = registryUri;
+                    var resolved = changed["modelresolved"]!;
+                    foreach (var source in new[] { entity["modelsource"]!, resolved })
+                    {
+                        source["attributes"] ??= new JsonObject();
+                        source["attributes"]!["registryuri"] = JsonNode.Parse("""{"type":"uriabsolute","readonly":true}""");
+                    }
+                    var model = RegistryModel.Compile(RegistryJson.Parse(resolved.ToJsonString()));
+                    entity["model"] = JsonNode.Parse(model.EffectiveModel.RootElement.GetRawText());
+                }
                 record = RegistryJson.Parse(changed.ToJsonString());
             }
             records.Add(record);
@@ -751,7 +784,7 @@ internal static class FileIntegrationFixture
             {
                 var layer = node.RootElement.GetProperty("layers")[0].GetProperty("digest").GetString()!;
                 documents.Add(record.RootElement.GetProperty("entity").GetProperty("xid").GetString()!,
-                    new FederationDocument(IOFile.ReadAllBytes(Path.Combine(OciFixture, "blobs", "sha256", layer[7..]))));
+                    new FederationDocument(files["blobs/sha256/" + layer[7..]]));
             }
         }
     }

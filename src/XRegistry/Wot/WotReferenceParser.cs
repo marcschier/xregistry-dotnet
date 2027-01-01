@@ -45,7 +45,7 @@ public static class WotReferenceParser
                 throw new ArgumentException("A relative reference requires an absolute document base URI.", nameof(baseUri));
             }
 
-            target = resolved.AbsoluteUri;
+            target = DocumentUriReference.ResolveSpelling(baseUri, target, resolved);
         }
 
         var isDocumentLocal = false;
@@ -59,8 +59,8 @@ public static class WotReferenceParser
 
             if (baseUri?.IsAbsoluteUri == true)
             {
-                var documentTarget = baseUri.AbsoluteUri.Split('#')[0];
-                isDocumentLocal = string.Equals(new Uri(target).AbsoluteUri, documentTarget, StringComparison.Ordinal);
+                var documentTarget = DocumentUriReference.WithoutFragment(baseUri.OriginalString);
+                isDocumentLocal = string.Equals(target, documentTarget, StringComparison.Ordinal);
             }
         }
 

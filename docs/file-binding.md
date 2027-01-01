@@ -9,6 +9,7 @@ authorities are not accepted by the pinned binding.
 The direct `FileDocumentTreeReader.Open(Uri)` seam and `FileRegistrySource`
 now use the same original-spelling locator validation. `System.Uri` repair of
 malformed percent escapes cannot open an existing literal-percent directory.
+Encoded separators are rejected before UTF-8 decoding.
 Valid `%25` escapes are decoded once; a literal `%2e%2e` filename is not a
 parent traversal. Original encoded dot aliases remain rejected even when a
 `Uri` was constructed from a native path. Foreign native path forms and legacy
@@ -19,8 +20,12 @@ follows a drive letter.
 
 Windows traversal holds ancestor handles without delete sharing and opens each
 component with reparse-point checks. Linux traversal uses directory-relative
-`openat` with no-follow flags and `statx` regular-file/type checks. It does not
+`openat` with no-follow flags and `statx` regular-file/type checks. An `O_PATH`
+descriptor pins each leaf without opening a device, socket or FIFO for I/O.
+Only a verified regular file is reopened through `/proc/self/fd`. It does not
 normalize or URI-decode a mapping href into another path.
+Access denials and link violations report `policy_denied`. Native I/O failures,
+including a sharing violation while opening an OCI index, report `unavailable`.
 
 Every opened Windows root component, internal directory and file is checked
 against its canonical handle-reported name. Internal comparison is anchored to
@@ -30,13 +35,38 @@ resolved tree as the same object. Case and short-name aliases cannot silently
 select another spelling. Dedicated root/intermediate/file case regressions
 supplement reparse and boundary tests.
 
+The portable mapping limit counts 4,096 Unicode scalar values, not UTF-16
+code units. Native file systems can impose shorter component or byte limits.
+Linux checks the opened descriptor name and verifies that the pinned parent
+directory lists the exact spelling. A normalizing mount can echo the requested
+name through `/proc/self/fd` even though the directory lists only another
+Unicode spelling. The reader rejects that alias as `invalid_package` before
+reading the file. It compares names rather than inode numbers, so distinct
+hard links remain valid. Each component check inspects at most 65,536 entries
+before reporting `limit_exceeded`. Linux deployments must provide access to
+the process's descriptor links and directory listings.
+
+To exercise real NFC lookup on Linux, install FUSE 3, `pyfuse3` and `trio`
+and run the built File suite in an isolated mount namespace:
+
+```sh
+unshare -Urm python3 eng/test-file-normalization.py -- dotnet test --no-build \
+  -c Release --project tests/XRegistry.File.Tests/XRegistry.File.Tests.csproj --max-parallel-test-modules 1
+```
+
+The fixture lists one composed name but accepts both composed and decomposed
+lookups. The ordinary filesystem control creates two distinct hard links.
+
 The reader checks file size on the opened handle and verifies size/mtime again
 on stream disposal. A non-empty read that reaches end of file before the
 captured length reports `InconsistentSnapshot`, even if the length and
 timestamp are later restored. A positive partial read alone is valid. A missing
 file is null to the mapping adapter; permissions, links, invalid types and
-exhausted limits are not represented as missing files.
+exhausted limits are not represented as missing files. An unrepresentable
+native component reports `limit_exceeded`. If the reader detects a change
+on close, `inconsistent_snapshot` takes precedence over a size mismatch.
 
+`registry.json` must contain a Registry record with `xid` set to `/`.
 The mapping layer verifies descriptor length/SHA-256 before parsing or
 returning content and distinguishes empty Documents from documentless Versions.
 When the selected context supplies a root SHA-256, the reader checks it before
@@ -83,7 +113,10 @@ ordered ancestry chain. A non-sticky default identifies the newest leaf by
 limited to one Version cannot have a sticky default.
 
 Exact Version reads verify the selected ancestor chain and the complete index's
-retention bound. A model with cross-Version constraints requires sibling Version
+retention bound. Every inline sibling in the opened index must agree with
+Meta's default and have valid ancestry within the index. Checking an unrelated
+inline chain stops at an external entry without opening its file.
+A model with cross-Version constraints requires sibling Version
 metadata too, never unrelated domain bytes. A manual read without those
 constraints does not establish default selection across unvisited siblings.
 Ancestry depth and work are bounded; matching numbers remain exact and timestamps
@@ -100,6 +133,32 @@ snapshots can retain those external descriptors; offline-complete snapshots
 reject them even during an ordinary metadata read that visits the descriptor.
 Budget, context, cancellation and integrity failures return no partial
 validation receipt. Ordinary selective reads do not prove unvisited closure.
+For publication, `DirectoryMapping.PreparePublicationAsync` checks the full
+tree before returning any files. It rejects paths that collide under Unicode
+default case folding and retains each referenced file once, without changing
+its spelling or bytes. Inline records do not allocate files. The producer can
+copy the returned `Paths` using `OpenReadAsync` without reopening the input.
+The returned tree does not make a live source atomic or authorize writes to
+the destination.
+
+To install a prepared tree, give `FileDocumentTreePublisher.PublishAsync`
+an existing private parent directory authorized by the host and a new,
+single-component snapshot name:
+
+```csharp
+var prepared = await DirectoryMapping.PreparePublicationAsync(reader);
+var published = await FileDocumentTreePublisher.PublishAsync(
+    prepared, authorizedParent, "snapshot-42", cancellationToken);
+```
+
+The publisher writes only reachable files to a fresh sibling staging
+directory, checks their exact names through the File reader, then renames
+the directory without replacing an existing destination. Use a local
+filesystem with atomic same-directory rename. Keep other writers out of the
+parent and staging area, never advertise `.xregistry-stage-` names and retain
+old directories while readers use them. The returned URI names a complete
+tree. This operation does not switch a moving alias or promise crash durability.
+
 An interrupted file read reports `inconsistent_snapshot`; a short read
 that returns bytes is progress, not a failure. A stable EOF followed by a
 descriptor size or digest mismatch reports `integrity_error`.

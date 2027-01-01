@@ -49,10 +49,10 @@ that the selected schema object exists.
 
 `ValidateMessageSchemaReference` checks that `dataschemaxid` identifies a local
 Schema Resource in the effective model. When `dataschemauri` is also present,
-its document portion must match the binding's explicit self-URL projection;
-a fragment remains the schema format's object selector. The callback does not
-acquire the target or require a dangling Resource to exist. Matching that
-document identity alone does not prove that its fragment selects a schema object.
+the entire URI must match the binding's explicit self-URL projection.
+An added fragment, even an empty `#`, is not a match. To name an object
+inside a schema, supply the URI with its selector without `dataschemaxid`.
+The callback does not acquire the target or require a dangling Resource to exist.
 W13 in [xregistry/spec#721](https://github.com/xregistry/spec/issues/721)
 proposes that Message compare the owning schema identity separately from the
 object that the fragment selects.

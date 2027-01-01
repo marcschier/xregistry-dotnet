@@ -12,15 +12,19 @@ internal static partial class EndpointDefinitionSemantics
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    private readonly record struct AddressParts(string Scheme, string Path, string Query, int? Port);
+    private readonly record struct AddressParts(string Scheme, string Path, int? Port);
 
-    internal static void ValidateAuthoredAddressShapes(JsonElement endpoint, EndpointDefinitionEvaluation evaluation)
+    internal static void ValidateAuthoredConnectionOptions(JsonElement endpoint, EndpointDefinitionEvaluation evaluation, bool media)
     {
         endpoint.TryGetProperty("protocoloptions", out var options);
-        ValidateAddresses(Protocol(endpoint), options, evaluation, authored: true);
+        var protocol = Protocol(endpoint);
+        ValidateAddresses(protocol, options, evaluation, authored: true,
+            media: media || MediaEndpointSemantics.IsDraftMediaProtocol(protocol));
+        ValidateAuthorization(endpoint, options, evaluation, authored: true);
     }
 
-    private static void ValidateAddresses(string? protocol, JsonElement options, EndpointDefinitionEvaluation evaluation, bool authored = false)
+    private static void ValidateAddresses(string? protocol, JsonElement options, EndpointDefinitionEvaluation evaluation,
+        bool authored = false, bool media = false)
     {
         const string path = "/protocoloptions/endpoints";
         if (options.ValueKind != JsonValueKind.Object || !options.TryGetProperty("endpoints", out var endpoints))
@@ -51,11 +55,16 @@ internal static partial class EndpointDefinitionSemantics
                 protocol is "AMQP/1.0" or "MQTT/3.1.1" or "MQTT/5.0" or "NATS" ||
                 MediaEndpointSemantics.IsDraftMediaProtocol(protocol);
             var text = Text(endpoint, "uri", itemPath, required: known && !authored);
-            if (text is null || authored)
+            if (text is null || authored && !media)
             {
                 continue;
             }
             var uriPath = At(itemPath, "uri");
+            if (authored && text.Contains('{', StringComparison.Ordinal))
+            {
+                CheckReferenceCredentials(text, uriPath, evaluation.CancellationToken);
+                continue;
+            }
             var address = ParseNetworkAddress(text, uriPath, evaluation.CancellationToken);
             var allowed = protocol switch
             {
@@ -101,12 +110,21 @@ internal static partial class EndpointDefinitionSemantics
                         "The decoded MQTT URI path must be a concrete topic name."), exception);
                 }
             }
-            if (protocol == "AMQP/1.0" && address.Path.Length != 0 && !options.TryGetProperty("node", out _))
+            if (protocol == "AMQP/1.0" && !options.TryGetProperty("node", out _) && HasAmqpNodePath(address.Path))
             {
                 evaluation.Defer("amqp_node_resolution", uriPath,
                     "The URI node path is syntactically valid; resolution to a terminus requires the AMQP container.");
             }
         }
+    }
+
+    private static bool HasAmqpNodePath(string path)
+    {
+        if (path is "" or "/") { return false; }
+        // AMQP Addressing 4.3: /(reg-name)/ is a scope with an anonymous terminus.
+        // The path is already URI-validated; only unescaped grammar delimiters count.
+        return !path.StartsWith("/(", StringComparison.Ordinal) || !path.EndsWith(")/", StringComparison.Ordinal) ||
+            path.AsSpan(2, path.Length - 4).ContainsAny('/', ':', '@');
     }
 
     private static void ValidateKafkaAddress(JsonElement endpoint, string path, EndpointDefinitionEvaluation evaluation, bool authored)
@@ -145,7 +163,7 @@ internal static partial class EndpointDefinitionSemantics
                 throw AddressError(itemPath, "Kafka client bootstrap addresses must use host:port without a scheme.");
             }
             var address = ParseNetworkAddress("tcp://" + text, itemPath, evaluation.CancellationToken);
-            if (address.Port is null || address.Path.Length != 0 || address.Query.Length != 0 || text.Contains(','))
+            if (address.Port is null || address.Path.Length != 0 || text.Contains('?') || text.Contains(','))
             {
                 throw AddressError(itemPath, "Each Kafka bootstrap value must identify one host and explicit port, without a path or query.");
             }
@@ -224,7 +242,7 @@ internal static partial class EndpointDefinitionSemantics
             throw AddressError(path, "A network endpoint must not contain encoded control characters.");
         }
         RejectCredentialQuery(uriQuery, path, cancellationToken);
-        return new AddressParts(uri.Scheme, uriPath, uriQuery, port);
+        return new AddressParts(uri.Scheme, uriPath, port);
     }
 
     private static string DecodeUriText(string text, string path, CancellationToken cancellationToken)
@@ -236,6 +254,10 @@ internal static partial class EndpointDefinitionSemantics
             cancellationToken.ThrowIfCancellationRequested();
             if (text[index] == '%')
             {
+                if (index + 2 >= text.Length || !Uri.IsHexDigit(text[index + 1]) || !Uri.IsHexDigit(text[index + 2]))
+                {
+                    throw AddressError(path, "Percent-encoded endpoint text requires complete hexadecimal triplets.");
+                }
                 bytes[count++] = (byte)((Hex(text[index + 1]) << 4) | Hex(text[index + 2]));
                 index += 2;
             }

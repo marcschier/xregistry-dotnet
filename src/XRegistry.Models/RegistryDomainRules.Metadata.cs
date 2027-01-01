@@ -63,7 +63,7 @@ public static partial class RegistryDomainRules
         cancellationToken.ThrowIfCancellationRequested();
         ValidateEndpointUsage(endpoint);
         ValidateSelector(endpoint, "envelope", false);
-        ValidateSelector(endpoint, "protocol", false);
+        ValidateMessageProtocolSelector(endpoint);
         _ = OptionalText(endpoint, "channel", "/channel");
         ValidateEndpointDeprecation(endpoint, cancellationToken);
         if (SelectorIs(endpoint, "envelope", "CloudEvents/1.0") &&
@@ -154,95 +154,33 @@ public static partial class RegistryDomainRules
                 throw Invalid("CloudEvents mode must be binary or structured.", "/envelopeoptions/mode");
             }
             _ = OptionalText(options, "format", "/envelopeoptions/format", nonempty: false);
+            foreach (var option in options.EnumerateObject())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (option.Name is "specversion" or "id" or "source" or "type" or "subject" or "time" or "dataschema" or "datacontenttype" &&
+                    option.Value.ValueKind == JsonValueKind.Object)
+                {
+                    throw Invalid("CloudEvents context declarations belong in envelopemetadata.", At("/envelopeoptions", option.Name));
+                }
+            }
         }
         if (OptionalText(message, "dataschemauri", "/dataschemauri", nonempty: false) is not null)
         {
             Scalar("uri", message.GetProperty("dataschemauri"), "/dataschemauri", cancellationToken);
-        }
-        foreach (var (declaration, path) in MessageDeclarations(message))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            _ = OptionalText(declaration, "description", At(path, "description"));
-            if (declaration.TryGetProperty("specurl", out var specification))
-            {
-                Scalar("uri", specification, At(path, "specurl"), cancellationToken);
-            }
-        }
-    }
-
-    private static IEnumerable<(JsonElement Declaration, string Path)> MessageDeclarations(JsonElement message)
-    {
-        if (SelectorIs(message, "envelope", "CloudEvents/1.0") && TryObject(message, "envelopemetadata", out var envelope))
-        {
-            foreach (var property in envelope.EnumerateObject())
-            {
-                if (property.Value.ValueKind == JsonValueKind.Object)
-                {
-                    yield return (property.Value, At("/envelopemetadata", property.Name));
-                }
-            }
-        }
-        if (!TryObject(message, "protocoloptions", out var options))
-        {
-            yield break;
-        }
-
-        if (SelectorIs(message, "protocol", "AMQP/1.0"))
-        {
-            foreach (var name in new[] { "properties", "application-properties", "message-annotations", "delivery-annotations", "footer" })
-            {
-                if (TryObject(options, name, out var properties))
-                {
-                    foreach (var property in properties.EnumerateObject())
-                    {
-                        if (property.Value.ValueKind == JsonValueKind.Object)
-                        {
-                            yield return (property.Value, At("/protocoloptions/" + name, property.Name));
-                        }
-                    }
-                }
-            }
-        }
-        else if (SelectorIs(message, "protocol", "KAFKA") && TryObject(options, "headers", out var headers))
-        {
-            foreach (var property in headers.EnumerateObject())
-            {
-                if (property.Value.ValueKind == JsonValueKind.Object)
-                {
-                    yield return (property.Value, At("/protocoloptions/headers", property.Name));
-                }
-            }
-        }
-        else
-        {
-            string[] names = SelectorIs(message, "protocol", "HTTP") ? ["headers"] :
-                SelectorIs(message, "protocol", "MQTT/5.0") ? ["user_properties"] :
-                SelectorIs(message, "protocol", "NATS") ? ["headers"] : [];
-            foreach (var name in names)
-            {
-                if (!options.TryGetProperty(name, out var items) || items.ValueKind != JsonValueKind.Array)
-                {
-                    continue;
-                }
-                var index = 0;
-                foreach (var item in items.EnumerateArray())
-                {
-                    if (item.ValueKind == JsonValueKind.Object)
-                    {
-                        yield return (item, "/protocoloptions/" + name + "/" + index.ToString(CultureInfo.InvariantCulture));
-                    }
-                    index++;
-                }
-            }
         }
     }
 
     private static void ValidateMessageProtocolSelector(JsonElement metadata)
     {
         ValidateSelector(metadata, "protocol", false);
-        if (SelectorIs(metadata, "protocol", "MQTT"))
+        if (SelectorIs(metadata, "protocol", "MQTT") || SelectorIs(metadata, "protocol", "AMQP"))
         {
-            throw Invalid("The MQTT Message protocol selector requires a version.", "/protocol");
+            throw Invalid("The MQTT and AMQP protocol selectors require a version.", "/protocol");
+        }
+        if (metadata.TryGetProperty("protocol", out var protocol) && protocol.ValueKind == JsonValueKind.String &&
+            protocol.GetString()!.StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase))
+        {
+            throw Invalid("Use HTTP without a version suffix.", "/protocol");
         }
     }
 

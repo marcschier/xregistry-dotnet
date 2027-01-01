@@ -24,7 +24,8 @@ public sealed class AdvertisementSelectionOptions
 {
     /// <summary>Snapshots supported names and optional caller choices. Names are case-sensitive.</summary>
     public AdvertisementSelectionOptions(IEnumerable<string> supportedProfiles, string? profileName = null,
-        int? originalIndex = null, Func<CatalogAdvertisement, AdvertisementAccess>? accessPolicy = null)
+        int? originalIndex = null, Func<CatalogAdvertisement, AdvertisementAccess>? accessPolicy = null,
+        string? expectedRegistryUri = null, IReadOnlyList<NativeRegistryContext>? observedTargets = null)
     {
         ArgumentNullException.ThrowIfNull(supportedProfiles);
         ArgumentOutOfRangeException.ThrowIfNegative(originalIndex ?? 0);
@@ -32,6 +33,8 @@ public sealed class AdvertisementSelectionOptions
         ProfileName = profileName;
         OriginalIndex = originalIndex;
         AccessPolicy = accessPolicy;
+        ExpectedRegistryUri = FederationSyntax.RegistryIdentity(expectedRegistryUri);
+        ObservedTargets = observedTargets is null ? [] : Array.AsReadOnly(observedTargets.ToArray());
     }
 
     /// <summary>The exact implemented profile names, not names inferred from URI schemes.</summary>
@@ -42,6 +45,11 @@ public sealed class AdvertisementSelectionOptions
     public int? OriginalIndex { get; }
     /// <summary>Caller policy, evaluated before endpoint access.</summary>
     public Func<CatalogAdvertisement, AdvertisementAccess>? AccessPolicy { get; }
+    /// <summary>Optional logical Registry identity to reconcile with the selected description before acquisition.</summary>
+    public string? ExpectedRegistryUri { get; }
+    /// <summary>Prior target observations for catalog acquisition. Only the same catalog context, description
+    /// Version and unchanged advertisement participate. These observations do not confer access.</summary>
+    public IReadOnlyList<NativeRegistryContext> ObservedTargets { get; }
 }
 
 /// <summary>A detached access advertisement, preserving spelling, order, and explicit parameters.</summary>
@@ -51,6 +59,7 @@ public sealed class CatalogAdvertisement
     {
         Name = data.GetProperty("binding").GetString()!;
         Endpoint = data.GetProperty("endpoint").GetString()!;
+        Via = data.TryGetProperty("via", out var via) ? via.GetString() : null;
         Priority = data.TryGetProperty("priority", out _) ? FederationJson.Priority(data) : 0;
         if (data.TryGetProperty("parameters", out var parameters))
         {
@@ -70,6 +79,8 @@ public sealed class CatalogAdvertisement
     public string Name { get; }
     /// <summary>Original endpoint text, not URI-normalized identity.</summary>
     public string Endpoint { get; }
+    /// <summary>Exact intermediary identity, requiring explicit authorization of the route.</summary>
+    public string? Via { get; }
     /// <summary>Effective priority; an absent serialized priority is zero.</summary>
     public BigInteger Priority { get; }
     /// <summary>Original array position (or appended implicit position).</summary>
@@ -93,30 +104,13 @@ public sealed class CatalogAdvertisement
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "Unknown selected profile parameter.");
         }
-        var uri = FederationJson.AbsoluteUri(Endpoint);
-        if (Endpoint.Contains('?', StringComparison.Ordinal) || Endpoint.Contains('#', StringComparison.Ordinal))
-        {
-            throw FederationJson.Invalid("A binding endpoint must not contain a query or fragment.");
-        }
         if (Name == "git")
         {
-            if (uri.Scheme != "https" || uri.Host.Length == 0)
-            {
-                throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                    "Only HTTPS Git repository advertisements are supported.");
-            }
             GitBindingSyntax.ValidateRevision(FederationJson.String(Parameters, "revision"));
             if (Parameters.TryGetProperty("path", out _))
             {
                 GitBindingSyntax.ValidateRootPath(FederationJson.String(Parameters, "path", true));
             }
-        }
-        else if (Name == "file" && Parameters.TryGetProperty("layout", out var layout) &&
-            layout.ValueKind == JsonValueKind.String && layout.GetString() == "document-tree" &&
-            Parameters.TryGetProperty("reference", out _))
-        {
-            throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                "A document tree has no tag selector.");
         }
         try
         {
@@ -165,8 +159,10 @@ public sealed class CatalogDescription
     public IReadOnlyList<CatalogAdvertisement> Advertisements { get; }
     /// <summary>Original HTTP root text, if supplied.</summary>
     public string? XregUrl { get; }
+    /// <summary>The expected logical Registry identity, not a retrieval URL.</summary>
+    public string? RegistryUri => Data.TryGetProperty("registryuri", out var value) ? value.GetString() : null;
 
-    /// <summary>Parses common advertisement fields before filtering or binding interpretation.</summary>
+    /// <summary>Checks all advertised endpoints before filtering and defers binding parameters to selection.</summary>
     public static CatalogDescription Parse(ReadOnlyMemory<byte> utf8Json, FederationReadBudget? budget = null,
         CancellationToken cancellationToken = default) =>
         new(FederationJson.Parse(utf8Json, budget, cancellationToken), cancellationToken);
@@ -202,6 +198,35 @@ public sealed class CatalogDescription
         return new CatalogDescription(selected.Clone());
     }
 
+    /// <summary>Classifies the description using supported bindings, independently of caller choice, policy and reachability.</summary>
+    /// <remarks>For nonstandard bindings, supply a validator for the parameters required by that implementation.
+    /// Classification never changes which candidate an operation selects.</remarks>
+    public bool IsFederationResolvable(AdvertisementSelectionOptions options,
+        Func<CatalogAdvertisement, bool>? validateExtension = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (XregUrl is not null && options.SupportedProfiles.Contains("http")) { return true; }
+        foreach (var candidate in Advertisements)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!options.SupportedProfiles.Contains(candidate.Name)) { continue; }
+            if (candidate.Name is not ("http" or "git" or "oci" or "file" or "opcua" or "mqtt"))
+            {
+                if (validateExtension?.Invoke(candidate) == true) { return true; }
+                continue;
+            }
+            try { candidate.ValidateBinding(); }
+            catch (FederationException failure) when (failure.Code is FederationErrorCode.InvalidPackage or
+                FederationErrorCode.UnsupportedOperation or FederationErrorCode.PolicyDenied)
+            {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
     /// <summary>Selects one candidate. A selected error never retries another candidate.</summary>
     public CatalogAdvertisement Select(AdvertisementSelectionOptions options) => Select(options, CancellationToken.None);
 
@@ -209,6 +234,11 @@ public sealed class CatalogDescription
     {
         ArgumentNullException.ThrowIfNull(options);
         cancellationToken.ThrowIfCancellationRequested();
+        if (RegistryUri is { } declared && options.ExpectedRegistryUri is { } expected && declared != expected)
+        {
+            throw new FederationException(FederationErrorCode.IntegrityError,
+                "The description and caller identify different Registries.");
+        }
         var candidates = Advertisements.ToList();
         if (XregUrl is not null)
         {
@@ -232,7 +262,8 @@ public sealed class CatalogDescription
             {
                 continue;
             }
-            var access = options.AccessPolicy?.Invoke(candidate) ?? AdvertisementAccess.Allow;
+            var access = options.AccessPolicy?.Invoke(candidate) ??
+                (candidate.Via is null ? AdvertisementAccess.Allow : AdvertisementAccess.Deny);
             cancellationToken.ThrowIfCancellationRequested();
             if (access is AdvertisementAccess.Deny or AdvertisementAccess.Exclude)
             {

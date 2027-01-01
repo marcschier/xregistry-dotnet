@@ -9,6 +9,25 @@ namespace XRegistry.Core.Tests;
 public class RegistryConstraintTests
 {
     [Test]
+    [Arguments("""["red","blue"]""")]
+    [Arguments("""["blue","red","red"]""")]
+    public async Task StrictResourceEnumRequiresAProperSubsetEvenWithRepeatedValues(string values)
+    {
+        const string model = """
+            {"groups":{"gs":{"singular":"g","constraints":{"rs.color":{"enum":VALUES}},
+              "resources":{"rs":{"singular":"r","attributes":{"color":{
+                "type":"string","enum":["red","blue"],"strict":true}}}}}}}
+            """;
+        var input = model.Replace("VALUES", values, StringComparison.Ordinal);
+        var error = TestErrors.Capture(() => RegistryModel.Compile(RegistryJson.Parse(input)));
+        await Assert.That(error.Code).IsEqualTo("model_error");
+        await Assert.That(error.Path).IsEqualTo("/groups/gs/constraints/rs.color/enum");
+        var advisory = RegistryModel.Compile(RegistryJson.Parse(input.Replace("true", "false", StringComparison.Ordinal)));
+        await Assert.That(advisory.Groups["gs"].Constraints["rs.color"].EnumValues[0].GetString())
+            .IsEqualTo(RegistryJson.Parse(values).RootElement[0].GetString());
+    }
+
+    [Test]
     [Arguments("""{"groups":{"gs":{"singular":"g","constraints":{"rs.values":{}},"resources":{"rs":{"singular":"r","attributes":{"values":{"type":"array","item":{"type":"string"}}}}}}}}""", "/groups/gs/constraints/rs.values")]
     [Arguments("""{"groups":{"gs":{"singular":"g","constraints":{"rs.values.key":{}},"resources":{"rs":{"singular":"r","attributes":{"values":{"type":"map","item":{"type":"string"}}}}}}}}""", "/groups/gs/constraints/rs.values.key")]
     [Arguments("""{"groups":{"gs":{"singular":"g","constraints":{"rs.extra":{}},"resources":{"rs":{"singular":"r","attributes":{"*":"string"}}}}}}""", "/groups/gs/constraints/rs.extra")]

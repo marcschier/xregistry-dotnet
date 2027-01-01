@@ -1,7 +1,6 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -9,54 +8,36 @@ namespace XRegistry.Models;
 
 public static partial class RegistryDomainRules
 {
+    private static string[] MessageTextFields(string? protocol) =>
+        HttpProtocolSemantics.IsHttp(protocol) ? ["path", "method", "status"] :
+            AsciiCase.ToUpper(protocol) switch
+            {
+                "MQTT/3.1.1" => ["topic_name"],
+                "MQTT/5.0" => ["topic_name", "response_topic", "content_type", "correlation_data"],
+                "KAFKA" => ["topic", "key"],
+                "NATS" => ["subject", "reply-to"],
+                _ => []
+            };
+
     private static void ValidateMessageProtocol(JsonElement message, CancellationToken cancellationToken)
     {
-        foreach (var (declaration, path) in MessageDeclarations(message))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (declaration.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.String)
-            {
-                _ = TemplateLiteral(value.GetString()!, At(path, "value"),
-                    SelectorIs(declaration, "type", "uritemplate"));
-            }
-        }
-
         if (!TryObject(message, "protocoloptions", out var options))
         {
             return;
         }
 
         var protocol = OptionalText(message, "protocol", "/protocol");
-        string[] textFields = HttpProtocolSemantics.IsHttp(protocol) ? ["path", "method", "status"] :
-            AsciiCase.ToUpper(protocol) switch
-            {
-                "MQTT/3.1.1" => ["topic_name"],
-                "MQTT/5.0" => ["topic_name", "response_topic", "content_type"],
-                "KAFKA" => ["topic", "key"],
-                "NATS" => ["subject", "reply-to"],
-                _ => []
-            };
-        foreach (var name in textFields)
+        foreach (var name in MessageTextFields(protocol))
         {
-            _ = OptionalText(options, name, At("/protocoloptions", name), nonempty: false);
-        }
-        string[] fields = HttpProtocolSemantics.IsHttp(protocol) ? ["headers", "path", "method", "status"] :
-            AsciiCase.ToUpper(protocol) switch
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = At("/protocoloptions", name);
+            if (OptionalText(options, name, path, nonempty: false) is { } value)
             {
-                "AMQP/1.0" => ["properties", "application-properties", "message-annotations", "delivery-annotations", "header", "footer"],
-                "MQTT/3.1.1" => ["topic_name"],
-                "MQTT/5.0" => ["topic_name", "response_topic", "content_type", "user_properties"],
-                "KAFKA" => ["topic", "key", "headers"],
-                "NATS" => ["subject", "reply-to", "headers"],
-                _ => []
-            };
-        foreach (var name in fields)
-        {
-            if (options.TryGetProperty(name, out var value))
-            {
-                ValidateTemplateValues(value, "/protocoloptions/" + name,
-                    name is "path" or "topic_name" or "response_topic" or "subject" or "reply-to" or "topic" or "key",
-                    cancellationToken);
+                _ = TemplateLiteral(value, path, true);
+                if (name == "path" && !UriSyntax.IsTemplate(value))
+                {
+                    throw Invalid("The HTTP path must be a URI template.", path);
+                }
             }
         }
 
@@ -84,7 +65,7 @@ public static partial class RegistryDomainRules
         }
         if (SelectorIs(message, "protocol", "MQTT/5.0"))
         {
-            ProtocolBinary(options, "correlation_data");
+            ProtocolBinary(options, "correlation_data", "correlation_data_binary");
         }
         if (SelectorIs(message, "protocol", "KAFKA"))
         {
@@ -93,53 +74,21 @@ public static partial class RegistryDomainRules
             {
                 throw Invalid("The Kafka partition declaration must be an integer.", "/protocoloptions/partition");
             }
-            ProtocolBinary(options, "key_base64");
+            if (Present(options, "key_base64"))
+            {
+                throw Invalid("The binary Kafka key must use key_binary.", "/protocoloptions/key_base64");
+            }
+            ProtocolBinary(options, "key", "key_binary");
         }
 
         if (SelectorIs(message, "protocol", "HTTP"))
         {
-            if (Present(options, "query"))
-            {
-                var query = options.GetProperty("query");
-                if (query.ValueKind != JsonValueKind.Array)
-                {
-                    throw Invalid("HTTP query declarations must be an array of name and value objects.", "/protocoloptions/query");
-                }
-                var index = 0;
-                foreach (var parameter in query.EnumerateArray())
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var path = "/protocoloptions/query/" + index.ToString(CultureInfo.InvariantCulture);
-                    if (parameter.ValueKind != JsonValueKind.Object)
-                    {
-                        throw Invalid("An HTTP query declaration must be an object.", path);
-                    }
-                    if (!parameter.TryGetProperty("name", out var parameterName) ||
-                        parameterName.ValueKind != JsonValueKind.String || parameterName.GetString()!.Length == 0)
-                    {
-                        throw Invalid("An HTTP query declaration requires a nonempty name.", path + "/name");
-                    }
-                    _ = TemplateLiteral(parameterName.GetString()!, path + "/name", false);
-                    if (OptionalText(parameter, "value", path + "/value", nonempty: false) is { } parameterValue)
-                    {
-                        _ = TemplateLiteral(parameterValue, path + "/value", false);
-                    }
-                    _ = OptionalText(parameter, "description", path + "/description");
-                    if (parameter.TryGetProperty("required", out var requiredFlag) &&
-                        requiredFlag.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
-                    {
-                        throw Invalid("The HTTP query declaration's required flag must be boolean.", path + "/required");
-                    }
-                    index++;
-                }
-            }
             if (OptionalText(options, "status", "/protocoloptions/status", nonempty: false) is { } status)
             {
                 if (Present(options, "method"))
                 {
                     throw Invalid("HTTP method and status declarations are mutually exclusive.", "/protocoloptions/status");
                 }
-                _ = TemplateLiteral(status, "/protocoloptions/status", true);
                 if (!status.Contains('{', StringComparison.Ordinal) &&
                     (status.Length != 3 || status[0] is < '1' or > '5' ||
                         !char.IsAsciiDigit(status[1]) || !char.IsAsciiDigit(status[2])))
@@ -152,25 +101,6 @@ public static partial class RegistryDomainRules
             {
                 ValidateHttpToken(method, "/protocoloptions/method");
             }
-            if (options.TryGetProperty("headers", out var headers) && headers.ValueKind == JsonValueKind.Array)
-            {
-                var index = 0;
-                foreach (var header in headers.EnumerateArray())
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var path = "/protocoloptions/headers/" + index.ToString(CultureInfo.InvariantCulture) + "/name";
-                    if (header.ValueKind == JsonValueKind.Object &&
-                        OptionalText(header, "name", path, nonempty: false) is { } name)
-                    {
-                        ValidateHttpToken(name, path);
-                    }
-                    index++;
-                }
-            }
-        }
-        else if (SelectorIs(message, "protocol", "KAFKA") && Present(options, "key") && Present(options, "key_base64"))
-        {
-            throw Invalid("Kafka key and key_base64 are mutually exclusive.", "/protocoloptions/key_base64");
         }
     }
 
@@ -191,45 +121,16 @@ public static partial class RegistryDomainRules
         }
     }
 
-    private static void ProtocolBinary(JsonElement options, string name)
+    private static void ProtocolBinary(JsonElement options, string textName, string name)
     {
+        if (Present(options, textName) && Present(options, name))
+        {
+            throw Invalid("The text and binary representations are mutually exclusive.", At("/protocoloptions", name));
+        }
         if (options.TryGetProperty(name, out var value) &&
-            (value.ValueKind != JsonValueKind.String || !Base64(value.GetString()!)))
+            (value.ValueKind != JsonValueKind.String || !ScalarValues.IsCanonicalBase64(value.GetString()!)))
         {
             throw Invalid("The binary protocol declaration must be a canonical base64 string.", At("/protocoloptions", name));
-        }
-    }
-
-    private static void ValidateTemplateValues(JsonElement value, string path, bool strict, CancellationToken cancellationToken)
-    {
-        var pending = new Stack<(JsonElement Value, string Path, bool Strict)>();
-        pending.Push((value, path, strict));
-        while (pending.TryPop(out var next))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (next.Value.ValueKind == JsonValueKind.String)
-            {
-                _ = TemplateLiteral(next.Value.GetString()!, next.Path, next.Strict);
-            }
-            else if (next.Value.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var property in next.Value.EnumerateObject())
-                {
-                    if (property.Name is not ("description" or "specurl" or "type" or "required"))
-                    {
-                        pending.Push((property.Value, At(next.Path, property.Name), false));
-                    }
-                }
-            }
-            else if (next.Value.ValueKind == JsonValueKind.Array)
-            {
-                var index = 0;
-                foreach (var item in next.Value.EnumerateArray())
-                {
-                    pending.Push((item, At(next.Path, index.ToString(CultureInfo.InvariantCulture)), false));
-                    index++;
-                }
-            }
         }
     }
 

@@ -42,7 +42,7 @@ public class BridgeRepresentationTests
         await Assert.That(api.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
         await Assert.That(api.GetProperty("formatvalidatedreason").GetString()).IsEqualTo("Captured format was not checked.");
         await Assert.That(api.GetProperty("compatibilityvalidatedreason").GetString()).IsEqualTo("Captured compatibility was not checked.");
-        using var docResponse = await client.GetAsync(path + "?doc");
+        using var docResponse = await client.GetAsync(path[..^8] + "$doc");
         await Assert.That(docResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var doc = await BridgeFixture.Json(docResponse);
         await Assert.That(doc.TryGetProperty("formatvalidated", out _)).IsFalse();
@@ -61,19 +61,19 @@ public class BridgeRepresentationTests
     [Arguments(true, "", "")]
     [Arguments(false, "?inline=*", "")]
     [Arguments(true, "?inline=*", "")]
-    [Arguments(false, "?doc", "")]
-    [Arguments(true, "?doc&inline=*", "")]
+    [Arguments(false, "$doc", "")]
+    [Arguments(true, "$doc?inline=*", "")]
     [Arguments(false, "?inline=model", "model")]
     [Arguments(true, "?inline=modelsource", "modelsource")]
     [Arguments(false, "?inline=capabilities", "capabilities")]
     [Arguments(true, "?inline=model,modelsource,capabilities", "model,modelsource,capabilities")]
-    [Arguments(false, "?doc&inline=model,modelsource,capabilities", "model,modelsource,capabilities")]
+    [Arguments(false, "$doc?inline=model,modelsource,capabilities", "model,modelsource,capabilities")]
     public async Task BridgeRootInlineIsExplicitAndDoesNotAddSourceRequests(bool producerOwned, string query, string expected)
     {
         var source = new ControlledSource("one", "v1", ["a"]) { Producer = producerOwned };
         await using var app = await BridgeFixture.StartAsync([source.Registration()]);
         using var client = BridgeFixture.Client(app);
-        using var response = await client.GetAsync("/registry" + query);
+        using var response = await client.GetAsync("/registry/" + query);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var root = await BridgeFixture.Json(response);
         await Assert.That(root.EnumerateObject().Select(static property => property.Name)
@@ -95,7 +95,7 @@ public class BridgeRepresentationTests
             await Assert.That(capabilities.GetProperty("available").GetProperty("entities").GetProperty("mutable").GetBoolean()).IsFalse();
         }
         await Assert.That(source.Reads.Any(static read => read.Target is "/model" or "/modelsource" or "/capabilities")).IsFalse();
-        if (query is "" or "?doc" || expected.Length != 0)
+        if (query is "" or "$doc" || expected.Length != 0)
         {
             await Assert.That(source.Reads.Select(static read => read.Operation + ":" + read.Target).ToArray())
                 .IsEquivalentTo(producerOwned ? ["Entity:/"] : ["Entity:/", "Collection:/dirs"], StringComparer.Ordinal);
@@ -109,12 +109,12 @@ public class BridgeRepresentationTests
     [Arguments("resolved", "?binary", false)]
     [Arguments("resolved", "?inline=meta", true)]
     [Arguments("resolved", "?inline=*", true)]
-    [Arguments("resolved", "?doc", true)]
+    [Arguments("resolved", "$doc", true)]
     [Arguments("missing", "", true)]
     [Arguments("missing", "?inline=meta", true)]
-    [Arguments("missing", "?doc", true)]
+    [Arguments("missing", "$doc", true)]
     [Arguments("second", "", true)]
-    [Arguments("second", "?doc&inline=*", true)]
+    [Arguments("second", "$doc?inline=*", true)]
     public async Task BridgeAliasInlinePreservesTheDanglingIdentityException(string state, string query, bool hasMeta)
     {
         var target = state switch
@@ -127,7 +127,7 @@ public class BridgeRepresentationTests
             new Dictionary<string, string> { ["alias"] = target, ["second"] = "/dirs/g/files/real" });
         await using var app = await BridgeFixture.StartAsync([source.Registration()]);
         using var client = BridgeFixture.Client(app);
-        using var response = await client.GetAsync("/registry/dirs/g/files/alias$details" + query);
+        using var response = await client.GetAsync("/registry/dirs/g/files/alias" + (query.StartsWith('$') ? "" : "$details") + query);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var value = await BridgeFixture.Json(response);
         await Assert.That(value.GetProperty("fileid").GetString()).IsEqualTo("alias");
@@ -176,7 +176,7 @@ public class BridgeRepresentationTests
         await Assert.That(metadata.GetProperty("versionid").GetString()).IsEqualTo("v1");
         await Assert.That(metadata.GetProperty("fileid").GetString()).IsEqualTo("alias");
         await Assert.That(metadata.TryGetProperty("meta", out _)).IsFalse();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync();
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 

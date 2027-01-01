@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.Oci;
@@ -15,6 +16,75 @@ namespace XRegistry.Oci.Tests;
 
 public class OciDistributionTests
 {
+    [Test]
+    [Arguments(false, null, FederationErrorCode.IntegrityError)]
+    [Arguments(true, null, FederationErrorCode.IntegrityError)]
+    [Arguments(false, "urn:test:registry", FederationErrorCode.IntegrityError)]
+    [Arguments(true, "urn:test:registry", FederationErrorCode.IntegrityError)]
+    [Arguments(false, "relative", FederationErrorCode.InvalidPackage)]
+    [Arguments(true, "relative", FederationErrorCode.InvalidPackage)]
+    [Arguments(false, "urn:test:Registry#fragment", FederationErrorCode.InvalidPackage)]
+    [Arguments(true, "urn:test:Registry#fragment", FederationErrorCode.InvalidPackage)]
+    [Arguments(false, "urn:test:Registry", null)]
+    [Arguments(true, "urn:test:Registry", null)]
+    public async Task ExpectedRegistryIdentityIsCheckedBeforeOpeningAnyChild(
+        bool distribution, string? reported, FederationErrorCode? expected)
+    {
+        const string identity = "urn:test:Registry";
+        var tree = MemoryLayout.Load();
+        GraphFixture.Record(tree, "/", record =>
+        {
+            var entity = record["entity"]!.AsObject();
+            var source = record["modelresolved"]!;
+            source["attributes"] ??= new JsonObject();
+            source["attributes"]!["registryuri"] = "uri";
+            entity["modelsource"]!["attributes"] = source["attributes"]!.DeepClone();
+            entity["model"] = JsonNode.Parse(RegistryModel.Compile(RegistryJson.Parse(source.ToJsonString()))
+                .EffectiveModel.RootElement.GetRawText());
+            if (reported is null) { entity.Remove("registryuri"); }
+            else { entity["registryuri"] = reported; }
+        });
+        var root = JsonNode.Parse(tree.Files["index.json"])!["manifests"]!.AsArray().Single(item =>
+            item!["annotations"]!["org.opencontainers.image.ref.name"]!.GetValue<string>() == "offline")!;
+        var digest = root["digest"]!.GetValue<string>();
+        using var handler = new DistributionHandler(tree) { TagDigest = digest };
+        using var http = new HttpClient(handler);
+        var repository = OciRepository.Parse("oci://registry.example.org/team/catalog");
+        using var transport = new OciDistributionClient(repository, http, new RegistryHttpConnectionPolicy(repository.Origin));
+        ValueTask<OciSnapshot> Open() => distribution ? OciSnapshot.OpenAsync(transport, "release")
+            : OciSnapshot.OpenLayoutAsync(tree, "offline");
+        int Reads() => distribution ? handler.Requests.Count : tree.Reads.Count;
+        var bootstrap = distribution ? 3 : 5;
+        if (expected == FederationErrorCode.InvalidPackage)
+        {
+            await Check.Error(() => Open().AsTask(), FederationErrorCode.InvalidPackage);
+            await Assert.That(Reads()).IsEqualTo(bootstrap);
+            return;
+        }
+        await using var snapshot = await Open();
+        await Assert.That(snapshot.RootDigest).IsEqualTo(digest);
+        await Assert.That(snapshot.Context.RegistryUri).IsEqualTo(reported);
+        await Assert.That(Reads()).IsEqualTo(bootstrap);
+        var request = new FederationReadRequest(FederationOperation.Entity, OciDocumentTests.Sample + "/versions/v2",
+            expectedRegistryUri: identity);
+        IFederationReadSource shared = snapshot;
+        if (expected is { } code)
+        {
+            await Check.Error(() => snapshot.ReadAsync(request).AsTask(), code);
+            await Check.Error(() => shared.ReadAsync(request).AsTask(), code);
+            await Assert.That(Reads()).IsEqualTo(bootstrap);
+        }
+        else
+        {
+            var version = await shared.ReadAsync(request);
+            await Assert.That(version.SelectedXid).IsEqualTo(request.Target);
+            await Assert.That(version.Metadata.GetProperty("entity").GetProperty("versionid").GetString()).IsEqualTo("v2");
+            await Assert.That(Reads()).IsGreaterThan(bootstrap);
+            await Assert.That((distribution ? handler.Requests : tree.Reads).Any(path =>
+                path.EndsWith("e562cc019db9f5cb554d77b7cdd6b0e0640c1fd7a045e36b1b164879a24ac87d", StringComparison.Ordinal))).IsFalse();
+        }
+    }
+
     [Test]
     public async Task DistributionUsesManifestAndBlobRoutesAndPinsTagOnce()
     {
@@ -137,6 +207,12 @@ public class OciDistributionTests
     [Test]
     public async Task AdvertisementUsesExactRepositoryAndReferenceGrammarAndRejectsUnknownParameters()
     {
+        await Check.Error(() => Task.FromResult(OciRepository.ParseProfile("""
+            {"binding":"git","endpoint":"https://registry.example.org/team/repo","parameters":{"reference":"main"}}
+            """u8.ToArray())), FederationErrorCode.UnsupportedBinding);
+        await Check.Error(() => Task.FromResult(OciRepository.ParseProfile("""
+            {"binding":"oci","endpoint":"oci://registry.example.org/team/repo","parameters":{}}
+            """u8.ToArray())), FederationErrorCode.InvalidPackage);
         var profile = OciRepository.ParseProfile("""
             {"binding":"oci","endpoint":"oci://registry.example.org:5443/team/a__b/c--d","parameters":{"reference":"_release.1"}}
             """u8.ToArray());

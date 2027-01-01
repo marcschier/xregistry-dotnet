@@ -26,13 +26,20 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
         {
             throw Error("invalid_attribute", "", "An Endpoint definition must be an object.");
         }
-        if (arguments is not null && arguments.RootElement.ValueKind != JsonValueKind.Object)
-        {
-            throw Error("invalid_template_arguments", "", "Template arguments must be an object.");
-        }
-        var expansion = new EndpointTemplateExpansion(options, EndpointDefinitionSemantics.Protocol(authored.RootElement), true, cancellationToken);
+        var expansion = Create(arguments, options, EndpointDefinitionSemantics.Protocol(authored.RootElement), cancellationToken);
+        return RegistryJson.Create(writer => expansion.Write(writer, authored.RootElement, "", false, 0), options.JsonLimits);
+    }
+
+    internal static EndpointTemplateExpansion Create(RegistryJson? arguments, EndpointTemplateOptions options,
+        string? protocol, CancellationToken cancellationToken)
+    {
+        var expansion = new EndpointTemplateExpansion(options, protocol, true, cancellationToken);
         if (arguments is not null)
         {
+            if (arguments.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw Error("invalid_template_arguments", "", "Template arguments must be an object.");
+            }
             foreach (var binding in arguments.RootElement.EnumerateObject())
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -43,7 +50,7 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
                 expansion._bindings.Add(binding.Name, binding.Value);
             }
         }
-        return RegistryJson.Create(writer => expansion.Write(writer, authored.RootElement, "", false, 0), options.JsonLimits);
+        return expansion;
     }
 
     internal static void ValidateAuthored(RegistryJson authored, EndpointTemplateOptions options, CancellationToken cancellationToken)
@@ -109,7 +116,7 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
         }
     }
 
-    private string Expand(string value, string path, bool uri = false)
+    internal string Expand(string value, string path, bool uri = false, bool raw = false)
     {
         if (!resolving && Encoding.UTF8.GetByteCount(value) > options.MaxExpandedStringBytes)
         {
@@ -178,7 +185,12 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
                 throw Error("invalid_template_arguments", path, "A Level-1 variable must have a string value.");
             }
             CountOccurrence(path);
-            if (!_encoded.TryGetValue(name, out var encoded))
+            string? encoded;
+            if (raw || protocol is "MQTT/3.1.1" or "MQTT/5.0" && path == "/protocoloptions/topic")
+            {
+                encoded = argument.GetString()!;
+            }
+            else if (!_encoded.TryGetValue(name, out encoded))
             {
                 var text = argument.GetString()!;
                 var bytes = 0L;
@@ -199,11 +211,12 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
                 encoded = Uri.EscapeDataString(text);
                 _encoded.Add(name, encoded);
             }
-            if (encoded.Length > options.MaxExpansionBytes - _expansionBytes)
+            var encodedBytes = Encoding.UTF8.GetByteCount(encoded);
+            if (encodedBytes > options.MaxExpansionBytes - _expansionBytes)
             {
                 throw Error("template_expansion_byte_limit", path, "Substitutions exceed their aggregate byte budget.");
             }
-            _expansionBytes += encoded.Length;
+            _expansionBytes += encodedBytes;
             if (result is not null)
             {
                 Append(result, encoded, path, ref resultBytes);

@@ -44,16 +44,16 @@ public class BuiltInRegistryModelsTests
     [Test]
     [Arguments(RegistryModelKind.Core, "00f9342b7ef4f65fcf3859632c909dacd3cb7f6d8b8c019e03ea1936cc307e6e")]
     [Arguments(RegistryModelKind.Endpoint, "9533a1720ec2da0b74b8f0bdb9df32057fc59b257aabb46f6aaae6535fc814e7")]
-    [Arguments(RegistryModelKind.Message, "9b6965ea3e9276a52c9107f32db1add5cbc5e4e7b5dd19b3f31fb17f418b7a29")]
+    [Arguments(RegistryModelKind.Message, "35a1760625b355e24b5729a72135170cae25b2cec805d5e1346c758b5d304819")]
     [Arguments(RegistryModelKind.Schema, "b2e7efd1a89512c6a0a9731c6e868ce1785ec1923d0348527667d8e191e484f7")]
     [Arguments(RegistryModelKind.CloudEvents, "8000babf16b868ff97144b534b0639a68d408285c9ced823e5d5c3414eff08f7")]
-    [Arguments(RegistryModelKind.Registry, "47bafa8618545f0f5bfb80f234117fed66f3008dddd11102c3cc406f46052b74")]
-    [Arguments(RegistryModelKind.OpenUsd, "bd2209ff833d3016809eb699330c5ebf798f610925a583796998427eff7a242d")]
-    [Arguments(RegistryModelKind.Api, "11c5b5b1c76f5671c67a5d199aea7fe1ef12c156c5c63081791d250a4f7c736c")]
-    [Arguments(RegistryModelKind.Publication, "f287f3c0972e5fda9a8e3c5e8a727ecc43c536f254795cf6a6433a4d69e6d134")]
-    [Arguments(RegistryModelKind.Wot, "5a1cd2f60e8b54dd7151d6be25d033701a251780c14468711227b2e69a86d832")]
+    [Arguments(RegistryModelKind.Registry, "63ce770398d37d57aa2d36ff13d07da03f4f1166a428655eba7edaea01998b13")]
+    [Arguments(RegistryModelKind.OpenUsd, "22e4e169adc5b07e30a027410d0386f89175694936b7a102dd14af848f6432ca")]
+    [Arguments(RegistryModelKind.Api, "d447c25150027e9e97185451c29d5fc2328507364b4b74f8ebceb8fa96d54d15")]
+    [Arguments(RegistryModelKind.Publication, "944b1406b40b59a17e76cfedaf443b6b6320aeacfd496eb4103ffe590a29d488")]
+    [Arguments(RegistryModelKind.Wot, "9e2a4040ff57358574d903e8170f5f1ef1d621ef19fca05585df45a09d41a443")]
     [Arguments(RegistryModelKind.Media, "f8a0fa6cbd975f4c38ee211d291d5b64416bccc4d9a7242eaf4f9da34367cfa8")]
-    [Arguments(RegistryModelKind.Descriptor, "9b2ec552922a3219c749caeed575882ab9585c937b5110d6008f5864085b7bf5")]
+    [Arguments(RegistryModelKind.Descriptor, "f5f90cba27adc5290e5f9c3dfe4b27e4ffbc9d6b5aada3419fbece01d48a7146")]
     public async Task SourceBytesMatchIndependentBaselineOrCorrectionDigest(RegistryModelKind kind, string expected)
     {
         using var source = BuiltInRegistryModels.OpenSource(kind);
@@ -130,6 +130,15 @@ public class BuiltInRegistryModelsTests
         await Assert.That(resources["objects"].SetVersionId).IsTrue();
         await Assert.That(resources["snapshots"].SetVersionId).IsTrue();
         await Assert.That(resources["snapshots"].Attributes["contenttype"].Required).IsTrue();
+    }
+
+    [Test]
+    public async Task CompositeKeepsTheWoTProfileAndSharesTheOpenUsdResourceType()
+    {
+        var model = BuiltInRegistryModels.CompileAllForServer();
+        await Assert.That(model.Attributes["wotversionprofile"].DefaultValue.GetString()).IsEqualTo("semver");
+        await Assert.That(ReferenceEquals(model.Groups["usdassetgroups"].Resources["usdassets"],
+            model.Groups["usdschemaplugingroups"].Resources["usdassets"])).IsTrue();
     }
 
     [Test]
@@ -240,7 +249,21 @@ public class BuiltInRegistryModelsTests
         await Assert.That(message.Attributes["headers"].Item!.Type).IsEqualTo(RegistryValueType.Any);
         await Assert.That(message.Attributes["path"].Type).IsEqualTo(RegistryValueType.UriTemplate);
         await Assert.That(message.Attributes["method"].Type).IsEqualTo(RegistryValueType.String);
-        await Assert.That(message.Attributes["status"].Type).IsEqualTo(RegistryValueType.String);
+        await Assert.That(message.Attributes["status"].Type).IsEqualTo(RegistryValueType.StringTemplate);
+    }
+
+    [Test]
+    public async Task MessageBinaryAlternativesAndOrderedKafkaDeclarationsCompile()
+    {
+        var protocols = BuiltInRegistryModels.Compile(RegistryModelKind.Message)
+            .Groups["messagegroups"].Resources["messages"].Attributes["protocol"].IfValues;
+        var kafka = protocols["KAFKA"]["protocoloptions"].Attributes;
+        await Assert.That(kafka["headers"].Type).IsEqualTo(RegistryValueType.Array);
+        await Assert.That(kafka["headers"].Item!.Type).IsEqualTo(RegistryValueType.Any);
+        await Assert.That(kafka["key_binary"].Type).IsEqualTo(RegistryValueType.Binary);
+        await Assert.That(kafka.ContainsKey("key_base64")).IsFalse();
+        await Assert.That(protocols["MQTT/5.0"]["protocoloptions"].Attributes["correlation_data_binary"].Type)
+            .IsEqualTo(RegistryValueType.Binary);
     }
 
     [Test]

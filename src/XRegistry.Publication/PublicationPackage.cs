@@ -111,7 +111,7 @@ public sealed class PublicationPackage
                 PublicationJson.RequireProperty(value, "reference", path));
             if (!references.Add(PublicationReferenceComparer.GetReferenceIdentityKey(reference)))
             {
-                throw PublicationJson.Error("duplicate_reference", path + "/reference",
+                throw PublicationJson.Error("invalid_package", path + "/reference",
                     "A package cannot contain equivalent Version references more than once.");
             }
 
@@ -285,12 +285,19 @@ public sealed class PublicationPackage
         cancellationToken.ThrowIfCancellationRequested();
         CheckObjectCount(Objects.Count, maxObjects);
 
-        if (maxPathDepth != int.MaxValue)
+        HashSet<string>? spellings = OperatingSystem.IsWindows() ? new(PathComparer) : null;
+        foreach (var item in Objects)
         {
-            foreach (var item in Objects)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (maxPathDepth != int.MaxValue)
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 CheckPathDepth(item.Path, maxPathDepth);
+            }
+            if (spellings is not null && !spellings.Add(item.Path) &&
+                spellings.TryGetValue(item.Path, out var previous) && previous != item.Path)
+            {
+                throw PublicationJson.Error("invalid_package", item.Path,
+                    "Distinct package paths are ambiguous on this host.");
             }
         }
 
@@ -310,7 +317,7 @@ public sealed class PublicationPackage
         reader.CheckJsonDescriptorSize(Context.Snapshot, jsonLimits);
         var manifestBytes = await RetainAsync(Context.Snapshot).ConfigureAwait(false);
         var manifest = PublicationManifest.ParseOwned(manifestBytes, jsonLimits);
-        Context.ValidateAgainstManifest(manifest);
+        Context.ValidateMaterializedView(manifest);
         reader.RequireRequestedProfile(manifest);
         reader.RequireSupportedCaptureAndExtensions(manifest);
         reader.PreflightRequiredExtensions(manifest, cancellationToken);

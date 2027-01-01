@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
@@ -11,16 +12,87 @@ namespace XRegistry.Federation;
 
 public sealed partial class HttpFederationReadSource
 {
+    private ReadOnlyCollection<string> CaptureVersionXids(FederationReadRequest request, FederationReadResult result,
+        CancellationToken token)
+    {
+        if (request.Operation is FederationOperation.Model or FederationOperation.Capabilities) { return ReadOnlyCollection<string>.Empty; }
+        if (request.Operation == FederationOperation.Document) { return Array.AsReadOnly(new[] { result.SelectedXid }); }
+
+        var versions = new List<string>();
+        if (request.Operation == FederationOperation.Collection && request.Selector is null)
+        {
+            VisitMembers(result.Metadata.GetProperty("entities"), request.Parts);
+        }
+        else
+        {
+            Visit(result.Metadata.GetProperty("entity"), FederationSyntax.Xid(result.SelectedXid));
+        }
+        return versions.AsReadOnly();
+
+        void VisitMembers(JsonElement members, string[] collection)
+        {
+            foreach (var member in members.EnumerateObject())
+            {
+                token.ThrowIfCancellationRequested();
+                _budget.ChargeWork();
+                Visit(member.Value, [.. collection, member.Name]);
+            }
+        }
+
+        void Visit(JsonElement entity, string[] path)
+        {
+            FederationJson.RequireObject(entity);
+            if (path.Length == 6)
+            {
+                Add(path);
+                return;
+            }
+            if (path.Length == 4 && request.Representation == FederationRepresentation.ApiView &&
+                entity.TryGetProperty("versionid", out var projected))
+            {
+                var id = ReadDefaultVersionId(projected);
+                if (!entity.TryGetProperty("versions", out var included) || included.ValueKind != JsonValueKind.Object ||
+                    !included.TryGetProperty(id, out _))
+                {
+                    Add([.. path, "versions", id]);
+                }
+            }
+            foreach (var collection in DocumentViewNavigation.Collections(Model, path))
+            {
+                token.ThrowIfCancellationRequested();
+                _budget.ChargeWork();
+                if (entity.TryGetProperty(collection, out var children) && children.ValueKind == JsonValueKind.Object)
+                {
+                    VisitMembers(children, [.. path, collection]);
+                }
+            }
+        }
+
+        void Add(string[] path)
+        {
+            if (!FederationSyntax.Id(path[^1]) || path[^1] is "null" or "request")
+            {
+                throw FederationJson.Invalid("A captured Version requires a valid Version ID.");
+            }
+            foreach (var segment in path) { _budget.ChargeWork(segment.Length); }
+            versions.Add("/" + WirePath(path));
+        }
+    }
+
     private async ValueTask<FederationReadResult> EntityAsync(FederationReadRequest request, CancellationToken token,
         Action<CancellationToken>? checkReadPolicy = null)
     {
         ValidateType(request.Parts);
         var path = WirePath(request.Parts);
-        if (request.Parts.Length is 4 or 6 && DocumentTreeFormat.Resource(Model, request.Parts).HasDocument)
+        if (request.Representation == FederationRepresentation.DocumentView)
+        {
+            path += "$doc";
+        }
+        else if (request.Parts.Length is 4 or 6 && DocumentTreeFormat.Resource(Model, request.Parts).HasDocument)
         {
             path += "$details";
         }
-        var entity = await MetadataAsync(path, request.Target, ViewQuery(request.Representation), token, checkReadPolicy)
+        var entity = await MetadataAsync(path, request.Target, null, token, checkReadPolicy)
             .ConfigureAwait(false);
         return FromJson(request.Target, new JsonObject
         {
@@ -30,11 +102,11 @@ public sealed partial class HttpFederationReadSource
     }
 
     private async ValueTask<FederationReadResult> CollectionAsync(FederationReadRequest request, CancellationToken token,
-        Action<CancellationToken>? checkReadPolicy = null)
+        Action<CancellationToken>? checkReadPolicy = null, string? wotId = null)
     {
         ValidateType(request.Parts);
-        var query = ViewQuery(request.Representation);
         var path = WirePath(request.Parts);
+        if (request.Representation == FederationRepresentation.DocumentView) { path += "$doc"; }
         var records = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var memberPages = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         ulong? count = null;
@@ -44,7 +116,8 @@ public sealed partial class HttpFederationReadSource
         ulong? lastOffset = null;
         var nextHasOffset = false;
         checkReadPolicy?.Invoke(token);
-        XRegistryHttpResponse? pending = await SendAsync(path, request.Target, query, token).ConfigureAwait(false);
+        XRegistryHttpResponse? pending = await SendAsync(path, request.Target,
+            wotId is null ? null : [new("filter", "wotid=" + wotId)], token).ConfigureAwait(false);
         var visited = new HashSet<string>(StringComparer.Ordinal) { pending.RequestUri.AbsoluteUri };
         var pageNumber = 0;
         try
@@ -53,24 +126,15 @@ public sealed partial class HttpFederationReadSource
             {
                 var pageResponse = pending;
                 pending = null;
+                pageNumber++;
                 using var response = await CompleteReadRouteAsync(pageResponse, request.Target, visited,
-                    establishedCapture: pageNumber++ > 0, allowSeeOther: true, token, checkReadPolicy).ConfigureAwait(false);
+                    allowSeeOther: true, token, checkReadPolicy).ConfigureAwait(false);
                 checkReadPolicy?.Invoke(token);
                 if ((int)response.StatusCode is < 200 or >= 300 || response.StatusCode == HttpStatusCode.PartialContent)
                 {
-                    var error = await FailureAsync(response, token, checkReadPolicy).ConfigureAwait(false);
-                    throw pageNumber > 1 && error.Code is not (FederationErrorCode.PolicyDenied or FederationErrorCode.UnsupportedVersion)
-                        ? new FederationException(FederationErrorCode.InconsistentSnapshot,
-                            "A later collection page could not complete the capture.", error.Diagnostic, error)
-                        {
-                            HttpStatusCode = error.HttpStatusCode,
-                            HttpProblemDetails = error.HttpProblemDetails,
-                            HttpTransactionId = error.HttpTransactionId,
-                            HasInvalidHttpTransactionId = error.HasInvalidHttpTransactionId
-                        }
-                        : error;
+                    throw await FailureAsync(response, token, checkReadPolicy).ConfigureAwait(false);
                 }
-                var page = await ReadMetadataBodyAsync(response, token, checkReadPolicy).ConfigureAwait(false);
+                var page = await ReadMetadataBodyAsync(response, token, checkReadPolicy, collectionPage: true).ConfigureAwait(false);
                 var pageStart = (ulong)records.Count;
                 foreach (var record in page.EnumerateObject())
                 {
@@ -87,6 +151,11 @@ public sealed partial class HttpFederationReadSource
                     }
                     if (memberPages.TryGetValue(record.Name, out var firstPage))
                     {
+                        if (firstPage != pageNumber && records.TryGetValue(record.Name, out var earlier) &&
+                            FederationJson.EqualBounded(earlier, record.Value, _budget, token))
+                        {
+                            continue;
+                        }
                         throw firstPage == pageNumber
                             ? FederationJson.Invalid("An HTTP collection page contains colliding Core IDs.")
                             : new FederationException(FederationErrorCode.InconsistentSnapshot,
@@ -216,7 +285,7 @@ public sealed partial class HttpFederationReadSource
                     throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                         "An HTTP collection page exceeds the advertised limit.");
                 }
-                if (count is not null && (largestOffset >= count || (next is null ? pageEnd != count : pageEnd >= count)))
+                if (count is not null && (largestOffset >= count || (next is null ? pageEnd != count : pageEnd > count)))
                 {
                     throw new FederationException(FederationErrorCode.InconsistentSnapshot, "HTTP pages do not match the advertised complete count.");
                 }
@@ -229,7 +298,7 @@ public sealed partial class HttpFederationReadSource
                             target => ValidatePageTarget(response.RequestUri, target), token)
                             .ConfigureAwait(false);
                         pending = continuation.Response;
-                        Observe(pending, request.Target);
+                        Observe(pending, request.Target, token);
                     }
                     catch (InvalidDataException exception)
                     {
@@ -238,14 +307,14 @@ public sealed partial class HttpFederationReadSource
                     catch (HttpRequestException exception)
                     {
                         token.ThrowIfCancellationRequested();
-                        throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        throw new FederationException(FederationErrorCode.Unavailable,
                             "The transport could not complete the selected HTTP collection continuation.",
                             innerException: exception)
                         { HttpStatusCode = (int?)exception.StatusCode };
                     }
                     catch (OperationCanceledException exception) when (!token.IsCancellationRequested)
                     {
-                        throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        throw new FederationException(FederationErrorCode.Unavailable,
                             "The HTTP request expired before obtaining the selected collection continuation.", innerException: exception);
                     }
                 }
@@ -423,19 +492,6 @@ public sealed partial class HttpFederationReadSource
         }
     }
 
-    private IReadOnlyList<KeyValuePair<string, string?>>? ViewQuery(FederationRepresentation representation)
-    {
-        if (representation == FederationRepresentation.ApiView)
-        {
-            return null;
-        }
-        if (!HasEnabledFlag("doc"))
-        {
-            throw new FederationException(FederationErrorCode.UnsupportedOperation, "This source has no positive evidence for the document-view flag.");
-        }
-        return [new("doc", null)];
-    }
-
     private JsonObject EnvelopeEntity(JsonElement entity, string[] parts, FederationRepresentation representation,
         string pointer, CancellationToken token, string sourcePointer = "")
     {
@@ -455,6 +511,10 @@ public sealed partial class HttpFederationReadSource
         {
             token.ThrowIfCancellationRequested();
             _budget.ChargeWork();
+            if (path.Length is 4 or 6 && value.ContainsKey("documenturl"))
+            {
+                throw FederationJson.Invalid("Document view cannot carry an API documenturl.");
+            }
             var aliasResource = path.Length == 4 && value["meta"] is JsonObject nestedMeta &&
                 nestedMeta.ContainsKey("xref");
             JsonNode? alias = null;

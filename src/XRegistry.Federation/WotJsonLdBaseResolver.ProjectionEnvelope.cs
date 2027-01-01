@@ -1498,9 +1498,11 @@ public static partial class WotJsonLdBaseResolver
                 if (reference.Target.IsDocumentLocal || !Includes(pointer, occurrence) ||
                     excluded is not null && Includes(excluded, occurrence)) { continue; }
                 string resolved;
-                if (externalTargets.TryGetValue(reference, out var target) &&
+                if (externalTargets.TryGetValue(reference, out var target) && ReferenceEquals(target, owner)) { continue; }
+                var targetFragment = WotRegistryResolver.CompositionFragment(reference);
+                if (target is not null &&
                     selectedPointers.TryGetValue(target.Document, out var targetPointers) &&
-                    targetPointers.TryGetValue(WotRegistryResolver.DecodeFragment(reference.Target.Fragment ?? "#", readBudget,
+                    targetPointers.TryGetValue(WotRegistryResolver.DecodeFragment(targetFragment, readBudget,
                         cancellationToken), out var outputPointer))
                 {
                     readBudget.ChargeWork(1L + 12L * outputPointer.Length + outputUri.Length);

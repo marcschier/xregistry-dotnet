@@ -16,8 +16,8 @@ public static partial class WotJsonLdBaseResolver
     {
         CheckLocalOccurrence(reference);
         var meanings = new Dictionary<(string Pointer, string Name), string?>();
-        var references = DiscoverExpandedReferences(containing.Document, documentUri, capturedContexts, budget,
-            cancellationToken, meanings: meanings);
+        var references = DiscoverRequirementLocations(containing.Document, documentUri, containing.Kind,
+            capturedContexts, meanings, [], null, budget, cancellationToken);
         return BuildLocalReferenceRequirements(containing, reference, references,
             key => meanings.GetValueOrDefault(key), budget, cancellationToken);
     }
@@ -40,7 +40,7 @@ public static partial class WotJsonLdBaseResolver
         var root = ReadProjectionDocument(containing.Document, budget, token);
         var pointer = reference.SourcePointer;
         var occurrence = AuthoredObjectAtPointer(root, pointer, budget, token);
-        var floors = ReadExpandedFloors(occurrence, kind, ReadMeaning, budget, token);
+        var floors = ReadExpandedFloors(occurrence, kind, containing.Version.Profile, pointer, ReadMeaning, budget, token);
         var (minimum, minimumKind) = ReadMinimumVersion(floors, pointer);
         string? line = null;
         if (pointer.Length != 0)
@@ -106,11 +106,9 @@ public static partial class WotJsonLdBaseResolver
 
     /// <summary>Derives a SemVer resolution request from an authored ordinary reference or dependency link.</summary>
     /// <remarks>
-    /// Member meanings come from captured contexts. A TD type link also carries the authored version.model
-    /// and the complete type-link floor inventory. Syntax and floor compatibility are checked by Version
-    /// selection, after its ambiguity rule. This entry point assumes a native SemVer type-link inventory;
-    /// use ReadReferenceRequirementsAsync for mixed-profile targets. Deployed line selectors are retained
-    /// for rejection by SemVer selection. An exact-Version URI association bypasses floor derivation.
+    /// Member meanings come from captured contexts. A TD's sole type link also carries the authored
+    /// version.model. Multiple type links are rejected before individual floors are read.
+    /// An exact-Version URI association bypasses live floor derivation.
     /// </remarks>
     public static ValueTask<WotVersionResolutionRequest> ReadSemVerReferenceRequirementsAsync(
         FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
@@ -122,7 +120,7 @@ public static partial class WotJsonLdBaseResolver
     /// <summary>Derives deployed and legacy reference requirements using independently captured target profiles.</summary>
     /// <remarks>
     /// Incremental references carry only their own explicit line and optional numeric floor.
-    /// Only SemVer-target type links participate in a TD's implicit model floor and ambiguity rule.
+    /// Only a SemVer-target type link uses a TD's implicit model floor. The single-link limit spans profiles.
     /// Exact-Version URI associations bypass selection requirements. Projection entries are not accepted.
     /// </remarks>
     public static ValueTask<WotVersionResolutionRequest> ReadReferenceRequirementsAsync(
@@ -161,6 +159,21 @@ public static partial class WotJsonLdBaseResolver
         ReadExpandedRequirementsAsync(node.Document.Document, node.Document.Kind, dependency, projectionSource, capturedIdentities,
             readExactVersionRequirements, node.Inventory, node.Inventory.ProjectionMemberMeanings, budget, token);
 
+    private static IReadOnlyList<WotAuthoredReferenceOccurrence> DiscoverRequirementLocations(
+        FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
+        IReadOnlyDictionary<Uri, FederationDocument> contexts, Dictionary<(string Pointer, string Name), string?> meanings,
+        List<WotAuthoredReferenceOccurrence> links, Dictionary<string, List<WotNestedLinkRequirement>>? nested,
+        FederationReadBudget budget, CancellationToken token, IReadOnlyList<WotProjectionSourceOccurrence>? sources = null)
+    {
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal);
+        var references = DiscoverExpandedReferences(document, documentUri, contexts, budget, token,
+            floorMembers: [], meanings: meanings, links: (sourceKind, links), nestedLinkRequirements: nested,
+            requirementOwners: owners);
+        sources ??= DiscoverExpandedProjectionSources(document, documentUri, sourceKind, contexts, budget, null, token);
+        CheckRequirementPlacement(meanings, owners, references, links, sources, budget, token);
+        return references;
+    }
+
     internal static ValueTask<WotVersionResolutionRequest> ReadStandaloneExpandedRequirementsAsync(
         FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
         WotCapturedDependencyOccurrence dependency, IReadOnlyDictionary<Uri, FederationDocument> contexts,
@@ -176,18 +189,19 @@ public static partial class WotJsonLdBaseResolver
 
         var meanings = new Dictionary<(string Pointer, string Name), string?>();
         var nestedLinkRequirements = new Dictionary<string, List<WotNestedLinkRequirement>>(StringComparer.Ordinal);
-        IReadOnlyList<WotAuthoredReferenceOccurrence>? links = null;
+        var links = new List<WotAuthoredReferenceOccurrence>();
+        var references = DiscoverRequirementLocations(document, documentUri, sourceKind, contexts, meanings, links,
+            nestedLinkRequirements, budget, token);
         return ReadExpandedRequirementsAsync(document, sourceKind, dependency, null, identities, false, null, null,
             budget, token, semVerOnly, ReadReferences, meanings, ReadStandaloneLinks, nestedLinkRequirements);
 
         ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> ReadReferences() =>
             dependency.Reference.Operator is "tm:ref" or "td:ref"
-                ? ValueTask.FromResult(DiscoverExpandedReferences(document, documentUri, contexts, budget, token, meanings: meanings))
+                ? ValueTask.FromResult(references)
                 : ReadStandaloneLinks();
 
         ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> ReadStandaloneLinks() =>
-            ValueTask.FromResult(links ??= DiscoverExpandedLinkReferences(document, documentUri, sourceKind, contexts,
-                budget, token, meanings, nestedLinkRequirements));
+            ValueTask.FromResult<IReadOnlyList<WotAuthoredReferenceOccurrence>>(links);
     }
 
     internal static ValueTask<WotVersionResolutionRequest> ReadStandaloneExpandedProjectionRequirementsAsync(
@@ -199,6 +213,7 @@ public static partial class WotJsonLdBaseResolver
         ArgumentNullException.ThrowIfNull(identities);
         var meanings = new Dictionary<string, WotProjectionSourceMembers>(StringComparer.Ordinal);
         var sources = DiscoverExpandedProjectionSources(document, documentUri, sourceKind, contexts, budget, meanings, token);
+        _ = DiscoverRequirementLocations(document, documentUri, sourceKind, contexts, [], [], null, budget, token, sources);
         if (!sources.Contains(source))
         {
             throw FederationJson.Invalid("The supplied source does not match an authored projection manifest entry.");
@@ -245,9 +260,10 @@ public static partial class WotJsonLdBaseResolver
                 "A captured request requires replacement occurrence evidence.")).GetValueOrDefault((pointer, name));
         }
 
-        ValueTask<List<(WotMinimumVersionKind Kind, JsonElement Value)>> ReadFloors(string pointer, WotReferenceTargetKind kind)
+        ValueTask<List<(WotMinimumVersionKind Kind, JsonElement Value)>> ReadFloors(string pointer,
+            WotReferenceTargetKind kind, WotVersionProfile profile)
         {
-            var floors = ReadExpandedFloors(AuthoredObjectAtPointer(root, pointer, budget, token), kind,
+            var floors = ReadExpandedFloors(AuthoredObjectAtPointer(root, pointer, budget, token), kind, profile, pointer,
                 name => ReadMeaning(pointer, name), budget, token);
             if (ReadNestedRequirements(pointer) is { } nested)
             {
@@ -255,7 +271,10 @@ public static partial class WotJsonLdBaseResolver
                 {
                     token.ThrowIfCancellationRequested();
                     budget.ChargeWork();
-                    if (ReadMinimumVersionKind(member.Iri, kind) is { } mapped) { floors.Add((mapped, member.Value)); }
+                    if (ReadMinimumVersionKind(member.Iri, kind, profile, pointer) is { } mapped)
+                    {
+                        floors.Add((mapped, member.Value));
+                    }
                 }
             }
             return ValueTask.FromResult(floors);
@@ -305,7 +324,7 @@ public static partial class WotJsonLdBaseResolver
     }
 
     private static List<(WotMinimumVersionKind Kind, JsonElement Value)> ReadExpandedFloors(
-        JsonElement occurrence, WotReferenceTargetKind kind, Func<string, string?> readMeaning,
+        JsonElement occurrence, WotReferenceTargetKind kind, WotVersionProfile profile, string pointer, Func<string, string?> readMeaning,
         FederationReadBudget budget, CancellationToken token)
     {
         var floors = new List<(WotMinimumVersionKind Kind, JsonElement Value)>();
@@ -314,7 +333,7 @@ public static partial class WotJsonLdBaseResolver
             token.ThrowIfCancellationRequested();
             budget.ChargeWork();
             var name = member.Name;
-            if (!name.StartsWith('@') && ReadMinimumVersionKind(readMeaning(name), kind) is { } floor)
+            if (!name.StartsWith('@') && ReadMinimumVersionKind(readMeaning(name), kind, profile, pointer) is { } floor)
             {
                 floors.Add((floor, member.Value));
             }
@@ -326,7 +345,7 @@ public static partial class WotJsonLdBaseResolver
         WotReferenceTargetKind sourceKind, WotCapturedDependencyOccurrence dependency,
         WotCapturedUriIdentityIndex? capturedIdentities, bool semVerOnly, WotProjectionSourceOccurrence? projectionSource,
         bool readExactVersionRequirements, Func<ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>>>? readReferences,
-        Func<ValueTask<JsonElement>> readRoot, Func<string, WotReferenceTargetKind,
+        Func<ValueTask<JsonElement>> readRoot, Func<string, WotReferenceTargetKind, WotVersionProfile,
             ValueTask<List<(WotMinimumVersionKind Kind, JsonElement Value)>>> readFloors,
         Func<ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>>> readLinks,
         Func<ValueTask<(string? Line, string? Digest)>> readSelections,
@@ -389,9 +408,6 @@ public static partial class WotJsonLdBaseResolver
             throw FederationJson.Invalid("The reference requirement does not match the captured authored occurrence.");
         }
 
-        var selectedFloors = await readFloors(reference.SourcePointer, targetKind).ConfigureAwait(false);
-        var typeLinkCount = 1;
-        var allTypeLinksHaveFloor = true;
         string? implicitFloor = null;
         if (operation == WotReferenceOperator.ThingModelTypeLink)
         {
@@ -402,41 +418,9 @@ public static partial class WotJsonLdBaseResolver
                 version.TryGetProperty("model", out authoredModel);
             }
             var links = await readLinks().ConfigureAwait(false);
-            typeLinkCount = 0;
-            var semVerLinks = new List<WotAuthoredReferenceOccurrence>();
-            foreach (var link in links)
+            if (!CheckTypeLinks(links, readBudget, cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                readBudget.ChargeWork();
-                if (link.Operator != "type") { continue; }
-                if (capturedIdentities is not null)
-                {
-                    var target = Classify(capturedIdentities, link) ??
-                        throw FederationJson.Invalid("A TD type link cannot identify its containing TD as a Thing Model.");
-                    if (TargetProfile(target) != WotVersionProfile.SemVer) { continue; }
-                }
-                semVerLinks.Add(link);
-            }
-            foreach (var link in semVerLinks)
-            {
-                typeLinkCount++;
-                var floors = link.SourcePointer == reference.SourcePointer
-                    ? selectedFloors : await readFloors(link.SourcePointer, targetKind).ConfigureAwait(false);
-                allTypeLinksHaveFloor &= floors.Any(floor => floor.Kind == WotMinimumVersionKind.ThingModel);
-            }
-            if (profile == WotVersionProfile.SemVer && typeLinkCount == 0)
-            {
-                throw FederationJson.Invalid("The supplied occurrence is not an authored SemVer TD type link.");
-            }
-            if (profile == WotVersionProfile.Incremental && typeLinkCount == 0)
-            {
-                // Incremental links do not enter the SemVer subset but still represent one type link.
-                typeLinkCount = 1;
-            }
-            if (authoredModel.ValueKind != JsonValueKind.Undefined && typeLinkCount > 1 && !allTypeLinksHaveFloor)
-            {
-                throw new RegistryException(new("ambiguous-floor", reference.SourcePointer,
-                    "Every type link requires its own TM floor when the TD has version.model and several type links."));
+                throw FederationJson.Invalid("The supplied occurrence is not an authored TD type link.");
             }
             if (authoredModel.ValueKind != JsonValueKind.Undefined)
             {
@@ -448,25 +432,49 @@ public static partial class WotJsonLdBaseResolver
                 implicitFloor = authoredModel.GetString();
             }
         }
+        var selectedFloors = await readFloors(reference.SourcePointer, targetKind, profile).ConfigureAwait(false);
         var (minimum, minimumKind) = ReadMinimumVersion(selectedFloors, reference.SourcePointer);
         var (compatibilityLine, sourceDigest) = await readSelections().ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return new(dependency.Target.WotId, targetKind, operation, minimum, minimumKind, implicitFloor,
-            typeLinkCount, allTypeLinksHaveFloor, DigestPin: sourceDigest)
+            AllThingModelTypeLinksHaveMinimumVersion: operation != WotReferenceOperator.ThingModelTypeLink || minimum is not null,
+            DigestPin: sourceDigest)
         { CompatibilityLine = compatibilityLine };
+    }
+
+    private static bool CheckTypeLinks(IReadOnlyList<WotAuthoredReferenceOccurrence> links,
+        FederationReadBudget budget, CancellationToken token)
+    {
+        string? first = null;
+        foreach (var link in links)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            if (link.Operator != "type") { continue; }
+            if (first is not null)
+            {
+                throw new RegistryException(new("invalid-type-link", first, "A Thing Description can have at most one type link."));
+            }
+            first = link.SourcePointer;
+        }
+        return first is not null;
     }
 
     private static bool IsMinimumVersionIri(string? iri) => iri is "https://www.w3.org/2019/wot/tm#minVersion" or
         "https://www.w3.org/2019/wot/td#minVersion" or "http://opcfoundation.org/UA/WoT-Binding/minVersion";
 
-    private static WotMinimumVersionKind? ReadMinimumVersionKind(string? iri, WotReferenceTargetKind targetKind) => iri switch
-    {
-        "https://www.w3.org/2019/wot/tm#minVersion" => WotMinimumVersionKind.ThingModel,
-        "https://www.w3.org/2019/wot/td#minVersion" => WotMinimumVersionKind.ThingDescription,
-        "http://opcfoundation.org/UA/WoT-Binding/minVersion" => targetKind == WotReferenceTargetKind.ThingModel
-            ? WotMinimumVersionKind.ThingModel : WotMinimumVersionKind.ThingDescription,
-        _ => null
-    };
+    private static WotMinimumVersionKind? ReadMinimumVersionKind(string? iri, WotReferenceTargetKind targetKind,
+        WotVersionProfile profile, string pointer) => iri switch
+        {
+            _ when IsMinimumVersionIri(iri) && (pointer.Length == 0 ||
+                profile == WotVersionProfile.Incremental && iri != "http://opcfoundation.org/UA/WoT-Binding/minVersion") =>
+                throw new RegistryException(new("invalid-floor", pointer, "The floor is not permitted at this location or for this target profile.")),
+            "https://www.w3.org/2019/wot/tm#minVersion" => WotMinimumVersionKind.ThingModel,
+            "https://www.w3.org/2019/wot/td#minVersion" => WotMinimumVersionKind.ThingDescription,
+            "http://opcfoundation.org/UA/WoT-Binding/minVersion" => targetKind == WotReferenceTargetKind.ThingModel
+                ? WotMinimumVersionKind.ThingModel : WotMinimumVersionKind.ThingDescription,
+            _ => null
+        };
 
     private static (string? Minimum, WotMinimumVersionKind? Kind) ReadMinimumVersion(
         List<(WotMinimumVersionKind Kind, JsonElement Value)> floors, string pointer)
@@ -524,8 +532,11 @@ public static partial class WotJsonLdBaseResolver
             throw new RegistryException(new("invalid-line", pointer,
                 "One reference can carry only one string-valued target compatibility line."));
 
-    private static WotVersionProfile TargetProfile(WotCapturedResourceIdentity identity) =>
-        identity.Source.Model is { } model ? WotRegistryProfiles.Read(model) :
+    private static WotVersionProfile TargetProfile(WotCapturedResourceIdentity identity)
+    {
+        var profile = identity.Source.Model is { } model ? WotRegistryProfiles.Read(model) : WotVersionProfile.Unknown;
+        return profile != WotVersionProfile.Unknown ? profile :
             throw new RegistryException(new("unknown-profile", "",
                 "Reference requirements need an available captured target profile."));
+    }
 }

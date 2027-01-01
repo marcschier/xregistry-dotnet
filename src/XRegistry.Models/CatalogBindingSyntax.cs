@@ -18,12 +18,16 @@ public static class CatalogBindingSyntax
         "oci" => parameter == "reference",
         "file" => parameter is "layout" or "reference",
         "opcua" => parameter is "registryroot" or "applicationuri" or "transportprofileuri",
-        "mqtt" => parameter == "requesttopic",
+        "mqtt" => parameter == "topicbase",
         _ => true
     };
 
     internal static bool IsMqttTopicName(string value) =>
         value.Length != 0 && IsMqttString(value, topic: true);
+
+    internal static bool IsMqttTopicBase(string value) =>
+        IsMqttTopicName(value) && Encoding.UTF8.GetByteCount(value) <= ushort.MaxValue - "/capabilities/read".Length &&
+        !value.Split('/').Any(static level => level is "" or "." or "..");
 
     internal static bool IsMqttTlsEndpoint(Uri uri)
     {
@@ -71,7 +75,8 @@ public static class CatalogBindingSyntax
             return false;
         }
 
-        return uri.Host.Length != 0 && uri.UserInfo.Length == 0 &&
+        return uri.Scheme is "opc.tcp" or "opc.https" or "opc.wss" &&
+            uri.Host.Length != 0 && !DocumentUriReference.HasAuthoredUserInfo(value) &&
             !value.Contains('?', StringComparison.Ordinal) && !value.Contains('#', StringComparison.Ordinal) &&
             uri.Query.Length == 0 && uri.Fragment.Length == 0;
     }

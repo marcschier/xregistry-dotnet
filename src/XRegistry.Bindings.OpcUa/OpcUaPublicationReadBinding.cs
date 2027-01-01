@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.ObjectModel;
+using System.Numerics;
+using System.Text;
 using System.Text.Json;
 using XRegistry.Federation;
 using XRegistry.Publication;
@@ -14,6 +16,8 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
 {
     private readonly OpcUaRegistryReadSource _source;
     private readonly Func<bool>? _isVerifiedSessionCurrent;
+    private readonly Dictionary<(string GroupType, string Group, string Channel), (PublicationChannelMetadata Value, long Bytes)> _channels = [];
+    private long _channelBytes;
     private int _disposed;
 
     internal OpcUaPublicationReadBinding(PublicationRegistryAccess access, OpcUaRegistryReadSource source,
@@ -26,6 +30,21 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
 
     /// <inheritdoc />
     public PublicationRegistryAccess Access { get; }
+
+    /// <summary>Rejects a channel update because this binding has no atomic head-and-epoch Method.</summary>
+    /// <remarks>Read access and the deployment Methods do not confer write support. No UA request is
+    /// issued, including for an expected epoch of zero. Never emulate this operation with Property writes.</remarks>
+    public ValueTask ReplaceChannelHeadAsync(string channelResource, PublicationByteDescriptor head,
+        BigInteger expectedEpoch, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(channelResource);
+        ArgumentNullException.ThrowIfNull(head);
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedEpoch);
+        return ValueTask.FromException(new FederationException(FederationErrorCode.UnsupportedOperation,
+            "The selected OPC UA binding cannot atomically replace a complete channel head against its Meta epoch."));
+    }
 
     /// <summary>Opens a read binding on a caller-authorized connection to the exact selected Registry.</summary>
     public static async ValueTask<OpcUaPublicationReadBinding> OpenAsync(PublicationRegistryAccess access,
@@ -91,7 +110,7 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
         cancellationToken.ThrowIfCancellationRequested();
         RequireVerifiedSession(_isVerifiedSessionCurrent);
         var path = RegistryPath.Parse(channelResource);
-        if (path.Kind != RegistryPathKind.Resource || path.IsDetails || path.GroupType is not { } groupCollection ||
+        if (path.Kind != RegistryPathKind.Resource || path.HasView || path.GroupType is not { } groupCollection ||
             !string.Equals(path.ResourceType, "channels", StringComparison.Ordinal))
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
@@ -110,14 +129,13 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
         RequireVerifiedSession(_isVerifiedSessionCurrent);
         var meta = result.Metadata.GetProperty("entity");
         if (!meta.TryGetProperty("scope", out var scopeValue) ||
-            !meta.TryGetProperty("head", out _))
+            !meta.TryGetProperty("head", out _) || !meta.TryGetProperty("epoch", out var epochValue))
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                "The selected channel Meta does not expose scope and a complete head.");
+                "The selected channel Meta does not expose scope, head and authoritative epoch.");
         }
         if (scopeValue.ValueKind != JsonValueKind.String ||
             !UriSyntax.IsReference(scopeValue.GetString()!, out var absoluteScope) || !absoluteScope ||
-            !meta.TryGetProperty("epoch", out var epochValue) ||
             epochValue.ValueKind != JsonValueKind.Number)
         {
             throw new FederationException(FederationErrorCode.InvalidPackage,
@@ -140,6 +158,28 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
                 "The selected channel MetaEpoch is not a UInt32.");
         }
         cancellationToken.ThrowIfCancellationRequested();
+        var key = (groupCollection, path.GroupId!.Value, path.ResourceId!.Value);
+        var bytes = (long)Encoding.UTF8.GetByteCount(channelResource) + Encoding.UTF8.GetByteCount(meta.GetRawText());
+        lock (_channels)
+        {
+            ThrowIfDisposed();
+            if (_channels.TryGetValue(key, out var previous) &&
+                (previous.Value.Scope != selected.Scope || selected.Epoch < previous.Value.Epoch ||
+                 selected.Epoch == previous.Value.Epoch &&
+                 !PublicationReferenceComparer.DescriptorsEqual(previous.Value.Head, selected.Head)))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The channel scope, head or authoritative epoch contradicts an earlier observation.");
+            }
+            var retained = _channelBytes - previous.Bytes + bytes;
+            if (retained > _source.MaxMetadataBytes)
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded,
+                    "Channel observations exceed the binding's metadata budget.");
+            }
+            _channels[key] = (selected, bytes);
+            _channelBytes = retained;
+        }
         return selected;
     }
 
@@ -151,7 +191,7 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
         cancellationToken.ThrowIfCancellationRequested();
         RequireVerifiedSession(_isVerifiedSessionCurrent);
         var path = RegistryPath.Parse(version);
-        if (path.Kind != RegistryPathKind.Version || path.IsDetails)
+        if (path.Kind != RegistryPathKind.Version || path.HasView)
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "A publication document requires an exact Version XID.");
@@ -179,6 +219,7 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
     public ValueTask DisposeAsync()
     {
         Interlocked.Exchange(ref _disposed, 1);
+        lock (_channels) { _channels.Clear(); }
         return ValueTask.CompletedTask;
     }
 

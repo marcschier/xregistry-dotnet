@@ -34,6 +34,8 @@ public interface IPublicationReadBinding : IAsyncDisposable
         CancellationToken cancellationToken = default);
 
     /// <summary>Opens the exact document on the requested Version; the caller owns the returned stream.</summary>
+    /// <remarks>The binding or its trusted adapter must validate the XID against this Registry's model.
+    /// A Resource default or a Version from another access context cannot substitute for it.</remarks>
     ValueTask<Stream> OpenVersionDocumentAsync(string version,
         CancellationToken cancellationToken = default);
 }
@@ -55,9 +57,27 @@ public sealed class PublicationReadClient
     private readonly Func<PublicationVersionReference, bool>? _canReadVersion;
     internal bool HasVersionPolicy => _canReadVersion is not null;
 
+    private PublicationReadClient(PublicationReadClient parent, Action<PublicationRegistryAccess> beforeOpen)
+    {
+        _openBinding = (access, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            beforeOpen(access);
+            return parent._openBinding(access, token);
+        };
+        _maxDocumentBytes = parent._maxDocumentBytes;
+        _extensionValidators = parent._extensionValidators;
+        _requiredProfileExtensions = parent._requiredProfileExtensions;
+        _requireAtomicSourceCapture = parent._requireAtomicSourceCapture;
+        _canReadVersion = parent._canReadVersion;
+    }
+
+    internal PublicationReadClient WithAccessBudget(Action<PublicationRegistryAccess> beforeOpen) =>
+        new(this, beforeOpen);
+
     /// <summary>Creates a reader with an explicit binding resolver and finite per-document byte limit.</summary>
     /// <remarks>
-    /// When atomic source capture is required, a caller-trusted required extension validator must verify it.
+    /// Every source-snapshot requires a trusted mandatory provenance validator, even when other capture kinds are allowed.
     /// Requested profile extensions must have validators and be declared mandatory by the selected snapshot.
     /// The optional Version policy must be thread-safe. It is checked before acquiring a Version,
     /// during stream reads, and before returning checked bytes. It does not replace binding authorization.
@@ -153,7 +173,7 @@ public sealed class PublicationReadClient
         manifest.ValidateSnapshotDescriptor(metadata.Head);
         if (!string.Equals(metadata.Scope, manifest.Scope, StringComparison.Ordinal))
         {
-            throw PublicationJson.Error("channel_manifest_mismatch", "/scope",
+            throw PublicationJson.Error("inconsistent_snapshot", "/scope",
                 "The selected channel scope does not match its retained manifest.");
         }
 
@@ -224,7 +244,7 @@ public sealed class PublicationReadClient
         ValidateManifestPin(openRecord.Snapshot, "/snapshot");
 
         var manifest = await ReadManifestAsync(openRecord.Snapshot, null, cancellationToken).ConfigureAwait(false);
-        openRecord.ValidateAgainstManifest(manifest);
+        openRecord.ValidateMaterializedView(manifest);
         RequireRequestedProfile(manifest);
         RequireSupportedCaptureAndExtensions(manifest);
         var extensionBytes = PreflightRequiredExtensions(manifest, cancellationToken, maxExtensionBytes);
@@ -347,7 +367,7 @@ public sealed class PublicationReadClient
             hasAtomicCaptureValidator |= validator is IPublicationAtomicSourceCaptureValidator;
         }
 
-        if (_requireAtomicSourceCapture && !hasAtomicCaptureValidator)
+        if (manifest.Capture == "source-snapshot" && !hasAtomicCaptureValidator)
         {
             throw PublicationJson.Error("atomic_capture_provenance_unsupported", "/requiredExtensions",
                 "Atomic source capture requires a supported mandatory provenance validator.");
@@ -609,7 +629,7 @@ public sealed class PublicationReadClient
     private static void ValidateChannelResource(string channelResource)
     {
         var path = RegistryPath.Parse(channelResource);
-        if (path.Kind != RegistryPathKind.Resource || path.IsDetails ||
+        if (path.Kind != RegistryPathKind.Resource || path.HasView ||
             !string.Equals(path.ResourceType, "channels", StringComparison.Ordinal))
         {
             throw PublicationJson.Error("invalid_channel_resource", "/channel/reference/resource",

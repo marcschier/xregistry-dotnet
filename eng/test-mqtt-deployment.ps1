@@ -116,11 +116,13 @@ persistence false
 "@ | Set-Content -LiteralPath (Join-Path $fixture 'mosquitto.conf') -Encoding ascii
     @'
 user xregsender
-topic write qualification/deployment/request
+topic write qualification/deployment/request/#
 topic read qualification/deployment/reply
+topic read qualification/events
 user xregreceiver
-topic read qualification/deployment/request
+topic read qualification/deployment/request/#
 topic write qualification/deployment/reply
+topic write qualification/events
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'acl') -Encoding ascii
 
     $env:XREGISTRY_TEST_MQTT_SENDER_PASSWORD = [Guid]::NewGuid().ToString('N')
@@ -212,14 +214,19 @@ exec mosquitto -c /mosquitto/config/mosquitto.conf
     $methods = @(
         'BrokerEnforcesPublisherRolesAndDeploymentConvergesAfterLostCommitReply',
         'NativePagesTraverseAnAuthenticatedBroker',
+        'CommittedEventsUseDedicatedStructuredPublicationsAndNativeReadAddresses',
+        'CaseDistinctBrokerViewsServeOnlyTheirOwnTopicsAndExactIds',
+        'BrokerResourceDeleteDistinguishesEmptyAndOmittedMapsAndChecksMetaEpochAtomically',
+        'BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure',
         'PublicationSnapshotReplaysExactObjectsThroughAnAuthenticatedBroker',
         'ProducerOwnedShortCollectionTraversesAnAuthenticatedBrokerWithoutReResolution'
     )
-    $cases = 5
+    $cases = 9
     if ($env:XREGISTRY_TEST_MQTT_PAHO) {
         $methods += @('ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer',
-            'IndependentMqttRequesterVerifiesShortAndNativeReadsFromTheDotnetHost')
-        $cases += 2
+            'IndependentMqttRequesterVerifiesShortAndNativeReadsFromTheDotnetHost',
+            'IndependentSubscriberSendsTheExactResolvedSharedFilter')
+        $cases += 3
     }
     $options = @('--treenode-filter', ('/*/*/*/(' + ($methods -join '|') + ')'),
         '--zero-tests-policy', 'strict', '--no-ansi')

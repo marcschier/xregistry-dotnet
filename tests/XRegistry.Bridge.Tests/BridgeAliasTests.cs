@@ -8,6 +8,7 @@ using TUnit.Core;
 using XRegistry.Bindings.File;
 using XRegistry.Federation;
 using XRegistry.Http;
+using XRegistry.Oci.Tests;
 
 namespace XRegistry.Bridge.Tests;
 
@@ -16,8 +17,8 @@ public class BridgeAliasTests
     [Test]
     [Arguments(false, "")]
     [Arguments(true, "")]
-    [Arguments(false, "?doc")]
-    [Arguments(true, "?doc")]
+    [Arguments(false, "$doc")]
+    [Arguments(true, "$doc")]
     public async Task DirectAliasMetaViewsHonorLogicalSourceAuthorization(bool dangling, string query)
     {
         var source = AliasSource.Create("one", "v1",
@@ -70,7 +71,14 @@ public class BridgeAliasTests
         await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(Convert.ToHexString(await document.Content.ReadAsByteArrayAsync())).IsEqualTo("00FF0D0A41");
         await Assert.That(document.Headers.GetValues("xRegistry-xid").Single()).IsEqualTo("/dirs/g/files/alias");
+        var origins = RegistryJson.Parse(document.Headers.GetValues("X-Bridge-Origins").Single()).RootElement;
+        var supplier = origins.EnumerateObject().Single();
+        await Assert.That(supplier.Name).IsEqualTo("/dirs/g/files/real/versions/v1");
+        await Assert.That(supplier.Value.GetProperty("source").GetString()).IsEqualTo("local");
+        await Assert.That(supplier.Value.GetProperty("revision").ValueKind).IsEqualTo(System.Text.Json.JsonValueKind.Null);
         await Assert.That(document.Headers.GetValues("xRegistry-self").Single())
+            .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias");
+        await Assert.That(document.Headers.GetValues("xRegistry-detailsurl").Single())
             .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias$details");
         await Assert.That(document.Headers.GetValues("xRegistry-metaurl").Single())
             .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias/meta");
@@ -80,7 +88,7 @@ public class BridgeAliasTests
         await Assert.That(document.Content.Headers.ContentLocation).IsNull();
         using var missing = await client.GetAsync("/registry/dirs/g/files/alias/versions/v2");
         await Assert.That(missing.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync();
     }
 
     [Test]
@@ -104,6 +112,8 @@ public class BridgeAliasTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(response.Headers.GetValues("xRegistry-xid").Single()).IsEqualTo(xid);
         await Assert.That(response.Headers.GetValues("xRegistry-self").Single())
+            .IsEqualTo("https://bridge.example/registry" + xid);
+        await Assert.That(response.Headers.GetValues("xRegistry-detailsurl").Single())
             .IsEqualTo("https://bridge.example/registry" + xid + "$details");
         await Assert.That(response.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("v1");
         if (exactVersion)
@@ -125,7 +135,7 @@ public class BridgeAliasTests
         }
         await Assert.That(Convert.ToHexString(await response.Content.ReadAsByteArrayAsync()))
             .IsEqualTo(method == "GET" ? "00FF0D0A41" : "");
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync();
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
@@ -207,7 +217,7 @@ public class BridgeAliasTests
         await Assert.That((await response.Content.ReadAsByteArrayAsync()).Length).IsEqualTo(0);
         await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document &&
             read.Target == "/dirs/g/files/real/versions/v1")).IsTrue();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync(!producerOwned);
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
@@ -242,16 +252,60 @@ public class BridgeAliasTests
     }
 
     [Test]
+    [Arguments("origin", HttpStatusCode.Forbidden)]
+    [Arguments("competitor", HttpStatusCode.Forbidden)]
+    [Arguments("transport", HttpStatusCode.ServiceUnavailable)]
+    [Arguments("occupied", HttpStatusCode.NotImplemented)]
+    public async Task DanglingAliasRequiresConfirmedAbsenceAcrossSources(string scenario, HttpStatusCode expected)
+    {
+        const string target = "/dirs/g/files/missing";
+        var source = AliasSource.Create("local", "v1", new Dictionary<string, string> { ["alias"] = target });
+        var other = new ControlledSource("remote", "v2", ["missing"]);
+        if (scenario != "occupied")
+        {
+            var denied = scenario is "origin" or "transport" ? source : other;
+            var original = denied.Override;
+            denied.Override = (request, token) => request.Target == target
+                ? throw new FederationException(scenario == "transport" ? FederationErrorCode.Unavailable :
+                    FederationErrorCode.PolicyDenied, "Target lookup failed.")
+                : original is null ? denied.ReadDefault(request) : original(request, token);
+        }
+        await using var app = await BridgeFixture.StartAsync([source.Registration(), other.Registration()]);
+        using var client = BridgeFixture.Client(app);
+        using var response = await client.GetAsync("/registry/dirs/g/files/alias$details");
+        await Assert.That(response.StatusCode).IsEqualTo(expected);
+        await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString())
+            .IsEqualTo(scenario switch
+            {
+                "occupied" => "source_unsupportedoperation",
+                "transport" => "source_unavailable",
+                _ => "source_policydenied"
+            });
+        await Assert.That(other.Reads.Any(r => r.Target == target)).IsEqualTo(scenario is "occupied" or "competitor");
+    }
+
+    [Test]
     public async Task AliasCannotBeProjectedOntoAnUnrelatedAggregateTargetShadow()
     {
         var local = new ControlledSource("local", "local-v", ["real"]);
         var remote = AliasSource.Create("remote", "v1", new Dictionary<string, string> { ["alias"] = "/dirs/g/files/real" });
         await using var app = await BridgeFixture.StartAsync([local.Registration(), remote.Registration()]);
         using var client = BridgeFixture.Client(app);
-        using var response = await client.GetAsync("/registry/dirs/g/files/alias$details");
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
-        await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString()).IsEqualTo("alias_origin_conflict");
+        foreach (var path in new[] { "/alias$details", "/alias/meta", "", "$doc" })
+        {
+            using var response = await client.GetAsync("/registry/dirs/g/files" + path);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotImplemented).Because(path);
+            await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString()).IsEqualTo("alias_origin_conflict");
+        }
         await Assert.That(remote.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+        using var winner = await client.GetAsync("/registry/dirs/g/files/real$details");
+        await Assert.That((await BridgeFixture.Json(winner)).GetProperty("versionid").GetString()).IsEqualTo("local-v");
+        await using var direct = await BridgeFixture.StartAsync([remote.Registration()]);
+        using var sourceClient = BridgeFixture.Client(direct);
+        using var alias = await sourceClient.GetAsync("/registry/dirs/g/files/alias$details?inline=meta");
+        var metadata = await BridgeFixture.Json(alias);
+        await Assert.That(metadata.GetProperty("versionid").GetString()).IsEqualTo("v1");
+        await Assert.That(metadata.GetProperty("meta").GetProperty("xref").GetString()).IsEqualTo("/dirs/g/files/real");
     }
 
     [Test]
@@ -263,7 +317,7 @@ public class BridgeAliasTests
         using var client = BridgeFixture.Client(app);
         using var response = await client.GetAsync("/registry/dirs/g/files/alias$details");
         await Assert.That((await BridgeFixture.Json(response)).GetProperty("versionid").GetString()).IsEqualTo("local-v");
-        await Assert.That(remote.Opens).IsEqualTo(0);
+        await remote.AssertOnlySiblingChecksAsync();
     }
 
     [Test]
@@ -296,7 +350,22 @@ public class BridgeAliasTests
     {
         var directory = Path.Combine(BridgeFixture.Repository, "tests", "Conformance", "Sources",
             "workingdrafts", "federation", "samples", "oci", "layout");
-        var endpoint = new Uri(directory + Path.DirectorySeparatorChar);
+        var root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N")));
+        try
+        {
+            foreach (var (path, bytes) in AuthoredCapture.LoadLayout(directory))
+            {
+                var target = Path.Combine(root.FullName, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                await System.IO.File.WriteAllBytesAsync(target, bytes);
+            }
+            await CheckImportedAliasAsync(new Uri(root.FullName + Path.DirectorySeparatorChar), producerOwned);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private static async Task CheckImportedAliasAsync(Uri endpoint, bool producerOwned)
+    {
         await using var bootstrap = await FileRegistrySource.OpenAsync(endpoint, FileRegistryLayout.OciLayout, "offline", endpoint);
         var registration = new FederationSourceRegistration("oci-file", FederationRepresentation.DocumentView, async (budget, token) =>
         {

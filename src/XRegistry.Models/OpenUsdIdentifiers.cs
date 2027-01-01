@@ -5,12 +5,21 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace XRegistry.Models;
 
 /// <summary>Pure OpenUSD authored-identifier operations, independent of storage and transport.</summary>
 public static class OpenUsdIdentifiers
 {
+    internal const string ModelUri = "https://xregistry.io/xreg/domains/openusd/specs/model.json";
+    private static readonly HashSet<string> s_nativeFormats = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OpenUSD/1.0", "USDZ/1.0", "MaterialX/1.39", "USD-PlugInfo/1.0", "USD-GeneratedSchema/1.0"
+    };
+
+    internal static bool RequiresNativeValidation(string format) => s_nativeFormats.Contains(format);
+
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
     /// <summary>Selects a symbolic ID without mutating the supplied complete sibling assignment snapshot.</summary>
@@ -94,6 +103,30 @@ public static class OpenUsdIdentifiers
         return identifier[start..];
     }
 
+    /// <summary>Anchors a file-relative reference in the authoring layer's Group layout, or uses the
+    /// caller's configured OpenUSD resolver for search paths and other resolver-specific identifiers.</summary>
+    /// <remarks>The callback returns a Group-relative identifier, not a retrieval URL. A null result
+    /// means that the configured context cannot establish the requested identifier.</remarks>
+    public static string ResolveAssetIdentifier(string identifier, string authoringLayer,
+        Func<string, string, string?> resolveInContext, int maxUtf8Bytes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resolveInContext);
+        var layer = NormalizeAssetIdentifier(authoringLayer, maxUtf8Bytes, cancellationToken);
+        var normalized = NormalizeAssetIdentifier(identifier, maxUtf8Bytes, cancellationToken);
+        if (!identifier.StartsWith("./", StringComparison.Ordinal) || layer.Contains('[', StringComparison.Ordinal))
+        {
+            var resolved = resolveInContext(identifier, layer);
+            cancellationToken.ThrowIfCancellationRequested();
+            return NormalizeAssetIdentifier(resolved ??
+                throw new KeyNotFoundException("The resolver context could not establish the OpenUSD identifier."),
+                maxUtf8Bytes, cancellationToken);
+        }
+
+        var parentLength = layer.LastIndexOf('/') + 1;
+        return parentLength == 0 ? normalized :
+            NormalizeAssetIdentifier(string.Concat(layer.AsSpan(0, parentLength), normalized), maxUtf8Bytes, cancellationToken);
+    }
+
     internal static bool IsUsdzPackage(string? format, string? assetKind = null) =>
         format is null ? assetKind == "Package" : string.Equals(format, "USDZ/1.0", StringComparison.OrdinalIgnoreCase);
 
@@ -104,13 +137,38 @@ public static class OpenUsdIdentifiers
         _ => null
     };
 
+    internal static string? CodelessPluginName(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) { return null; }
+        var declaration = root;
+        if (root.TryGetProperty("Plugins", out var plugins))
+        {
+            if (plugins.ValueKind != JsonValueKind.Array || plugins.GetArrayLength() != 1 ||
+                root.TryGetProperty("Includes", out var includes) &&
+                    (includes.ValueKind != JsonValueKind.Array || includes.GetArrayLength() != 0))
+            {
+                return null;
+            }
+            declaration = plugins[0];
+        }
+        if (declaration.ValueKind != JsonValueKind.Object ||
+            declaration.TryGetProperty("Plugins", out _) || declaration.TryGetProperty("Includes", out _) ||
+            declaration.TryGetProperty("Type", out var type) &&
+                (type.ValueKind != JsonValueKind.String || !type.ValueEquals("resource")) ||
+            !declaration.TryGetProperty("Name", out var name) || name.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+        return name.GetString() is { Length: > 0 } value ? value : null;
+    }
+
     internal static RegistryPath? ParseVersionReference(string identifier)
     {
         if (!identifier.StartsWith('/')) { return null; }
         try
         {
             var path = RegistryPath.Parse(identifier);
-            return path is { Kind: RegistryPathKind.Version, IsDetails: false } ? path : null;
+            return path is { Kind: RegistryPathKind.Version, HasView: false } ? path : null;
         }
         catch (RegistryException)
         {

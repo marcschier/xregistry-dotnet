@@ -17,10 +17,39 @@ namespace XRegistry.Http.Tests;
 public class XRegistryHttpClientTests
 {
     [Test]
+    [Arguments("binary", null)]
+    [Arguments("collections", null)]
+    [Arguments("epoch", "42")]
+    [Arguments("setdefaultversionid", "v1")]
+    [Arguments("specversion", "1.0-rc4")]
+    [Arguments("sort", "name")]
+    [Arguments("limit", "10")]
+    [Arguments("cursor", "next")]
+    public async Task KnownSingletonFlagsHaveOneLowercaseWireForm(string name, string? value)
+    {
+        using var handler = new CallbackHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var transport = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(new Uri("https://registry.example/"), transport);
+        using var response = await client.SendAsync(HttpMethod.Get, query:
+            [new(name, value), new("ignore", null), new("ignore", "epoch"), new("Vendor", "a"), new("Vendor", "b")]);
+        await Assert.That(handler.RequestUris.Single().Query).IsEqualTo("?" + name + (value is null ? "" : "=" + value) +
+            "&ignore&ignore=epoch&Vendor=a&Vendor=b");
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, query:
+            [new(name, value), new(name, value)])).Throws<ArgumentException>();
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, query:
+            [new(name.ToUpperInvariant(), value)])).Throws<ArgumentException>();
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, query:
+            [new(name, value is null ? "false" : null)])).Throws<ArgumentException>();
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, query:
+            [new(name, "")])).Throws<ArgumentException>();
+        await Assert.That(handler.RequestCount).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task RegistryPrefixAndOrderedRepeatedParametersArePreserved()
     {
         string? target = null;
-        await using var app = await StartAsync(app => app.MapGet("/mount/dirs/d1", (HttpContext context) =>
+        await using var app = await StartAsync(app => app.MapGet("/mount/dirs/d1$doc", (HttpContext context) =>
         {
             target = context.Request.Path + context.Request.QueryString;
             return Results.Text("""{"dirid":"d1","epoch":0}""", "application/json");
@@ -28,14 +57,38 @@ public class XRegistryHttpClientTests
         using var client = new XRegistryHttpClient(
             new Uri(new Uri(app.Urls.Single()), "/mount"), new XRegistryHttpClientOptions { AllowLoopbackHttp = true });
         using var response = await client.SendAsync(
-            HttpMethod.Get, "/dirs/d1",
-            query: [new("doc", null), new("filter", "a=1"), new("filter", "a=2"),
+            HttpMethod.Get, "/dirs/d1$doc",
+            query: [new("filter", "a=1,2"), new("filter", "a=2"),
                 new("sort", "rank=desc"), new("inline", null), new("empty", "")]);
         using var body = await response.ReadMetadataAsync();
 
-        await Assert.That(target).IsEqualTo("/mount/dirs/d1?doc&filter=a%3D1&filter=a%3D2&sort=rank%3Ddesc&inline&empty=");
+        await Assert.That(target).IsEqualTo("/mount/dirs/d1$doc?filter=a%3D1%2C2&filter=a%3D2&sort=rank%3Ddesc&inline&empty=");
         await Assert.That(body.RootElement.GetProperty("dirid").GetString()).IsEqualTo("d1");
         await Assert.That(body.RootElement.GetProperty("epoch").GetInt32()).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task GroupedFiltersEscapeLiteralCommasAndKeepExpressionSeparators()
+    {
+        using var handler = new CallbackHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var transport = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(new Uri("https://registry.example/registry/"), transport,
+            new() { MaxQueryParameters = 2, MaxUriLength = 128 });
+        IReadOnlyList<IReadOnlyList<string>> groups = [["name=a,b", "description=x&y"], ["name=a%2Cb"]];
+        using var response = await client.SendAsync(HttpMethod.Get, "teams", filterGroups: groups);
+        using var conditional = await client.GetIfMatchAsync("teams", "\"rev\"", filterGroups: groups);
+        const string expected = "?filter=name%3Da%2Cb,description%3Dx%26y&filter=name%3Da%252Cb";
+        await Assert.That(handler.RequestUris[0].Query).IsEqualTo(expected);
+        await Assert.That(handler.RequestUris[1].Query).IsEqualTo(expected);
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, "teams",
+            query: [new("inline", null)], filterGroups: groups)).Throws<ArgumentException>();
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, "teams",
+            query: [new("filter", "x=y")], filterGroups: [groups[0]])).Throws<ArgumentException>();
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, "teams",
+            filterGroups: [[]])).Throws<ArgumentException>();
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, "teams",
+            filterGroups: [["name=" + new string(',', 32)]])).Throws<ArgumentException>();
+        await Assert.That(handler.RequestCount).IsEqualTo(2);
     }
 
     [Test]
@@ -98,7 +151,7 @@ public class XRegistryHttpClientTests
     public async Task StrongIfMatchGetUsesTheSelectedRepresentationWithoutRetry(string tag, bool satisfied)
     {
         var requests = new List<string>();
-        await using var app = await StartAsync(app => app.MapGet("/registry/item", (HttpContext http) =>
+        await using var app = await StartAsync(app => app.MapGet("/registry/item$doc", (HttpContext http) =>
         {
             requests.Add(http.Request.Path + http.Request.QueryString + "|" + http.Request.Headers.IfMatch);
             return http.Request.Headers.IfMatch == "\"retained\""
@@ -107,9 +160,9 @@ public class XRegistryHttpClientTests
         }));
         using var client = new XRegistryHttpClient(new Uri(new Uri(app.Urls.Single()), "/registry/"),
             new() { AllowLoopbackHttp = true });
-        using var response = await client.GetIfMatchAsync("item", tag, [new("doc", null)]);
+        using var response = await client.GetIfMatchAsync("item$doc", tag);
         await Assert.That(response.StatusCode).IsEqualTo(satisfied ? HttpStatusCode.OK : HttpStatusCode.PreconditionFailed);
-        await Assert.That(requests.Single()).IsEqualTo("/registry/item?doc|" + tag);
+        await Assert.That(requests.Single()).IsEqualTo("/registry/item$doc|" + tag);
         if (satisfied)
         {
             using var json = await response.ReadMetadataAsync();

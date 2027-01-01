@@ -181,7 +181,7 @@
                         "topic_name": {
                           "name": "topic_name",
                           "description": "MQTT topic name",
-                          "type": "uritemplate"
+                          "type": "stringtemplate"
                         }
                       }
                     }
@@ -207,7 +207,7 @@
                         "topic_name": {
                           "name": "topic_name",
                           "description": "MQTT topic name",
-                          "type": "uritemplate"
+                          "type": "stringtemplate"
                         },
                         "payload_format_indicator": {
                           "name": "payload_format_indicator",
@@ -226,21 +226,26 @@
                         "response_topic": {
                           "name": "response_topic",
                           "description": "MQTT response topic",
-                          "type": "uritemplate"
+                          "type": "stringtemplate"
                         },
                         "correlation_data": {
                           "name": "correlation_data",
-                          "description": "MQTT binary correlation data, represented as a canonical base64 string",
-                          "type": "string"
+                          "description": "MQTT correlation data as a string template. Mutually exclusive with 'correlation_data_binary'",
+                          "type": "stringtemplate"
+                        },
+                        "correlation_data_binary": {
+                          "name": "correlation_data_binary",
+                          "description": "Binary MQTT correlation data as a base64 encoded string. Mutually exclusive with 'correlation_data'",
+                          "type": "binary"
                         },
                         "content_type": {
                           "name": "content_type",
                           "description": "MQTT content type",
-                          "type": "string"
+                          "type": "stringtemplate"
                         },
                         "user_properties": {
                           "name": "user_properties",
-                          "description": "MQTT user properties. Opaque logical declaration object with name, type, required, description, specurl and value. Message property validation retains native protocol value kinds and applies declaration defaults; Core must not erase literal nulls or invalid declaration members before that validation.",
+                          "description": "MQTT user properties",
                           "type": "array",
                           "item": {
                             "type": "any"
@@ -260,7 +265,7 @@
                         "topic": {
                           "name": "topic",
                           "description": "The Apache Kafka topic",
-                          "type": "uritemplate"
+                          "type": "stringtemplate"
                         },
                         "partition": {
                           "name": "partition",
@@ -269,18 +274,18 @@
                         },
                         "key": {
                           "name": "key",
-                          "description": "The Apache Kafka key as a UTF-8 uri template. Mutually exclusive with 'key_base64'",
-                          "type": "uritemplate"
+                          "description": "The Apache Kafka key as a UTF-8 string template. Mutually exclusive with 'key_binary'",
+                          "type": "stringtemplate"
                         },
-                        "key_base64": {
-                          "name": "key_base64",
+                        "key_binary": {
+                          "name": "key_binary",
                           "description": "Binary Apache Kafka key as a base64 encoded string. Mutually exclusive with 'key'",
-                          "type": "string"
+                          "type": "binary"
                         },
                         "headers": {
                           "name": "headers",
-                          "description": "The Apache Kafka headers. Opaque logical declaration object with name, type, required, description, specurl and value. Message property validation retains native protocol value kinds and applies declaration defaults; Core must not erase literal nulls or invalid declaration members before that validation.",
-                          "type": "map",
+                          "description": "The Apache Kafka headers",
+                          "type": "array",
                           "item": {
                             "type": "any"
                           }
@@ -298,7 +303,7 @@
                       "attributes": {
                         "headers": {
                           "name": "headers",
-                          "description": "The HTTP headers. Opaque logical declaration object with name, type, required, description, specurl and value. Message property validation retains native protocol value kinds and applies declaration defaults; Core must not erase literal nulls or invalid declaration members before that validation.",
+                          "description": "The HTTP headers",
                           "type": "array",
                           "item": {
                             "type": "any"
@@ -309,31 +314,7 @@
                           "description": "The HTTP query parameters",
                           "type": "array",
                           "item": {
-                            "type": "object",
-                            "attributes": {
-                              "name": {
-                                "name": "name",
-                                "description": "The HTTP query parameter",
-                                "type": "string",
-                                "required": true
-                              },
-                              "description": {
-                                "name": "description",
-                                "type": "string"
-                              },
-                              "value": {
-                                "name": "value",
-                                "description": "The HTTP query parameter value",
-                                "type": "string"
-                              },
-                              "required": {
-                                "name": "required",
-                                "description": "The HTTP query parameter required",
-                                "type": "boolean",
-                                "required": true,
-                                "default": false
-                              }
-                            }
+                            "type": "any"
                           }
                         },
                         "path": {
@@ -348,8 +329,8 @@
                         },
                         "status": {
                           "name": "status",
-                          "description": "The HTTP response status code, mutually exclusive with method",
-                          "type": "string"
+                          "description": "The HTTP status code (e.g., \"200\")",
+                          "type": "stringtemplate"
                         }
                       }
                     }
@@ -366,16 +347,16 @@
                         "subject": {
                           "name": "subject",
                           "description": "The NATS subject",
-                          "type": "uritemplate"
+                          "type": "stringtemplate"
                         },
                         "reply-to": {
                           "name": "reply-to",
                           "description": "The NATS reply subject",
-                          "type": "uritemplate"
+                          "type": "stringtemplate"
                         },
                         "headers": {
                           "name": "headers",
-                          "description": "The NATS headers. Opaque logical declaration object with name, type, required, description, specurl and value. Message property validation retains native protocol value kinds and applies declaration defaults; Core must not erase literal nulls or invalid declaration members before that validation.",
+                          "description": "The NATS headers",
                           "type": "array",
                           "item": {
                             "type": "any"

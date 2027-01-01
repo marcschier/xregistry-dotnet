@@ -29,6 +29,7 @@ public sealed partial class ProducerPublicationCapture
 {
     private readonly byte[] _registryBytes;
     private readonly bool _singleSourceView;
+    private Func<string, string, FederationDocument, FederationReadBudget, CancellationToken, bool>? OpenUsdValidator { get; init; }
 
     internal ProducerPublicationCapture(byte[] registryBytes, IEnumerable<ProducerCapturedDocument> documents,
         IEnumerable<FederationViewOrigin> origins, IEnumerable<FederationViewDependency> dependencies,
@@ -49,6 +50,16 @@ public sealed partial class ProducerPublicationCapture
     public ReadOnlyCollection<FederationViewOrigin> Origins { get; }
     /// <summary>Gets source-local read dependencies for the caller's retained-read policy.</summary>
     public ReadOnlyCollection<FederationViewDependency> Dependencies { get; }
+
+    /// <summary>Returns a capture that checks reserved OpenUSD formats before preparing any offline candidate.</summary>
+    /// <remarks>The trusted validator receives the exact view Version XID, format, bytes, shared budget and cancellation token.
+    /// It must validate the corresponding native format and return false on rejection. Opaque artifacts are never submitted.</remarks>
+    public ProducerPublicationCapture WithOpenUsdFormatValidator(
+        Func<string, string, FederationDocument, FederationReadBudget, CancellationToken, bool> validate)
+    {
+        ArgumentNullException.ThrowIfNull(validate);
+        return new(_registryBytes, Documents, Origins, Dependencies, _singleSourceView) { OpenUsdValidator = validate };
+    }
 }
 
 public sealed partial class ProducerRegistryView
@@ -101,6 +112,12 @@ public sealed partial class ProducerRegistryView
                 _budget.CheckObjectBytes(originBytes);
                 _budget.ReserveObject(originBytes);
                 _ = FederationJson.AbsoluteUri(origin.Registry);
+                if (result.DocumentSelection.Source.Context.RegistryUri is { } reported &&
+                    !string.Equals(reported, origin.Registry, StringComparison.Ordinal))
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The original Registry does not match the supplying Registry's reported identity.");
+                }
                 _ = FederationJson.AbsoluteUri(origin.Base);
                 if (FederationSyntax.Xid(origin.VersionXid).Length != 6)
                 {

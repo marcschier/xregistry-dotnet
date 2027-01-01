@@ -50,7 +50,9 @@ public sealed partial class HttpsDeploymentReceiver
         byte[]? body = null;
         try
         {
-            operation = MqttDeploymentRequest.Decode(delivery.Payload.Span, _controlLimits, MaxChunkBytes);
+            // The control budget bounds allocation. Only after resolving an authorized live stage
+            // may we compare the offset, descriptor and grant-specific chunk limit, in that order.
+            operation = MqttDeploymentRequest.Decode(delivery.Payload.Span, _controlLimits, _controlLimits.MaxBytes);
         }
         catch (RegistryException exception) when (exception.Diagnostic.Code is "invalid_request" or "unsupported_operation" or "limit_exceeded")
         {

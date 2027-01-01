@@ -14,14 +14,13 @@ internal static class MqttNativeResourceRoute
     // The host must authenticate the caller, preauthorize the Response Topic and make the configured
     // MQTT metadata addresses retrievable before enabling this bridge.
     internal static async ValueTask<byte[]> ExecuteAsync(MqttVersionDeletion configuration, ClaimsPrincipal caller,
-        MqttNativeRequest request, Uri metadataBroker, MqttPublishProperties envelope, ushort replyIdentifier,
+        MqttNativeRequest request, Uri? metadataBroker, MqttPublishProperties envelope, ushort replyIdentifier,
         uint expiry, int maxPacketBytes, RegistryJsonLimits limits, CancellationToken cancellationToken,
         MqttCapabilityProjection? capabilityProjection = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(caller);
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(metadataBroker);
         ArgumentNullException.ThrowIfNull(limits);
         cancellationToken.ThrowIfCancellationRequested();
         var engine = configuration.Engine;
@@ -33,13 +32,13 @@ internal static class MqttNativeResourceRoute
         var metaTarget = request.Target.Kind == RegistryPathKind.Meta && request.Operation is "replace" or "update";
         var collectionTarget = IsCollection(request.Target.Kind);
         var ownerTarget = collectionTarget || request.Target.Kind is RegistryPathKind.Registry or RegistryPathKind.Group;
-        var processingResource = resourceTarget && request.Operation == "process";
+        var processingResource = resourceTarget && request.Operation == "upsert";
         var replacingModelSource = request is { Target.Kind: RegistryPathKind.Registry, Surface: "modelsource", Operation: "replace" };
         var mutatingCapabilities = request is { Target.Kind: RegistryPathKind.Registry, Surface: "capabilities", Operation: "replace" or "update" };
         var serviceMutation = replacingModelSource || mutatingCapabilities;
-        if (!(ownerTarget || resourceTarget || metaTarget || request.Target.Kind == RegistryPathKind.Version && request.Operation != "process") ||
-            request.Surface is not null && !serviceMutation || request.DocumentView && request.Operation is not ("replace" or "process") ||
-            MqttEnvelope.ValidateRequest(envelope, envelope.Topic) != MqttEnvelopeDisposition.Admitted)
+        if (!(ownerTarget || resourceTarget || metaTarget || request.Target.Kind == RegistryPathKind.Version && request.Operation != "upsert") ||
+            request.Surface is not null && !serviceMutation || request.DocumentView && request.Operation is not ("replace" or "upsert") ||
+            MqttEnvelope.ValidateRequest(envelope, envelope.Topic, envelope.ContentType is null) != MqttEnvelopeDisposition.Admitted)
         {
             throw Error("unsupported_operation", "The requested native entity address does not support this mutation.");
         }
@@ -47,7 +46,7 @@ internal static class MqttNativeResourceRoute
         {
             "replace" => RegistryAction.Replace,
             "update" => RegistryAction.Patch,
-            "process" => RegistryAction.Post,
+            "upsert" => RegistryAction.Post,
             "delete" => RegistryAction.Delete,
             _ => throw Error("unsupported_operation", "This native MQTT mutation is not supported.")
         };
@@ -58,11 +57,12 @@ internal static class MqttNativeResourceRoute
         var route = await engine.DescribeAsync(action, path, preparationContext, parameters, cancellationToken)
             .ConfigureAwait(false);
         var resource = route.ResourceDefinition;
+        request.ValidateDocumentAddress(resource);
         var enabled = replacingModelSource ? configuration.EnableModelSourceMutation && configuration.EnableRegistryServiceReads
             : mutatingCapabilities ? capabilityProjection?.HasCapabilityMutations == true && configuration.EnableCapabilityMutations &&
                 configuration.EnableRegistryServiceReads
             : ownerTarget ? SupportsOwnerMutation(configuration, path.Kind) : resource is not null && SupportsMutation(resource.HasDocument);
-        if (!enabled)
+        if (!enabled || metadataBroker is null)
         {
             throw Error("unsupported_operation", "The destination does not expose this native entity operation.");
         }
@@ -93,8 +93,11 @@ internal static class MqttNativeResourceRoute
         var context = new RegistryOperationContext(caller)
         {
             RequireAbsoluteDocumentRedirect = request.DocumentView,
+            Base64InlineNullBytes = true,
             SeparateDocumentResponse = request.DocumentView,
-            EncodeReadNavigation = target => MqttNavigationAddress.EncodeMetadataRead(metadataBroker, envelope.Topic, target),
+            EncodeReadNavigation = target => MqttNavigationAddress.EncodeMetadataRead(metadataBroker, request.TopicBase ?? envelope.Topic, target),
+            EncodeDocumentNavigation = target => MqttNavigationAddress.EncodeRead(metadataBroker,
+                request.TopicBase ?? envelope.Topic, target.PathWithoutView, null, true),
             ProjectReadCapabilities = !mutatingCapabilities || capabilityProjection is null ? null :
                 (profile, offered) => capabilityProjection.Project(profile, offered, limits),
             PrepareResponseAsync = async (candidate, token) =>
@@ -105,8 +108,10 @@ internal static class MqttNativeResourceRoute
                 {
                     throw Error("unsupported_operation", "The operation did not select a retrievable Resource or Version.");
                 }
-                var location = candidate.Kind == RegistryResultKind.Created ? Location(candidate.Location, engine.PublicRoot) : null;
-                var contentLocation = Location(candidate.ContentLocation, engine.PublicRoot);
+                var topicBase = request.TopicBase ?? envelope.Topic;
+                var location = candidate.Kind == RegistryResultKind.Created ? Location(candidate.Location, metadataBroker, topicBase) : null;
+                var contentLocation = Location(candidate.ContentLocation, metadataBroker, topicBase);
+                if (processingResource) { location = contentLocation; }
                 if (collectionTarget && (location is not null || contentLocation is not null) ||
                     location is not null && location.Kind != resultKind ||
                     contentLocation is { Kind: not RegistryPathKind.Version })
@@ -124,15 +129,17 @@ internal static class MqttNativeResourceRoute
                     }
                     else
                     {
-                        var document = await ReadDocumentResultAsync(candidate, request.DocumentView, limits, token)
+                        var locator = request.DocumentView && request.Body.GetProperty("document").TryGetProperty("url", out var url)
+                            ? url.GetString() : null;
+                        var document = await ReadDocumentResultAsync(candidate, request.DocumentView, limits, token, locator)
                             .ConfigureAwait(false);
                         value = RegistryJson.Create(writer =>
                             WriteValue(writer, metadata, resource?.Singular, document, token), limits).RootElement;
                     }
                 }
                 frame = MqttNativeMutationReply.Prepare(request, new(value,
-                    candidate.Kind == RegistryResultKind.Created, contentLocation is not null, location, contentLocation),
-                    metadataBroker, envelope, replyIdentifier, expiry, maxPacketBytes, limits);
+                    location is not null, contentLocation is not null, location, contentLocation),
+                    metadataBroker, envelope, replyIdentifier, expiry, maxPacketBytes, limits, candidate.CorrelationId);
             }
         };
         await engine.ExecuteAsync(new(action, route.Path)
@@ -158,7 +165,7 @@ internal static class MqttNativeResourceRoute
             }
             if (resourceTarget)
             {
-                return (processingResource ? configuration.EnableResourceProcess : configuration.EnableResourceMutations) &&
+                return (processingResource ? configuration.EnableResourceUpsert : configuration.EnableResourceMutations) &&
                     configuration.EnableResourceReads &&
                     (hasDocument ? configuration.EnableDocumentReads : !request.DocumentView && configuration.EnableMetadataReads);
             }
@@ -172,7 +179,7 @@ internal static class MqttNativeResourceRoute
         MqttNativeRequest request, RegistryJsonLimits limits,
         CancellationToken cancellationToken)
     {
-        RequireReadRoute(configuration, caller, request);
+        RequireAuthenticatedCaller(caller);
         if (request.Operation != "options")
         {
             throw Error("unsupported_operation", "A native options request is required.");
@@ -182,6 +189,8 @@ internal static class MqttNativeResourceRoute
         var route = await configuration.Engine.DescribeAsync(RegistryAction.Options, ReadPath(request), new(caller),
             parameters, cancellationToken)
             .ConfigureAwait(false);
+        request.ValidateDocumentAddress(route.ResourceDefinition);
+        RequireReadRoute(configuration, request);
         if (IsOwnerRead(request.Target.Kind))
         {
             if (!route.AllowedActions.Contains(RegistryAction.Read))
@@ -228,9 +237,9 @@ internal static class MqttNativeResourceRoute
                 return MqttNativeReadReply.CreateOptions(["read"], limits);
             }
             var resourceOperations = new List<string> { "read" };
-            if (configuration.EnableResourceProcess && route.AllowedActions.Contains(RegistryAction.Post))
+            if (configuration.EnableResourceUpsert && route.AllowedActions.Contains(RegistryAction.Post))
             {
-                resourceOperations.Add("process");
+                resourceOperations.Add("upsert");
             }
             if (configuration.EnableResourceMutations)
             {
@@ -296,7 +305,7 @@ internal static class MqttNativeResourceRoute
     {
         var operations = new List<string> { "read" };
         AddMetadataMutations(operations, route);
-        if (route.AllowedActions.Contains(RegistryAction.Post)) { operations.Add("process"); }
+        if (route.AllowedActions.Contains(RegistryAction.Post)) { operations.Add("upsert"); }
         return MqttNativeReadReply.CreateOptions(operations, limits);
     }
 
@@ -311,7 +320,8 @@ internal static class MqttNativeResourceRoute
         MqttNativeRequest request, Uri broker, string requestTopic, MqttCapabilityProjection? capabilityProjection,
         RegistryJsonLimits limits, CancellationToken cancellationToken)
     {
-        RequireReadRoute(configuration, caller, request);
+        RequireAuthenticatedCaller(caller);
+        RequireReadRoute(configuration, request);
         if (request.Operation != "read")
         {
             throw Error("unsupported_operation", "The request is not a native Resource or Version read.");
@@ -320,8 +330,10 @@ internal static class MqttNativeResourceRoute
         var context = new RegistryOperationContext(caller)
         {
             RequireAbsoluteDocumentRedirect = true,
+            Base64InlineNullBytes = true,
             SeparateDocumentResponse = request.DocumentView,
             EncodeReadNavigation = target => MqttNavigationAddress.EncodeMetadataRead(broker, requestTopic, target),
+            EncodeDocumentNavigation = target => MqttNavigationAddress.EncodeRead(broker, requestTopic, target.PathWithoutView, null, true),
             ProjectReadCapabilities = capabilityProjection is null ? null :
                 (profile, offered) => capabilityProjection.Project(profile, offered, limits)
         };
@@ -362,6 +374,13 @@ internal static class MqttNativeResourceRoute
                     WriteMetadata(writer, member.Value, null, cancellationToken);
                 }
                 writer.WriteEndObject();
+                writer.WriteStartArray("order");
+                foreach (var member in metadata.EnumerateObject())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    writer.WriteStringValue(member.Name);
+                }
+                writer.WriteEndArray();
                 writer.WriteEndObject();
                 writer.WriteEndObject();
             }, limits);
@@ -388,7 +407,7 @@ internal static class MqttNativeResourceRoute
             return RegistryJson.FromElement(request.Body, limits);
         }
 
-        // Native collection deletes carry each Resource epoch at the member root; Core guards Resource Meta.
+        // When both are present Core compares only the Resource Meta epoch.
         return RegistryJson.Create(writer =>
         {
             writer.WriteStartObject();
@@ -396,12 +415,10 @@ internal static class MqttNativeResourceRoute
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 writer.WriteStartObject(member.Name);
-                if (member.Value.TryGetProperty("epoch", out var epoch))
+                if (member.Value.TryGetProperty("meta", out var meta))
                 {
-                    writer.WriteStartObject("meta");
-                    writer.WritePropertyName("epoch");
-                    epoch.WriteTo(writer);
-                    writer.WriteEndObject();
+                    writer.WritePropertyName("meta");
+                    meta.WriteTo(writer);
                 }
                 writer.WriteEndObject();
             }
@@ -415,7 +432,6 @@ internal static class MqttNativeResourceRoute
         var input = body.GetProperty("document");
         var contentType = input.TryGetProperty("contenttype", out var mediaType) ? mediaType.GetString() : null;
         var urlAttribute = documentAttribute + "url";
-        var binaryAttribute = documentAttribute + "base64";
         var metadata = RegistryJson.Create(writer =>
         {
             writer.WriteStartObject();
@@ -423,11 +439,6 @@ internal static class MqttNativeResourceRoute
             {
                 foreach (var member in supplied.EnumerateObject())
                 {
-                    if (member.Name is "contenttype" || member.Name == documentAttribute ||
-                        member.Name == urlAttribute || member.Name == binaryAttribute)
-                    {
-                        throw Error("bad_request", "Document content and media type belong in the document object, not metadata.");
-                    }
                     member.WriteTo(writer);
                 }
             }
@@ -451,17 +462,13 @@ internal static class MqttNativeResourceRoute
     }
 
     private static async ValueTask<DocumentValue?> ReadDocumentResultAsync(RegistryResult result, bool documentView,
-        RegistryJsonLimits limits, CancellationToken cancellationToken)
+        RegistryJsonLimits limits, CancellationToken cancellationToken, string? submittedLocator = null)
     {
         if (result.IsDocument != documentView)
         {
             throw new InvalidOperationException("Core returned the wrong representation for the selected Version view.");
         }
         if (!documentView) { return null; }
-        if (result.ContentType is { } contentType && !MqttShortReadReply.IsDocumentMediaType(contentType))
-        {
-            throw Error("unsupported_operation", "The selected Document content type cannot be represented in MQTT.");
-        }
         if (result.Document is { } document)
         {
             if (4 * ((document.Length + 2L) / 3) > limits.MaxBytes)
@@ -473,7 +480,8 @@ internal static class MqttNativeResourceRoute
             await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
             return new(bytes, null, result.ContentType);
         }
-        var redirect = result.AuthoredDocumentRedirect ?? result.Location?.AbsoluteUri ??
+        // Core writes validate the authored locator, but Location on creation addresses the new entity.
+        var redirect = submittedLocator ?? result.AuthoredDocumentRedirect ?? result.Location?.AbsoluteUri ??
             throw new InvalidOperationException("A Core Document result must contain bytes or a redirect.");
         if (!MqttNativeReadReply.IsDocumentUrl(redirect))
         {
@@ -492,6 +500,11 @@ internal static class MqttNativeResourceRoute
             WriteMetadata(writer, metadata, null, cancellationToken);
             return;
         }
+        if (document.Bytes is not null && !MqttShortReadReply.CompatibleDocumentTypes(document.ContentType,
+            MqttShortReadReply.DocumentContentType(metadata)))
+        {
+            throw Error("unsupported_operation", "The selected Document and its metadata do not agree on a valid media type.");
+        }
         writer.WriteStartObject();
         writer.WriteStartObject("document");
         if (document.Bytes is { } bytes) { writer.WriteBase64String("base64", bytes); }
@@ -503,7 +516,7 @@ internal static class MqttNativeResourceRoute
         writer.WriteEndObject();
     }
 
-    private static void WriteMetadata(Utf8JsonWriter writer, JsonElement metadata, string? documentAttribute,
+    internal static void WriteMetadata(Utf8JsonWriter writer, JsonElement metadata, string? documentAttribute,
         CancellationToken cancellationToken)
     {
         var binaryAttribute = documentAttribute is null ? null : documentAttribute + "base64";
@@ -527,12 +540,16 @@ internal static class MqttNativeResourceRoute
     internal static bool HasOnlyVersionNegotiation(MqttNativeRequest request) =>
         HasNoFlags(request) || !request.Flags.EnumerateObject().Any(static flag => flag.Name != "specversion");
 
-    private static void RequireReadRoute(MqttVersionDeletion configuration, ClaimsPrincipal caller, MqttNativeRequest request)
+    internal static void RequireAuthenticatedCaller(ClaimsPrincipal caller)
     {
         if (!caller.Identities.Any(static identity => identity.IsAuthenticated))
         {
             throw Error("policy_denied", "The native MQTT Resource route requires an authenticated caller.");
         }
+    }
+
+    private static void RequireReadRoute(MqttVersionDeletion configuration, MqttNativeRequest request)
+    {
         var groupReads = configuration.GroupReadRoutesEnabled;
         var registry = request.Target.Kind == RegistryPathKind.Registry;
         var service = IsRegistryService(request);
@@ -642,15 +659,15 @@ internal static class MqttNativeResourceRoute
 
     private static RegistryPath Details(RegistryPath path) => RegistryPath.Parse(path.ToXid() + "$details");
 
-    private static RegistryPath? Location(Uri? location, Uri publicRoot)
+    private static RegistryPath? Location(Uri? location, Uri broker, string topicBase)
     {
         if (location is null) { return null; }
-        var prefix = publicRoot.AbsoluteUri.TrimEnd('/');
-        if (!location.IsAbsoluteUri || !location.AbsoluteUri.StartsWith(prefix + "/", StringComparison.Ordinal))
+        var address = MqttNavigationAddress.Parse(location.OriginalString, topicBase);
+        if (address.Broker != broker || address.Read.Surface is not null || address.Read.DocumentView)
         {
             throw Error("unsupported_operation", "Creation navigation is outside the configured Registry root.");
         }
-        return RegistryPath.Parse(location.AbsoluteUri[prefix.Length..]);
+        return address.Read.Target;
     }
 
     private static RegistryException Error(string code, string message) => new(new(code, "", message));

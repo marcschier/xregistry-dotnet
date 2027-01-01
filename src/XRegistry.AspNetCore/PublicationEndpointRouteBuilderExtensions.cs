@@ -273,7 +273,7 @@ public static class PublicationEndpointRouteBuilderExtensions
                 throw new PublicationException("document_version_mismatch", "",
                     "The retained Document selection does not have a valid Version path.");
             }
-            if (result.DocumentVersion is not { Kind: RegistryPathKind.Version, IsDetails: false } version)
+            if (result.DocumentVersion is not { Kind: RegistryPathKind.Version, HasView: false } version)
             {
                 if (snapshot.HasVersionPolicy) { return false; }
                 if (result.Path.Kind == RegistryPathKind.Resource && result.DocumentVersion is null &&
@@ -740,11 +740,11 @@ public static class PublicationEndpointRouteBuilderExtensions
             throw new PublicationException("invalid_inline_document", "",
                 "An inlined Document cannot replace or also declare an external URL.");
         }
-        if (hasJson && hasBase64 ||
+        if (hasJson && (hasBase64 || json.ValueKind == JsonValueKind.Null) ||
             hasBase64 && encoded.ValueKind != JsonValueKind.String)
         {
             throw new PublicationException("invalid_inline_document", "",
-                "A projected inline Document must have one JSON or Base64 representation.");
+                "A projected inline Document must have one non-null JSON or Base64 representation.");
         }
         if (hasBase64)
         {
@@ -1070,7 +1070,7 @@ public static class PublicationEndpointRouteBuilderExtensions
         target = default;
         var reference = JsonChild(JsonChild(source, "meta"), "xref");
         if (reference.ValueKind != JsonValueKind.String || reference.GetString() is not { } xid ||
-            RegistryPath.Parse(xid) is not { Kind: RegistryPathKind.Resource, IsDetails: false } path)
+            RegistryPath.Parse(xid) is not { Kind: RegistryPathKind.Resource, HasView: false } path)
         {
             return false;
         }

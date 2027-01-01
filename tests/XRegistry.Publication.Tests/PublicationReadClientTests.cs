@@ -69,7 +69,7 @@ public class PublicationReadClientTests
             fixture.RegistryDescriptor, "offline-complete");
         var failure = await Assert.That(async () => await fixture.Client(binding).OpenRecordAsync(openRecord))
             .Throws<PublicationException>();
-        await Assert.That(failure!.Code).IsEqualTo("open_context_mismatch");
+        await Assert.That(failure!.Code).IsEqualTo("inconsistent_snapshot");
         await Assert.That(binding.OpenedVersions.SequenceEqual([fixture.ManifestDescriptor.Reference.Version])).IsTrue();
         await Assert.That(binding.ChannelReadCount).IsEqualTo(0);
     }
@@ -393,9 +393,9 @@ public class PublicationReadClientTests
     [Arguments(true, "opcua", "opc.tcp://ua.example.test:4840", "applicationuri", "not a URI", "/parameters/applicationuri")]
     [Arguments(false, "opcua", "opc.tcp://ua.example.test:4840?state=1", "", "", "/endpoint")]
     [Arguments(true, "opcua", "opc.tcp:registry.example.test", "", "", "/endpoint")]
-    [Arguments(false, "mqtt", "mqtt://broker.example.test", "requesttopic", "registry/read", "/endpoint")]
-    [Arguments(false, "mqtt", "mqtts://broker.example.test", "", "", "/parameters/requesttopic")]
-    [Arguments(true, "mqtt", "mqtts://broker.example.test", "requesttopic", "registry/+", "/parameters/requesttopic")]
+    [Arguments(false, "mqtt", "mqtt://broker.example.test", "topicbase", "registry/read", "/endpoint")]
+    [Arguments(false, "mqtt", "mqtts://broker.example.test", "", "", "/parameters/topicbase")]
+    [Arguments(true, "mqtt", "mqtts://broker.example.test", "topicbase", "registry/+", "/parameters/topicbase")]
     public async Task SelectedBindingSyntaxRejectsBeforeResolverInvocation(
         bool channelHead, string kind, string endpoint, string parameter, string value, string errorPath)
     {
@@ -1004,18 +1004,17 @@ public class PublicationReadClientTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task SourceSnapshotWithoutAtomicPolicyUsesOrdinaryRequiredExtensionValidation(bool openChannel)
+    public async Task SourceSnapshotRequiresTrustedProvenanceEvenWithoutAtomicPolicy(bool openChannel)
     {
         var fixture = Fixture.Create(requiredExtension: true, capture: "source-snapshot");
         var validator = new ExtensionValidator("https://publisher.example.test/extensions/policy");
         var client = new PublicationReadClient((_, _) =>
             ValueTask.FromResult<IPublicationReadBinding>(fixture.Binding()), extensionValidators: [validator]);
 
-        var opened = await OpenFixtureAsync(client, fixture, openChannel);
-
-        await Assert.That(opened.Manifest.Capture).IsEqualTo("source-snapshot");
-        await Assert.That(validator.Calls).IsEqualTo(1);
-        await Assert.That(validator.Bytes!.SequenceEqual(fixture.ExtensionBytes)).IsTrue();
+        var error = await Assert.That(async () => await OpenFixtureAsync(client, fixture, openChannel))
+            .Throws<PublicationException>();
+        await Assert.That(error!.Code).IsEqualTo("atomic_capture_provenance_unsupported");
+        await Assert.That(validator.Calls).IsZero();
     }
 
     [Test]
@@ -1446,9 +1445,8 @@ public class PublicationReadClientTests
             Reference = new PublicationVersionReference(sourceAccess,
                 "/publications/source/snapshots/pinned/versions/manifest")
         };
-        var openRecord = PublicationOpenRecord.Create("urn:example:release", fixture.ManifestDescriptor,
-            fixture.RegistryDescriptor, "offline-complete",
-            sources: [new(sourceAccess, sourceSnapshot)]);
+        var openRecord = PublicationOpenRecordTests.ParseWithSource("urn:example:release", fixture.ManifestDescriptor,
+            fixture.RegistryDescriptor, "offline-complete", new(sourceAccess, sourceSnapshot));
         var binding = fixture.Binding();
         var requests = new List<PublicationRegistryAccess>();
         var client = new PublicationReadClient((access, _) =>
@@ -1649,6 +1647,48 @@ public class PublicationReadClientTests
     }
 
     [Test]
+    [Arguments("authorized")]
+    [Arguments("denied")]
+    [Arguments("wrong-scope")]
+    public async Task ForeignChannelHeadRequiresIndependentAccessAndMatchingScope(string scenario)
+    {
+        var fixture = Fixture.Create();
+        var foreign = Access with { Endpoint = "https://other.example.test" };
+        var head = fixture.ManifestDescriptor with
+        {
+            Reference = fixture.ManifestDescriptor.Reference with { Registry = foreign }
+        };
+        var channel = new FakeBinding(Access, fixture.ChannelMetadata with
+        {
+            Scope = scenario == "wrong-scope" ? "urn:example:other" : fixture.ChannelMetadata.Scope,
+            Head = head
+        }, new Dictionary<string, byte[]>(), int.MaxValue);
+        var remote = new FakeBinding(foreign, fixture.ChannelMetadata,
+            new Dictionary<string, byte[]> { [head.Reference.Version] = fixture.ManifestBytes }, int.MaxValue);
+        var registry = fixture.Binding();
+        var client = new PublicationReadClient((access, _) =>
+            ValueTask.FromResult<IPublicationReadBinding>(access.Endpoint == foreign.Endpoint
+                ? remote : channel.ChannelReadCount == 0 ? channel : registry),
+            canReadVersion: reference => reference.Registry.Endpoint != foreign.Endpoint || scenario != "denied");
+        if (scenario == "authorized")
+        {
+            var opened = await client.OpenChannelAsync(Access, ChannelResource);
+            await Assert.That(opened.OpenRecord.Channel!.Registry.Endpoint).IsEqualTo(Access.Endpoint);
+            await Assert.That(opened.OpenRecord.Snapshot.Reference.Registry.Endpoint).IsEqualTo(foreign.Endpoint);
+            await Assert.That(opened.GetExactRegistryBytes().SequenceEqual(fixture.RegistryBytes)).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await client.OpenChannelAsync(Access, ChannelResource))
+                .Throws<PublicationException>();
+            await Assert.That(failure!.Code).IsEqualTo(scenario == "denied" ? "policy_denied" : "inconsistent_snapshot");
+        }
+        await Assert.That(channel.ChannelReadCount).IsEqualTo(1);
+        await Assert.That(remote.OpenedVersions.Count).IsEqualTo(scenario == "denied" ? 0 : 1);
+        await Assert.That(registry.OpenedVersions.Count).IsEqualTo(scenario == "authorized" ? 1 : 0);
+    }
+
+    [Test]
     public async Task OpenChannelRejectsNegativeEpochAndChannelManifestScopeMismatch()
     {
         var negative = Fixture.Create();
@@ -1665,7 +1705,7 @@ public class PublicationReadClientTests
         var scopeError = await Assert.That(async () =>
                 await mismatched.Client().OpenChannelAsync(Access, ChannelResource))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected scope mismatch.");
-        await Assert.That(scopeError.Code).IsEqualTo("channel_manifest_mismatch");
+        await Assert.That(scopeError.Code).IsEqualTo("inconsistent_snapshot");
     }
 
     [Test]
@@ -2245,8 +2285,8 @@ public class PublicationReadClientTests
             Reference = new PublicationVersionReference(sourceAccess, "/publications/source/snapshots/pinned/versions/manifest")
         };
         var source = new PublicationSnapshotSource(sourceAccess, sourceSnapshot);
-        var withSources = PublicationOpenRecord.Create("urn:example:release", fixture.ManifestDescriptor,
-            fixture.RegistryDescriptor, "offline-complete", sources: [source]);
+        var withSources = PublicationOpenRecordTests.ParseWithSource("urn:example:release", fixture.ManifestDescriptor,
+            fixture.RegistryDescriptor, "offline-complete", source);
         var sourceBinding = fixture.Binding();
         var opened = await fixture.Client(sourceBinding).OpenRecordAsync(withSources);
 
@@ -2389,6 +2429,32 @@ public class PublicationReadClientTests
     }
 
     [Test]
+    public async Task OpenRecordCreationVerifiesBothPinsBeforeRepeatingCompositionSources()
+    {
+        var first = Fixture.Create();
+        var second = Fixture.Create(capture: "live-observation");
+        var bytes = PublicationComposition.Encode(
+            [new(Access, first.ManifestDescriptor), new(Access, second.ManifestDescriptor)],
+            first.RegistryDescriptor, first.RegistryDescriptor);
+        var fixture = Fixture.Create(additionalOptionalExtension: PublicationComposition.ExtensionUri,
+            extensionJson: Encoding.UTF8.GetString(bytes));
+        var manifest = PublicationManifest.Parse(fixture.ManifestBytes);
+        var open = PublicationOpenRecord.CreateWithSources(manifest, fixture.ManifestDescriptor, bytes);
+        await Assert.That(open.Sources.Select(source => source.Snapshot.Digest)
+            .SequenceEqual([first.ManifestDescriptor.Digest, second.ManifestDescriptor.Digest])).IsTrue();
+        var wrongManifest = await Assert.That(() => PublicationOpenRecord.CreateWithSources(
+            manifest, fixture.ManifestDescriptor with { Size = 0 }, bytes)).Throws<PublicationException>();
+        await Assert.That(wrongManifest!.Code).IsEqualTo("size_mismatch");
+        var truncated = await Assert.That(() => PublicationOpenRecord.CreateWithSources(
+            manifest, fixture.ManifestDescriptor, bytes.AsSpan(1))).Throws<PublicationException>();
+        await Assert.That(truncated!.Code).IsEqualTo("size_mismatch");
+        bytes[0] ^= 1;
+        var corrupt = await Assert.That(() => PublicationOpenRecord.CreateWithSources(
+            manifest, fixture.ManifestDescriptor, bytes)).Throws<PublicationException>();
+        await Assert.That(corrupt!.Code).IsEqualTo("digest_mismatch");
+    }
+
+    [Test]
     [Arguments("matching")]
     [Arguments("size")]
     [Arguments("endpoint")]
@@ -2427,8 +2493,8 @@ public class PublicationReadClientTests
             "endpoint" => source with { Registry = source.Registry with { Endpoint = "https://different.example.test" } },
             _ => source
         };
-        var context = PublicationOpenRecord.Create("urn:example:release", fixture.ManifestDescriptor,
-            fixture.RegistryDescriptor, "offline-complete", sources: [repeated]);
+        var context = PublicationOpenRecordTests.ParseWithSource("urn:example:release", fixture.ManifestDescriptor,
+            fixture.RegistryDescriptor, "offline-complete", repeated);
         if (variation == "empty")
         {
             var json = JsonNode.Parse(context.GetExactBytes())!.AsObject();
@@ -2440,7 +2506,8 @@ public class PublicationReadClientTests
         {
             var failure = await Assert.That(async () => await opened.ReadCompositionAsync())
                 .Throws<PublicationException>();
-            await Assert.That(failure!.Code).IsEqualTo("source_context_mismatch");
+            await Assert.That(failure!.Code).IsEqualTo("inconsistent_snapshot");
+            await Assert.That(failure.Path).IsEqualTo(variation == "empty" ? "/sources" : "/sources/0");
         }
         else
         {
@@ -3399,9 +3466,8 @@ public class PublicationReadClientTests
         var sourceDescriptor = new PublicationByteDescriptor(new(sourceAccess,
             "/publications/source/snapshots/" + new string('b', 64) + "/versions/manifest"),
             "sha256:" + new string('b', 64), 37);
-        var context = PublicationOpenRecord.Create("urn:example:release", fixture.ManifestDescriptor,
-            fixture.RegistryDescriptor, "offline-complete",
-            sources: [new(sourceAccess, sourceDescriptor)]);
+        var context = PublicationOpenRecordTests.ParseWithSource("urn:example:release", fixture.ManifestDescriptor,
+            fixture.RegistryDescriptor, "offline-complete", new(sourceAccess, sourceDescriptor));
         var binding = fixture.Binding();
         var requests = new List<PublicationVersionReference>();
         var resolutions = new List<PublicationRegistryAccess>();

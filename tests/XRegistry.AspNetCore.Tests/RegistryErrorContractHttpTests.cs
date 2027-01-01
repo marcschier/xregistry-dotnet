@@ -37,7 +37,8 @@ public class RegistryErrorContractHttpTests
         {
             Content = new ByteArrayContent(Encoding.UTF8.GetBytes(document))
         };
-        create.Content.Headers.ContentType = new("application/json");
+        create.Content.Headers.ContentType = new("application/tm+json");
+        create.Headers.Add("xRegistry-wotid", "urn:example:tm-url");
         using var created = await host.Client.SendAsync(create);
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created)
             .Because(await created.Content.ReadAsStringAsync());
@@ -80,7 +81,9 @@ public class RegistryErrorContractHttpTests
         using var content = new StringContent(
             $$$"""{"id":"urn:example:td","version":{"instance":"{{{authoredVersion}}}"}}""",
             Encoding.UTF8, "application/json");
-        using var response = await host.Client.PutAsync(path + suffix, content);
+        using var request = new HttpRequestMessage(HttpMethod.Put, path + suffix) { Content = content };
+        request.Headers.Add("xRegistry-wotid", "urn:example:td");
+        using var response = await host.Client.SendAsync(request);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         var problem = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
@@ -106,8 +109,8 @@ public class RegistryErrorContractHttpTests
         "An unknown Resource type (unknown) was specified for Group type \"teams\".", "/teams/g/unknown/r", """{"group":"teams","name":"unknown"}""")]
     [Arguments("GET", "/model/extra", null, 404, "api_not_found", "http.md",
         "The specified API is not supported: /model/extra.", "/model/extra", "{}")]
-    [Arguments("PATCH", "/teams/g/files/f", null, 405, "details_required", "http.md",
-        "$details suffix is needed when using PATCH for the entity: /teams/g/files/f.", "/teams/g/files/f", "{}")]
+    [Arguments("PATCH", "/teams/g/files/f", null, 405, "view_required", "http.md",
+        "A $ view indicator suffix is needed when using PATCH for the entity: /teams/g/files/f.", "/teams/g/files/f", "{}")]
     [Arguments("PUT", "/teams/g", null, 400, "missing_body", "http.md",
         "For \"/teams/g\", the request is missing an HTTP body - try '{}'.", "/teams/g", "{}")]
     [Arguments("PUT", "/teams/g", """{"unknown":1}""", 400, "unknown_attribute", "spec.md",
@@ -143,16 +146,10 @@ public class RegistryErrorContractHttpTests
     [Arguments("GET", "/?inline=teams.name", null, 400, "bad_inline", "spec.md",
         "For \"/\", an error was found in \"inline\" value (teams.name): The named attribute is not inlineable.", "/",
         """{"value":"teams.name","error_detail":"The named attribute is not inlineable"}""")]
-    [Arguments("GET", "/$details", null, 400, "bad_details", "spec.md",
-        "Use of \"$details\" in this context is not allowed: /$details.", "/$details", "{}")]
-    [Arguments("GET", "/model$details", null, 400, "bad_details", "spec.md",
-        "Use of \"$details\" in this context is not allowed: /model$details.", "/model$details", "{}")]
-    [Arguments("GET", "/teams$details", null, 400, "bad_details", "spec.md",
-        "Use of \"$details\" in this context is not allowed: /teams$details.", "/teams$details", "{}")]
-    [Arguments("GET", "/teams/g/notes/n/meta$details", null, 400, "bad_details", "spec.md",
-        "Use of \"$details\" in this context is not allowed: /teams/g/notes/n/meta$details.", "/teams/g/notes/n/meta$details", "{}")]
-    [Arguments("GET", "/teams/g/notes/n/versions$details", null, 400, "bad_details", "spec.md",
-        "Use of \"$details\" in this context is not allowed: /teams/g/notes/n/versions$details.", "/teams/g/notes/n/versions$details", "{}")]
+    [Arguments("GET", "/$unknown", null, 400, "bad_view", "spec.md",
+        "Unknown view (unknown) was specified for \"/$unknown\".", "/$unknown", """{"view":"unknown"}""")]
+    [Arguments("GET", "/model$details", null, 400, "bad_view", "spec.md",
+        "Unknown view (details) was specified for \"/model$details\".", "/model$details", """{"view":"details"}""")]
     [Arguments("GET", "/teams/-bad", null, 400, "malformed_id", "spec.md",
         "For \"https://public.example/registry/teams/-bad\", the specified ID value (-bad) is malformed: The identifier does not satisfy the Core ID grammar.",
         "https://public.example/registry/teams/-bad", """{"id":"-bad","error_detail":"The identifier does not satisfy the Core ID grammar"}""")]
@@ -295,6 +292,7 @@ public class RegistryErrorContractHttpTests
         request.Headers.Host = "attacker.invalid";
         using var response = await host.Client.SendAsync(request);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That(response.ReasonPhrase).IsEqualTo("Not Found");
         var body = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(body.GetProperty("type").GetString()).IsEqualTo("https://github.com/xregistry/spec/blob/main/core/spec.md#not_found");
         await Assert.That(body.GetProperty("title").GetString()).IsEqualTo("The targeted entity (/teams/missing) cannot be found.");
@@ -303,7 +301,8 @@ public class RegistryErrorContractHttpTests
         await Assert.That(body.GetProperty("code").GetString()).IsEqualTo("not_found");
         await Assert.That(body.TryGetProperty("args", out _)).IsFalse();
         await Assert.That(response.Headers.GetValues("Link").Single()).IsEqualTo("<https://public.example/registry>;rel=xregistry-root");
-        await Assert.That(Guid.TryParseExact(response.Headers.GetValues("xRegistry-txid").Single(), "N", out _)).IsTrue();
+        await Assert.That(response.Headers.Contains("xRegistry-txid")).IsFalse();
+        await Assert.That(body.TryGetProperty("txid", out _)).IsFalse();
         await Assert.That(body.GetRawText().Contains("attacker.invalid", StringComparison.Ordinal)).IsFalse();
     }
 
@@ -334,7 +333,7 @@ public class RegistryErrorContractHttpTests
             {"available":{"capabilities":{"mutable":true},"entities":{"mutable":true},"model":{"mutable":false}}}
             """, Encoding.UTF8, "application/json"));
         await Assert.That(changed.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(changed.Headers.Contains("xRegistry-xregcorrelationid")).IsTrue();
+        await Assert.That(changed.Headers.Contains("xRegistry-txid")).IsTrue();
         using var disabled = await host.Client.GetAsync("/modelsource");
         await AssertProblem(disabled, 400, "not_available", "spec.md", "The requested data (modelsource) is not available.", "modelsource", "{}");
         using var unsupported = await host.Client.GetAsync("/modelsource/extension");
@@ -397,6 +396,19 @@ public class RegistryErrorContractHttpTests
         await Assert.That(body.GetProperty("fileid").GetString()).IsEqualTo("f");
         await Assert.That(body.TryGetProperty("file", out _)).IsFalse();
         await Assert.That(body.TryGetProperty("filebase64", out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("...")]
+    [Arguments("   ")]
+    [Arguments("token=private")]
+    public async Task UnusableGenericExplanationGetsANonemptyTitleAndMatchingArgument(string explanation)
+    {
+        await using var host = await HttpTests.TestHost.StartAsync(policy: new GenericErrorPolicy(explanation));
+        using var response = await host.Client.GetAsync("/teams");
+        await AssertProblem(response, 400, "bad_request", "spec.md",
+            "Additional error details were withheld by the registry.", "/teams",
+            """{"error_detail":"Additional error details were withheld by the registry"}""");
     }
 
     [Test]
@@ -565,6 +577,9 @@ public class RegistryErrorContractHttpTests
         await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("bad_request");
+        await AssertProblem(rejected, 400, "bad_request", "spec.md",
+            "A non-null Document URL requires an empty HTTP body.", path,
+            """{"error_detail":"A non-null Document URL requires an empty HTTP body"}""");
         using var retained = await host.Client.GetAsync(path);
         await Assert.That(Convert.ToHexString(await retained.Content.ReadAsByteArrayAsync())).IsEqualTo("010203");
 
@@ -597,6 +612,8 @@ public class RegistryErrorContractHttpTests
         await Assert.That(response.Headers.GetValues("xRegistry-fileid").Single()).IsEqualTo("f");
         await Assert.That(response.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("1");
         await Assert.That(RegistryHeaderEncoding.Decode(response.Headers.GetValues("xRegistry-self").Single()))
+            .IsEqualTo("https://public.example/registry" + path);
+        await Assert.That(RegistryHeaderEncoding.Decode(response.Headers.GetValues("xRegistry-detailsurl").Single()))
             .IsEqualTo("https://public.example/registry" + path + "$details");
         await Assert.That(response.Headers.Contains("xRegistry-versionsurl")).IsEqualTo(!exactVersion);
         await Assert.That(response.Content.Headers.ContentDisposition!.DispositionType).IsEqualTo("attachment");
@@ -605,7 +622,7 @@ public class RegistryErrorContractHttpTests
     }
 
     [Test]
-    public async Task DocumentUrlCreationKeepsRedirectLocationAndNewVersionIdentity()
+    public async Task DocumentUrlCreationReturnsResourceLocationAndNewVersionIdentity()
     {
         var policy = new ReferencePolicy();
         await using var host = await HttpTests.TestHost.StartAsync(documentReferencePolicy: policy);
@@ -618,23 +635,28 @@ public class RegistryErrorContractHttpTests
         request.Headers.TryAddWithoutValidation("xRegistry-fileurl", "https://documents.example/item");
 
         using var response = await client.SendAsync(request);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.SeeOther);
-        await Assert.That(response.Headers.Location!.AbsoluteUri).IsEqualTo("https://documents.example/item");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(response.Headers.Location!.AbsoluteUri).IsEqualTo("https://public.example/registry/teams/g/files/f");
         await Assert.That(response.Content.Headers.ContentLocation!.AbsoluteUri)
-            .IsEqualTo("https://public.example/registry/teams/g/files/f/versions/1$details");
+            .IsEqualTo("https://public.example/registry/teams/g/files/f/versions/1");
         await Assert.That(RegistryHeaderEncoding.Decode(response.Headers.GetValues("xRegistry-self").Single()))
-            .IsEqualTo("https://public.example/registry/teams/g/files/f$details");
+            .IsEqualTo(response.Headers.Location.AbsoluteUri);
+        foreach (var locator in new[] { "xRegistry-fileurl", "xRegistry-documenturl" })
+        {
+            await Assert.That(RegistryHeaderEncoding.Decode(response.Headers.GetValues(locator).Single()))
+                .IsEqualTo("https://documents.example/item");
+        }
         await Assert.That(response.Content.Headers.ContentDisposition!.FileName!.Trim('"')).IsEqualTo("f");
         await Assert.That((await response.Content.ReadAsByteArrayAsync()).Length).IsEqualTo(0);
 
         using var metadata = await client.GetAsync("/teams/g/files/f/versions/1$details");
         await Assert.That(metadata.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var self = RegistryJson.Parse(await metadata.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("self").GetString();
-        await Assert.That(self).IsEqualTo(response.Content.Headers.ContentLocation!.AbsoluteUri);
+        await Assert.That(self).IsEqualTo(response.Content.Headers.ContentLocation!.AbsoluteUri + "$details");
     }
 
     [Test]
-    public async Task DocumentUrlResourcePostReturnsExternalRedirect()
+    public async Task DocumentUrlResourcePostReturnsCreatedVersionWithoutRedirect()
     {
         var policy = new ReferencePolicy();
         await using var host = await HttpTests.TestHost.StartAsync(documentReferencePolicy: policy);
@@ -648,12 +670,13 @@ public class RegistryErrorContractHttpTests
         request.Headers.TryAddWithoutValidation("xRegistry-fileurl", "https://documents.example/item");
 
         using var response = await client.SendAsync(request);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.SeeOther);
-        await Assert.That(response.Headers.Location!.AbsoluteUri).IsEqualTo("https://documents.example/item");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(response.Headers.Location!.AbsoluteUri).IsEqualTo("https://public.example/registry/teams/g/files/f/versions/v1");
         await Assert.That(response.Content.Headers.ContentLocation!.AbsoluteUri)
-            .IsEqualTo("https://public.example/registry/teams/g/files/f/versions/v1$details");
+            .IsEqualTo(response.Headers.Location.AbsoluteUri);
         await Assert.That(RegistryHeaderEncoding.Decode(response.Headers.GetValues("xRegistry-self").Single()))
-            .IsEqualTo("https://public.example/registry/teams/g/files/f/versions/v1$details");
+            .IsEqualTo(response.Headers.Location.AbsoluteUri);
+        await Assert.That(response.Headers.GetValues("xRegistry-documenturl").Single()).IsEqualTo("https://documents.example/item");
         await Assert.That(response.Content.Headers.ContentDisposition!.FileName!.Trim('"')).IsEqualTo("f");
         await Assert.That(await response.Content.ReadAsByteArrayAsync()).IsEmpty();
     }
@@ -831,6 +854,13 @@ public class RegistryErrorContractHttpTests
     {
         public ValueTask<bool> AuthorizeAsync(ClaimsPrincipal caller, RegistryAccess access, RegistryPath path,
             CancellationToken cancellationToken = default) => ValueTask.FromResult(true);
+    }
+
+    private sealed class GenericErrorPolicy(string explanation) : IRegistryAuthorizationPolicy
+    {
+        public ValueTask<bool> AuthorizeAsync(ClaimsPrincipal caller, RegistryAccess access, RegistryPath path,
+            CancellationToken cancellationToken = default) =>
+            throw new RegistryException(new("bad_request", path.EscapedPath, explanation));
     }
 
     private sealed class SensitivePolicy : IRegistryAuthorizationPolicy

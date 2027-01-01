@@ -44,27 +44,34 @@ public sealed partial class RegistryEngine
             }
         }
 
-        private async ValueTask InitializeQueryAsync(RegistryPath path)
+        internal async ValueTask InitializeQueryAsync(RegistryPath path, bool validateOnly = false)
         {
-            var paging = IsCollection(path.Kind) && ShouldStartPagination();
+            ValidateInline(path, _flags.Inline);
+            var paging = !validateOnly && IsCollection(path.Kind) && ShouldStartPagination();
             if (_flags.Filters.Count == 0 && _flags.FilterGroups.Count == 0 && _flags.Sort is null && !paging)
             {
                 return;
             }
 
             QueryWork.Spend();
-            _readDependencies.Add(ServerJson.Key(path));
-            _readingQuerySource = true;
             try
             {
-                _querySelection = await RegistryQuery.EvaluateAsync(_model, new QuerySource(this),
-                    new(path, _engine.PublicRoot)
-                    {
-                        Filters = _flags.Filters,
-                        FilterGroups = _flags.FilterGroups,
-                        Sort = _flags.Sort,
-                        DefaultSortById = paging
-                    }, QueryWork.Shared).ConfigureAwait(false);
+                var query = new RegistryQueryRequest(path, _engine.PublicRoot)
+                {
+                    Filters = _flags.Filters,
+                    FilterGroups = _flags.FilterGroups,
+                    Sort = _flags.Sort,
+                    DefaultSortById = true
+                };
+                if (validateOnly)
+                {
+                    _ = RegistryQuery.Compile(_model, query, QueryWork.Shared);
+                    return;
+                }
+                _readDependencies.Add(ServerJson.Key(path));
+                _readingQuerySource = true;
+                _querySelection = await RegistryQuery.EvaluateAsync(_model, new QuerySource(this), query, QueryWork.Shared)
+                    .ConfigureAwait(false);
             }
             catch (RegistryException exception) when (exception.Diagnostic.Code is "bad_filter" or "bad_sort")
             {
@@ -91,7 +98,8 @@ public sealed partial class RegistryEngine
             if (pointer.Length != 0 || _querySelection is null ||
                 _querySelection.Target.EscapedPath != ServerJson.Key(path))
             {
-                return children;
+                return children.Count < 2 ? children :
+                    children.OrderBy(static child => LeafId(child.Key), QueryComparison.IdOrder).ToList();
             }
 
             var byPath = children.ToDictionary(entity => ServerJson.Key(LogicalChild(path, entity)), StringComparer.Ordinal);
@@ -110,9 +118,15 @@ public sealed partial class RegistryEngine
 
         private string CollectionUrl(string collectionKey, int count)
         {
-            return _querySelection is null || _context.EncodeReadNavigation is not null
-                ? NavigationUrl(collectionKey)
-                : _querySelection.CollectionUrl(RegistryPath.Parse(collectionKey), count);
+            if (_querySelection is null || _context.EncodeReadNavigation is not null)
+            {
+                return EntityUrl(collectionKey);
+            }
+
+            var link = _querySelection.CollectionUrl(RegistryPath.Parse(collectionKey), count);
+            if (_operation.Path.View is not (RegistryView.Document or RegistryView.Bare)) { return link; }
+            var query = link.IndexOf('?');
+            return link.Insert(query < 0 ? link.Length : query, _operation.Path.ViewSuffix);
         }
 
         private static RegistryPath LogicalChild(RegistryPath collection, Entity entity) =>
@@ -176,6 +190,7 @@ public sealed partial class RegistryEngine
                     }
 
                     attributes = (JsonObject)entity.Attributes.DeepClone();
+                    if (path.Kind == RegistryPathKind.Version) { request.ProjectWotDiscovery(attributes, request.ResourceDefinition(path)); }
                     if (path.Kind is RegistryPathKind.Resource or RegistryPathKind.Meta && source.Attributes["xref"] is { } xref)
                     {
                         attributes["xref"] = xref.DeepClone();

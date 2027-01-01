@@ -13,6 +13,79 @@ namespace XRegistry.Server.Tests;
 public class ModelAndVersionTests
 {
     [Test]
+    public async Task InitialBatchSelectsANonNewestDefaultAndRollsBackInvalidPrunedCandidates()
+    {
+        const string model = """
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note",
+              "hasdocument":false,"versionmode":"semver","singleversionroot":true,"maxversions":2,
+              "attributes":{"rank":{"type":"integer","required":true}}}}}}}
+            """;
+        const string resource = "/teams/g/notes/n";
+        const string batch = """
+            {"versions":{"3.0.0":{"rank":3},"1.0.0":{"rank":1},"2.0.0":{"rank":2}}}
+            """;
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model, persistence: store);
+        var selection = new KeyValuePair<string, string?>("setdefaultversionid", "2.0.0");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, resource,
+            batch.Replace("\"rank\":1", "\"rank\":\"wrong\"", StringComparison.Ordinal), selection), "invalid_attribute");
+        using var rejected = await store.ReadSnapshotAsync();
+        await Assert.That(rejected.Generation).IsEqualTo(before.Generation);
+        await Assert.That(await engine.ReadEventBatchesAsync(Writer())).IsEmpty();
+
+        await Send(engine, RegistryAction.Replace, resource, batch, selection);
+        var reopened = Create(model, persistence: store);
+        var selected = (await Send(reopened, RegistryAction.Read, resource)).Metadata!.RootElement;
+        await Assert.That(selected.GetProperty("rank").GetInt32()).IsEqualTo(2);
+        var meta = (await Send(reopened, RegistryAction.Read, resource + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("2.0.0");
+        await Assert.That(meta.GetProperty("defaultversionsticky").GetBoolean()).IsTrue();
+        var versions = (await Send(reopened, RegistryAction.Read, resource + "/versions")).Metadata!.RootElement;
+        await Assert.That(versions.EnumerateObject().Count()).IsEqualTo(2);
+        await Assert.That(versions.GetProperty("2.0.0").GetProperty("ancestorid").GetString()).IsEqualTo("2.0.0");
+        await Assert.That(versions.GetProperty("3.0.0").GetProperty("ancestorid").GetString()).IsEqualTo("2.0.0");
+        await Assert.That(versions.GetProperty("3.0.0").GetProperty("isdefault").GetBoolean()).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task BackdatedSingleVersionWritesMayPruneTheirOwnResponse(bool post)
+    {
+        const string model = """
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{
+              "singular":"note","hasdocument":false,"versionmode":"createdat","maxversions":1,"singleversionroot":true
+            }}}}}
+            """;
+        const string resource = "/teams/g/notes/n";
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model, store);
+        await Send(engine, RegistryAction.Replace, resource + "/versions/foo", """{"createdat":"2026-12-12T00:00:00Z"}""");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, post ? RegistryAction.Post : RegistryAction.Replace,
+            post ? resource : resource + "/versions/bar", """{"versionid":"bar","createdat":"2000-01-01T00:00:00Z"}""",
+            new KeyValuePair<string, string?>("filter", "name!x")), "bad_filter");
+        using var rejected = await store.ReadSnapshotAsync();
+        await Assert.That(rejected.Generation).IsEqualTo(before.Generation);
+        var result = await Send(engine, post ? RegistryAction.Post : RegistryAction.Replace,
+            post ? resource : resource + "/versions/bar", """{"versionid":"bar","createdat":"2000-01-01T00:00:00Z"}""");
+        await Assert.That(result.Kind).IsEqualTo(RegistryResultKind.NoContent);
+        await Assert.That(result.ContentLocation).IsNull();
+        await Assert.That(result.Location).IsNull();
+
+        engine = Create(model, store);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, resource + "/versions/bar"), "not_found");
+        var retained = (await Send(engine, RegistryAction.Read, resource + "/versions")).Metadata!.RootElement.EnumerateObject().Single();
+        await Assert.That(retained.Name).IsEqualTo("foo");
+        await Assert.That(retained.Value.GetProperty("ancestorid").GetString()).IsEqualTo("foo");
+        await Assert.That(retained.Value.GetProperty("isdefault").GetBoolean()).IsTrue();
+        var meta = (await Send(engine, RegistryAction.Read, resource + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("foo");
+        await Assert.That(meta.GetProperty("defaultversionsticky").GetBoolean()).IsFalse();
+    }
+
+    [Test]
     [Arguments("1.0.0", "2.0.0")]
     [Arguments("3.0.0", "3.0.0")]
     public async Task SingleVersionRetentionKeepsTheNewestSemanticVersion(string incoming, string survivor)
@@ -1132,6 +1205,60 @@ public class ModelAndVersionTests
     }
 
     [Test]
+    [Arguments("/versions", """{"absent":{}}""")]
+    [Arguments("/versions", "{}")]
+    [Arguments("/versions/Root", null)]
+    public async Task DeleteCannotSelectAMissingVersionEvenWhenNoMembersRemain(string suffix, string? body)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: store);
+        const string path = "/teams/g/notes/n";
+        await Send(engine, RegistryAction.Replace, path + "/versions/Root", "{}");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Delete, path + suffix, body,
+            new KeyValuePair<string, string?>("setdefaultversionid", "missing")), "unknown_id");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var retained = await Send(engine, RegistryAction.Read, path + "/versions/Root");
+        await Assert.That(retained.Metadata!.RootElement.GetProperty("isdefault").GetBoolean()).IsTrue();
+    }
+
+    [Test]
+    public async Task EmptyVersionsPatchAppliesTheDefaultSelectionAndRejectsMissingIds()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: store);
+        const string path = "/teams/g/notes/n";
+        await Send(engine, RegistryAction.Replace, path + "/versions/Root", "{}");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path + "/versions", "{}",
+            new KeyValuePair<string, string?>("setdefaultversionid", "missing")), "unknown_id");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Send(engine, RegistryAction.Patch, path + "/versions", "{}",
+            new KeyValuePair<string, string?>("setdefaultversionid", "Root"));
+        var meta = (await Send(engine, RegistryAction.Read, path + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("defaultversionsticky").GetBoolean()).IsTrue();
+    }
+
+    [Test]
+    [Arguments("Selected")]
+    [Arguments("null")]
+    public async Task InitialDefaultFlagPrecedesConflictingMetaWithoutCreatingExtraVersion(string flag)
+    {
+        var engine = Create();
+        const string path = "/teams/g/notes/n";
+        await Send(engine, RegistryAction.Replace, path, """
+            {"meta":{"defaultversionid":"Ignored","defaultversionsticky":true},"versions":{"Selected":{"name":"only"}}}
+            """, new KeyValuePair<string, string?>("setdefaultversionid", flag));
+        var versions = (await Send(engine, RegistryAction.Read, path + "/versions")).Metadata!.RootElement;
+        await Assert.That(versions.EnumerateObject().Single().Name).IsEqualTo("Selected");
+        var meta = (await Send(engine, RegistryAction.Read, path + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("Selected");
+        await Assert.That(meta.GetProperty("defaultversionsticky").GetBoolean()).IsEqualTo(flag != "null");
+    }
+
+    [Test]
     public async Task DefaultSelectionFlagRejectsInvalidUsesWithoutPersistingMutations()
     {
         var store = new InMemoryRegistryPersistence();
@@ -1176,6 +1303,10 @@ public class ModelAndVersionTests
             await ExpectCode(() => Send(engine, RegistryAction.Patch, path, "{}", new KeyValuePair<string, string?>("setdefaultversionid", "Root")), "bad_flag");
             await AssertUnchangedAsync(engine);
         }
+        await ExpectCode(() => Send(engine, RegistryAction.Post, "/teams/g/notes/n/versions",
+            """{"first":{"name":"one"},"second":{"name":"two"}}""",
+            new KeyValuePair<string, string?>("setdefaultversionid", "request")), "bad_flag");
+        await AssertUnchangedAsync(engine);
         await ExpectCode(() => Send(engine, RegistryAction.Post, "/teams/g/notes/n",
             """{"versionid":"Root","name":"changed"}""", new KeyValuePair<string, string?>("setdefaultversionid", "request")),
             "defaultversionid_request");
@@ -2386,6 +2517,105 @@ public class ModelAndVersionTests
     }
 
     [Test]
+    [Arguments("password", false)]
+    [Arguments("accessToken", true)]
+    [Arguments("privateKey", false)]
+    public async Task ApiPublisherCanRejectEmbeddedCredentialsBeforeCommit(string field, bool validate)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var inspected = new List<string>();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "api-policy",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.Api),
+            ResourceValidator = validate ? new BuiltInRegistryResourceValidator { EnableHttpApi = true } : null,
+            ApproveApiDocument = (path, candidate, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                inspected.Add(path.ToXid());
+                using var stream = candidate.Document.OpenRead();
+                using var document = System.Text.Json.JsonDocument.Parse(stream);
+                var scheme = document.RootElement.GetProperty("components").GetProperty("securitySchemes").GetProperty("Auth");
+                return scheme.EnumerateObject().All(member => member.Name is "type" or "scheme");
+            }
+        }, store, new PermitPolicy());
+        const string path = "/apigroups/g/apis/plant";
+        const string description = """
+            {"openapi":"3.1.0","info":{"title":"Plant","version":"1"},"paths":{},
+             "components":{"securitySchemes":{"Auth":{"type":"http","scheme":"bearer"}}}}
+            """;
+        static string Details(string version, string value) => $$"""
+            {"versionid":"{{version}}","format":"OpenAPI/3.1","contenttype":"application/json",
+             "apibase64":"{{Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(value))}}"}
+            """;
+        await Send(engine, RegistryAction.Replace, path + "$details", Details("v1", description));
+        using var before = await store.ReadSnapshotAsync();
+        var rejected = description.Replace("\"bearer\"", $"\"bearer\",\"x-{field}\":\"fixture\"", StringComparison.Ordinal);
+        await ExpectCode(() => Send(engine, RegistryAction.Post, path + "$details", Details("v2", rejected)), "forbidden");
+        await Assert.That(inspected.Contains(path + "/versions/v2", StringComparer.Ordinal)).IsTrue();
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, path + "/versions/v2"), "not_found");
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "application/json",
+        """{"openapi":"3.0.3","info":{"title":"Plant","version":"1"},"paths":{"/read":{"get":{"responses":{"200":{"description":"OK"}}}}}}""",
+        "\"description\":\"OK\"", "\"description\":false")]
+    [Arguments("OpenAPI/3.1", "application/json",
+        """{"openapi":"3.1.0","info":{"title":"Plant","version":"1"},"paths":{"/read":{"get":{"responses":{"200":{"description":"OK"}}}}}}""",
+        "\"description\":\"OK\"", "\"description\":false")]
+    [Arguments("Swagger/2.0", "application/json",
+        """{"swagger":"2.0","info":{"title":"Plant","version":"1"},"paths":{"/read":{"get":{"responses":{"200":{"description":"OK"}}}}}}""",
+        "\"description\":\"OK\"", "\"description\":false")]
+    [Arguments("OpenRPC/1.4", "application/json",
+        """{"openrpc":"1.4.0","info":{"title":"Plant","version":"1"},"methods":[{"name":"Read","params":[]}]}""",
+        "\"params\":[]", "\"params\":{}")]
+    [Arguments("WSDL/1.1", "application/xml",
+        """<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:t="urn:plant" targetNamespace="urn:plant"><message name="Input"/><portType name="Port"><operation name="Read"><input message="t:Input"/></operation></portType></definitions>""",
+        "t:Input", "t:Missing")]
+    [Arguments("WSDL/2.0", "application/wsdl+xml",
+        """<description xmlns="http://www.w3.org/ns/wsdl" targetNamespace="urn:plant"><interface name="Port"><operation name="Read"><input element="#none"/><output element="#any"/></operation></interface></description>""",
+        "#any", "#invalid")]
+    [Arguments("GraphQL/September2025", "application/graphql", "type Query { read: String }", "String", "Missing")]
+    [Arguments("Thrift", "text/plain", "service Plant { string read() }", "string", "Missing")]
+    [Arguments("Smithy/2.0", "application/json",
+        """{"smithy":"2.0","shapes":{"plant#Read":{"type":"operation"}}}""", "operation", "unknown")]
+    public async Task ApiProfileViolationsLeaveTheValidatedVersionAndEventsUnchanged(
+        string format, string contentType, string document, string valid, string invalid)
+    {
+        using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Api);
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "api-validation",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(source.RootElement.GetRawText())),
+            ResourceValidator = new BuiltInRegistryResourceValidator
+            {
+                EnableHttpApi = true, EnableOpenRpc = true, EnableWsdl = true, EnableThrift = true
+            }
+        }, store, new PermitPolicy());
+        const string path = "/apigroups/g/apis/plant";
+        string Details(string version, string text) => $$"""
+            {"versionid":"{{version}}","format":"{{format}}","contenttype":"{{contentType}}",
+             "apibase64":"{{Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text))}}"}
+            """;
+        var first = await Send(engine, RegistryAction.Replace, path + "$details", Details("v1", document));
+        await Assert.That(first.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Post, path + "$details",
+            Details("v2", document.Replace(valid, invalid, StringComparison.Ordinal))), "format_violation");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, path + "/versions/v2"), "not_found");
+        var retained = await Send(engine, RegistryAction.Read, path + "$details");
+        await Assert.That(retained.Metadata!.RootElement.GetProperty("versionid").GetString()).IsEqualTo("v1");
+        await Assert.That(retained.Metadata.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+    }
+
+    [Test]
     public async Task ApiAvroProtocolRejectsAnInvalidVersionWithoutChangingThePublishedDocument()
     {
         using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Api);
@@ -2473,6 +2703,50 @@ public class ModelAndVersionTests
         await Assert.That(after).IsEqualTo(before);
         await ExpectCode(() => Send(engine, RegistryAction.Read, api + "/versions/invalid$details"), "not_found");
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments("backward", "rpc Get(Other) returns (Reply);")]
+    [Arguments("forward", "rpc Get(Request) returns (Other);")]
+    [Arguments("full", "rpc Rename(Request) returns (Reply);")]
+    [Arguments("backward_transitive", "rpc Get(stream Request) returns (Reply);")]
+    [Arguments("forward_transitive", "rpc Get(Request) returns (stream Reply);")]
+    [Arguments("full_transitive", "rpc Get(stream Request) returns (stream Reply);")]
+    public async Task ApiGrpcModesDoNotCertifyChangedServiceContracts(string mode, string changed)
+    {
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "api-compatibility",
+            PublicRoot = new("https://registry.example"),
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.Api),
+            ResourceValidator = new BuiltInRegistryResourceValidator()
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        var capabilities = (await Send(engine, RegistryAction.Read, "/capabilities")).Metadata!.RootElement;
+        var modes = capabilities.GetProperty("compatibilities").GetProperty("gRPC/proto3");
+        await Assert.That(modes.EnumerateArray().Any(item => item.GetString() == mode)).IsTrue();
+        const string path = "/apigroups/g/apis/grpc$details";
+        const string original = "rpc Get(Request) returns (Reply);";
+        string Metadata(string id, string method)
+        {
+            var source = "syntax='proto3'; package p; message Request {} message Reply {} message Other {} " +
+                "service Lookup { " + method + " }";
+            var bytes = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(source));
+            var policy = id == "v1" ? ",\"meta\":{\"compatibility\":\"" + mode + "\"}" : "";
+            return $$$"""
+                {"versionid":"{{{id}}}","format":"gRPC/proto3","contenttype":"text/plain","apibase64":"{{{bytes}}}"{{{policy}}}}
+                """;
+        }
+        await Send(engine, RegistryAction.Replace, path, Metadata("v1", original));
+        var same = await Send(engine, RegistryAction.Post, path, Metadata("v2", original));
+        await Assert.That(same.Metadata!.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsTrue();
+        var next = await Send(engine, RegistryAction.Post, path, Metadata("v3", changed));
+        await Assert.That(next.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+        await Assert.That(next.Metadata.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
+        await Assert.That(next.Metadata.RootElement.GetProperty("compatibilityvalidatedreason").GetString()!)
+            .Contains("compatibility.policy");
+        var repeated = await Send(engine, RegistryAction.Post, path, Metadata("v4", changed));
+        await Assert.That(repeated.Metadata!.RootElement.GetProperty("compatibilityvalidated").GetBoolean())
+            .IsEqualTo(!mode.EndsWith("_transitive", StringComparison.Ordinal));
     }
 
     [Test]
@@ -2648,7 +2922,7 @@ public class ModelAndVersionTests
         var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
 
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/apigroups/g",
-            """{"format":"GraphQL/September2025"}"""), "invalid_attribute");
+            """{"format":"GraphQL/September2025"}"""), "constraint_failure");
 
         using var after = await persistence.ReadSnapshotAsync();
         await Assert.That(after.Generation).IsEqualTo(before.Generation);
@@ -2672,7 +2946,7 @@ public class ModelAndVersionTests
         await Send(engine, RegistryAction.Replace, "/apigroups/g", """{"format":"GraphQL/September2025"}""");
         await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/graphql$details", GraphQlApiDocument);
         await ExpectCode(() => Send(engine, RegistryAction.Replace, "/apigroups/g/apis/thrift$details",
-            ThriftApiDocument), "invalid_attribute");
+            ThriftApiDocument), "constraint_failure");
         await ExpectCode(() => Send(engine, RegistryAction.Read, "/apigroups/g/apis/thrift"), "not_found");
 
         await Send(engine, RegistryAction.Patch, "/apigroups/g", """{"format":null}""");
@@ -2704,7 +2978,7 @@ public class ModelAndVersionTests
         var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
 
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/apigroups/restricted",
-            """{"format":"Thrift"}"""), "invalid_attribute");
+            """{"format":"Thrift"}"""), "constraint_failure");
 
         using var after = await persistence.ReadSnapshotAsync();
         await Assert.That(after.Generation).IsEqualTo(before.Generation);
@@ -2759,12 +3033,11 @@ public class ModelAndVersionTests
     }
 
     [Test]
-    [Arguments("OpenAPI/3.1", true, true)]
-    [Arguments("openapi/3.1", true, false)]
-    [Arguments("OpenAPI/3.0", false, false)]
-    [Arguments("AsyncAPI/3.1", false, false)]
-    public async Task ApiSuccessorModelExposesDifferingVersionFormatComparisons(
-        string secondFormat, bool apiEqual, bool coreEqual)
+    [Arguments("OpenAPI/3.1", true)]
+    [Arguments("openapi/3.1", true)]
+    [Arguments("OpenAPI/3.0", false)]
+    [Arguments("AsyncAPI/3.1", false)]
+    public async Task ApiSuccessorModelAndCoreAgreeOnVersionFormats(string secondFormat, bool equal)
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Conformance", "Successors", "pr715-e86c3b4c",
             "workingdrafts", "models", "api", "model.json");
@@ -2776,9 +3049,9 @@ public class ModelAndVersionTests
         var second = System.Text.Json.Nodes.JsonValue.Create(secondFormat);
         await Assert.That(group.Constraints.ContainsKey("apis.format")).IsTrue();
         await Assert.That(resource.Attributes["format"].MatchVersions).IsTrue();
-        await Assert.That(RegistryMetadataValidator.ApiVersionFormatsEqual(first, second)).IsEqualTo(apiEqual);
+        await Assert.That(RegistryMetadataValidator.ApiVersionFormatsEqual(first, second)).IsEqualTo(equal);
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"],
-            RegistryValueType.String, first, second)).IsEqualTo(coreEqual);
+            RegistryValueType.String, first, second)).IsEqualTo(equal);
     }
 
     [Test]
@@ -2788,7 +3061,9 @@ public class ModelAndVersionTests
     [Arguments(false, "alpha", null, true)]
     [Arguments(true, null, null, true)]
     [Arguments(true, "alpha", "alpha", true)]
-    [Arguments(true, "alpha", "ALPHA", false)]
+    [Arguments(true, "alpha", "ALPHA", true)]
+    [Arguments(true, "Straße", "STRASSE", true)]
+    [Arguments(true, "é", "e\u0301", false)]
     [Arguments(true, "alpha", "beta", false)]
     public async Task ApiNamedResourceOutsideApiGroupUsesOnlyModelVersionMatching(
         bool matchVersions, string? firstFormat, string? secondFormat, bool accepted)
@@ -2832,7 +3107,7 @@ public class ModelAndVersionTests
     [Test]
     [Arguments("apigroup")]
     [Arguments("set")]
-    public async Task GroupFormatEqualsConstraintUsesCoreCaseSensitiveComparison(string groupSingular)
+    public async Task GroupFormatEqualsConstraintIgnoresCaseButPreservesSpelling(string groupSingular)
     {
         const string model = """
             {"groups":{"teams":{"singular":"GROUP","attributes":{"format":"string"},
@@ -2844,13 +3119,15 @@ public class ModelAndVersionTests
         await Send(engine, RegistryAction.Replace, "/teams/g", """{"format":"OpenAPI/3.1"}""");
         await Send(engine, RegistryAction.Replace, "/teams/g/schemas/a/versions/v1",
             """{"format":"OpenAPI/3.1"}""");
-        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/teams/g/schemas/a/versions/v2",
-            """{"format":"openapi/3.1"}"""), "constraint_failure");
+        await Send(engine, RegistryAction.Replace, "/teams/g/schemas/a/versions/v2",
+            """{"format":"openapi/3.1"}""");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/teams/g/schemas/a/versions/v3",
+            """{"format":"openapi/3.0"}"""), "constraint_failure");
 
         var versions = (await Send(engine, RegistryAction.Read, "/teams/g/schemas/a/versions")).Metadata!.RootElement;
-        await Assert.That(versions.EnumerateObject().Count()).IsEqualTo(1);
+        await Assert.That(versions.EnumerateObject().Count()).IsEqualTo(2);
         await Assert.That(versions.GetProperty("v1").GetProperty("format").GetString()).IsEqualTo("OpenAPI/3.1");
-        await Assert.That(versions.TryGetProperty("v2", out _)).IsFalse();
+        await Assert.That(versions.GetProperty("v2").GetProperty("format").GetString()).IsEqualTo("openapi/3.1");
     }
 
     [Test]

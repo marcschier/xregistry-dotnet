@@ -97,7 +97,7 @@ public sealed class PublicationComposition
     {
         if (repeated.Count != Sources.Count)
         {
-            throw PublicationJson.Error("source_context_mismatch", "/sources",
+            throw PublicationJson.Error("inconsistent_snapshot", "/sources",
                 "The repeated source list does not match the checked composition record.");
         }
         for (var index = 0; index < Sources.Count; index++)
@@ -108,7 +108,7 @@ public sealed class PublicationComposition
             if (!PublicationReferenceComparer.ReferencesEqual(new(source.Registry, version), new(copy.Registry, version)) ||
                 !PublicationReferenceComparer.DescriptorsEqual(source.Snapshot, copy.Snapshot))
             {
-                throw PublicationJson.Error("source_context_mismatch", $"/sources/{index}",
+                throw PublicationJson.Error("inconsistent_snapshot", $"/sources/{index}",
                     "The repeated source does not match the checked composition record.");
             }
         }

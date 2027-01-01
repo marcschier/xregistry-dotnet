@@ -1,0 +1,124 @@
+{
+  "$schema": "https://xregistry.io/xregistryspecs/core-v1/schemas/model.schema.json",
+
+  "groups": {
+    "usdassetgroups": {
+      "singular": "usdassetgroup",
+      "modelversion": "1.0-rc4",
+      "modelcompatiblewith": "https://xregistry.io/xreg/domains/openusd/specs/model.json",
+      "description": "Asset containers. Each Group is one named USD asset container - a root layer together with the sublayers, references, payloads, textures, MaterialX documents and volumes it needs. The Group id is the asset container identifier.",
+
+      "attributes": {
+        "rootlayer": {
+          "name": "rootlayer",
+          "type": "string",
+          "description": "The assetidentifier of the one default Version in this Group whose assetkind is RootLayer"
+        },
+        "*": {
+          "name": "*",
+          "type": "any"
+        }
+      },
+
+      "resources": {
+        "usdassets": {
+          "singular": "usdasset",
+          "modelversion": "1.0-rc4",
+          "modelcompatiblewith": "https://xregistry.io/xreg/domains/openusd/specs/model.json",
+          "validateformat": true,
+          "validatecompatibility": true,
+          "strictvalidation": false,
+          "description": "A single USD artifact - a layer, package, texture, MaterialX document, volume or manifest - served as a document",
+
+          "attributes": {
+            "format": {
+              "name": "format",
+              "type": "string",
+              "required": true,
+              "enum": [
+                "OpenUSD/1.0",
+                "USDZ/1.0",
+                "MaterialX/1.39",
+                "USD-PlugInfo/1.0",
+                "USD-GeneratedSchema/1.0",
+                "Opaque/1.0"
+              ],
+              "strict": false,
+              "description": "The document format of this artifact. Orthogonal to assetkind, which records the artifact's role in the closure"
+            },
+            "assetidentifier": {
+              "name": "assetidentifier",
+              "type": "string",
+              "required": true,
+              "description": "The authoritative identifier shared by all Versions of this Resource. In an Asset Container Group it is the normalized authored USD asset identifier. In a Schema Plugin Group it is plugInfo.json for the plugin manifest or generatedSchema.usda for the generated schema. The usdassetid is constructed from this value, never the reverse."
+            },
+            "assetkind": {
+              "name": "assetkind",
+              "type": "string",
+              "required": true,
+              "enum": [
+                "RootLayer",
+                "SubLayer",
+                "Reference",
+                "Payload",
+                "Texture",
+                "Package",
+                "MaterialX",
+                "Volume",
+                "SchemaPlugin",
+                "GeneratedSchema",
+                "Manifest"
+              ],
+              "strict": true,
+              "description": "The role of this Version. Exactly one default Version in an Asset Container Group has the value RootLayer. No Version in a Schema Plugin Group can have that value."
+            },
+            "dependson": {
+              "name": "dependson",
+              "type": "array",
+              "item": {
+                "type": "string"
+              },
+              "description": "Identifiers of this Version's direct dependencies in authored reference order, using the assetidentifier shared by each supplying Resource's Versions. For an embedded member without a separate Resource, the entry identifies the containing package."
+            },
+            "digest": {
+              "name": "digest",
+              "type": "string",
+              "description": "Lower-case hexadecimal digest of the exact document bytes a Consumer retrieves, computed with digestalg"
+            },
+            "digestalg": {
+              "name": "digestalg",
+              "type": "string",
+              "enum": [
+                "Sha256",
+                "Sha384",
+                "Sha512"
+              ],
+              "strict": true,
+              "description": "The algorithm used to compute digest. REQUIRED when digest is present"
+            },
+            "*": {
+              "name": "*",
+              "type": "any"
+            }
+          }
+        }
+      }
+    },
+
+    "usdschemaplugingroups": {
+      "singular": "usdschemaplugingroup",
+      "modelversion": "1.0-rc4",
+      "modelcompatiblewith": "https://xregistry.io/xreg/domains/openusd/specs/model.json",
+      "description": "One codeless USD schema plugin per Group. The Group ID is the symbolic ID assigned to the Name shared by all manifest Versions. The recommended pair of Resources has default Versions with assetkind SchemaPlugin and GeneratedSchema, respectively.",
+
+      "attributes": {
+        "*": {
+          "name": "*",
+          "type": "any"
+        }
+      },
+
+      "ximportresources": ["/usdassetgroups/usdassets"]
+    }
+  }
+}

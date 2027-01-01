@@ -18,7 +18,8 @@ internal sealed class EndpointDefinitionEvaluation(EndpointTemplateOptions optio
     internal List<EndpointDefinitionMessage> Messages { get; } = [];
     internal HashSet<string> UnresolvedMessageGroups { get; } = new(StringComparer.Ordinal);
 
-    internal void AddMessage(string id, string groupReference, System.Text.Json.JsonElement metadata, string path)
+    internal void AddMessage(string id, string groupReference, System.Text.Json.JsonElement metadata, string path,
+        RegistryJson? groupContract)
     {
         CancellationToken.ThrowIfCancellationRequested();
         if (Messages.Count == Options.MaxMessages)
@@ -36,7 +37,7 @@ internal sealed class EndpointDefinitionEvaluation(EndpointTemplateOptions optio
         {
             throw Error("duplicate_message_id", path, "The explicit uniqueness policy rejects duplicate Message IDs across collections.");
         }
-        Messages.Add(new EndpointDefinitionMessage(id, groupReference, RegistryJson.FromElement(metadata, Options.JsonLimits)));
+        Messages.Add(new EndpointDefinitionMessage(id, groupReference, RegistryJson.FromElement(metadata, Options.JsonLimits), groupContract));
     }
 
     internal void Defer(string code, string path, string message)

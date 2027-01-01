@@ -25,6 +25,46 @@ public class OpcUaRegistryEventDecoderTests
     private static readonly string[] s_duplicateChanged = ["name", "name"];
 
     [Test]
+    [Arguments("name,description", true)]
+    [Arguments("description,name", true)]
+    [Arguments("description,meta.name", false)]
+    [Arguments(null, false)]
+    public async Task ClientSelectsChangedNamesLocallyWithoutAssumingArrayOrder(string? changed, bool expected)
+    {
+        var decoder = Decoder((s_resourceUpdated, "io.xregistry.resource.updated"));
+        var notification = Notification(s_resourceUpdated, "/teams/g/files/f", eventId: [1],
+            epoch: 1u, metaEpoch: 2u, changed: changed?.Split(','));
+        await Assert.That(decoder.TryDecode(notification, out var decoded)).IsTrue();
+        await Assert.That(decoded!.Changed?.Contains("name", StringComparer.Ordinal) == true).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("Case-Sensitive:7")]
+    public async Task CloudEventUsesBothTransactionFieldsOrNeither(string? transaction)
+    {
+        var decoder = Decoder((s_resourceUpdated, "io.xregistry.resource.updated"));
+        var notification = Notification(s_resourceUpdated, "/teams/g/files/f", [255, 251],
+            epoch: 42u, metaEpoch: 9u, changed: s_changed, txId: transaction);
+        await Assert.That(decoder.TryDecode(notification, out var decoded)).IsTrue();
+        var envelope = decoded!.ToCloudEvent().RootElement;
+        var data = envelope.GetProperty("data");
+        await Assert.That(envelope.GetProperty("id").GetString()).IsEqualTo("//s=");
+        await Assert.That(envelope.GetProperty("source").GetString()).IsEqualTo("https://registry.example.test");
+        await Assert.That(data.GetProperty("xid").GetString()).IsEqualTo("/teams/g/files/f");
+        await Assert.That(data.GetProperty("epoch").GetUInt32()).IsEqualTo(42u);
+        await Assert.That(data.GetProperty("meta.epoch").GetUInt32()).IsEqualTo(9u);
+        await Assert.That(data.GetProperty("changed").GetArrayLength()).IsEqualTo(2);
+        await Assert.That(envelope.TryGetProperty("xregtxid", out var extension)).IsEqualTo(transaction is not null);
+        await Assert.That(data.TryGetProperty("txid", out var payload)).IsEqualTo(transaction is not null);
+        if (transaction is not null)
+        {
+            await Assert.That(extension.GetString()).IsEqualTo(transaction);
+            await Assert.That(payload.GetString()).IsEqualTo(transaction);
+        }
+    }
+
+    [Test]
     public async Task ResourceUpdatedDecodesNativeFieldsAndCloudEventIdentity()
     {
         var decoder = Decoder(
@@ -32,7 +72,7 @@ public class OpcUaRegistryEventDecoderTests
         var time = new DateTimeOffset(2026, 9, 15, 12, 30, 45, TimeSpan.Zero);
         var notification = Notification(s_resourceUpdated, "/teams/g/files/f", eventId: [1, 2, 3],
             sourceUrl: "https://registry.example.test", sourceName: "files/f",
-            epoch: 42u, metaEpoch: 9u, changed: s_changed, correlationId: "interaction-7",
+            epoch: 42u, metaEpoch: 9u, changed: s_changed, txId: "interaction-7",
             time: time);
 
         var found = decoder.TryDecode(notification, out var decoded);
@@ -49,8 +89,8 @@ public class OpcUaRegistryEventDecoderTests
         await Assert.That(decoded.Time).IsEqualTo(time);
         await Assert.That(decoded.Epoch).IsEqualTo(42u);
         await Assert.That(decoded.MetaEpoch).IsEqualTo(9u);
-        await Assert.That(decoded.Changed).IsEquivalentTo(["description", "name"]);
-        await Assert.That(decoded.CorrelationId).IsEqualTo("interaction-7");
+        await Assert.That(decoded.Changed).IsEquivalentTo(["description", "name"], StringComparer.Ordinal);
+        await Assert.That(decoded.TxId).IsEqualTo("interaction-7");
     }
 
     [Test]
@@ -66,7 +106,7 @@ public class OpcUaRegistryEventDecoderTests
         await Assert.That(decoded!.Epoch).IsEqualTo(0u);
         await Assert.That(decoded.MetaEpoch).IsNull();
         await Assert.That(decoded.Changed).IsNull();
-        await Assert.That(decoded.CorrelationId).IsNull();
+        await Assert.That(decoded.TxId).IsNull();
     }
 
     [Test]
@@ -194,7 +234,7 @@ public class OpcUaRegistryEventDecoderTests
     [Arguments(7, "Epoch")]
     [Arguments(8, "MetaEpoch")]
     [Arguments(9, "Changed")]
-    [Arguments(10, "CorrelationId")]
+    [Arguments(10, "TxId")]
     public async Task EventFieldStatusPreservesItsFieldAndNativeReason(int index, string fieldName)
     {
         var decoder = Decoder((s_resourceUpdated, "io.xregistry.resource.updated"));
@@ -263,13 +303,13 @@ public class OpcUaRegistryEventDecoderTests
     }
 
     [Test]
-    public async Task PresentCorrelationIdMustNotBeEmpty()
+    public async Task PresentTxIdMustBeANonemptyString()
     {
         var decoder = Decoder((s_resourceUpdated, "io.xregistry.resource.updated"));
         var notification = Notification(s_resourceUpdated, "/teams/g/files/f", eventId: [1],
-            epoch: 1u, metaEpoch: 1u, correlationId: "");
+            epoch: 1u, metaEpoch: 1u, txId: "");
         var wrongDefaultType = Notification(s_resourceUpdated, "/teams/g/files/f", eventId: [1],
-            epoch: 1u, metaEpoch: 1u, correlationId: new Variant(false));
+            epoch: 1u, metaEpoch: 1u, txId: new Variant(false));
 
         await Check.Error(() => decoder.TryDecode(notification, out _), FederationErrorCode.InvalidPackage);
         await Check.Error(() => decoder.TryDecode(wrongDefaultType, out _), FederationErrorCode.InvalidPackage);
@@ -323,7 +363,7 @@ public class OpcUaRegistryEventDecoderTests
     internal static EventFieldList Notification(NodeId eventType, string subject, byte[] eventId,
         string sourceUrl = "https://registry.example.test", string sourceName = "entity",
         object? epoch = null, object? metaEpoch = null, object? changed = null,
-        object? correlationId = null, DateTimeOffset? time = null, Variant? typeField = null) =>
+        object? txId = null, DateTimeOffset? time = null, Variant? typeField = null) =>
         new()
         {
             EventFields = new ArrayOf<Variant>(new Variant[]
@@ -338,7 +378,7 @@ public class OpcUaRegistryEventDecoderTests
                 Field(epoch),
                 Field(metaEpoch),
                 ChangedField(changed),
-                Field(correlationId),
+                Field(txId),
             })
         };
 

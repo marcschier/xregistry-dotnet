@@ -17,6 +17,178 @@ public class DirectoryMappingVersionStateTests
     private static readonly string[] VersionIdentityFields = ["versionid", "ancestorid", "defaultversionid"];
 
     [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task ReferenceOrderUsesStoredXidBytesBeforeDecoding(bool collections, bool inline)
+    {
+        foreach (var storedOrder in new[] { true, false })
+        {
+            var files = MappingUriFixture.Inline(MemoryTreeReader.Load().Files,
+                path => inline && path == (collections ? "indexes/n3.json" : "records/nb.json"), record =>
+                {
+                    if (collections ? record["entity"]?["xid"]?.GetValue<string>() != "/" :
+                        record["xid"]?.GetValue<string>() != Item + "/versions") { return; }
+                    var references = record[collections ? "collections" : "entries"]!.AsArray();
+                    var second = references[1]!;
+                    second["xid"] = collections ? "/%64ocuments" : Item + "/versions/%762";
+                    if (storedOrder)
+                    {
+                        references.RemoveAt(1);
+                        references.Insert(0, second);
+                    }
+                });
+            var tree = Tree(files);
+            async Task Read()
+            {
+                await using var mapping = await DirectoryMapping.OpenAsync(tree);
+                var result = await mapping.ReadAsync(new(FederationOperation.Entity, Version));
+                await Assert.That(result.SelectedXid).IsEqualTo(Version);
+                await Assert.That(result.Metadata.GetProperty("entity").GetProperty("versionid").GetString()).IsEqualTo("v1");
+            }
+            if (storedOrder) { await Read(); }
+            else { await Check.Error(Read, FederationErrorCode.InvalidPackage); }
+            await NoDocuments(tree);
+            if (storedOrder)
+            {
+                var prepared = await DirectoryMapping.PreparePublicationAsync(tree);
+                await using var reopened = await DirectoryMapping.OpenAsync(prepared);
+                await Assert.That(await reopened.ValidateAsync()).IsEqualTo(prepared.Validation);
+            }
+            else
+            {
+                await Check.Error(() => DirectoryMapping.PreparePublicationAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
+            }
+        }
+    }
+
+    [Test]
+    [Arguments("v1")]
+    [Arguments("V1")]
+    public async Task StoredOrderDoesNotExcuseDuplicateOrCaseCollidingIdentities(string id)
+    {
+        var files = MappingUriFixture.Inline(MemoryTreeReader.Load().Files, path => path == "records/nb.json", record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() == Item + "/versions/v2")
+            {
+                record["entity"]!["xid"] = Item + "/versions/" + id;
+                record["entity"]!["versionid"] = id;
+            }
+            if (record["xid"]?.GetValue<string>() != Item + "/versions") { return; }
+            var entries = record["entries"]!.AsArray();
+            var second = entries[1]!;
+            second["xid"] = Item + "/versions/" + (id == "V1" ? "%561" : "%761");
+            entries.RemoveAt(1);
+            entries.Insert(0, second);
+        });
+        var tree = Tree(files);
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Entity, Version)).AsTask(),
+            FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Contains("records/na.json")).IsFalse();
+        await NoDocuments(tree);
+    }
+
+    [Test]
+    [Arguments("same")]
+    [Arguments("size")]
+    [Arguments("digest")]
+    [Arguments("role")]
+    public async Task SharedDocumentPathsRequireMatchingDescriptorsAndOneRole(string change)
+    {
+        var tree = Changed(record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() != Item + "/versions/v2") { return; }
+            var document = record["document"]!;
+            document["href"] = change == "role" ? "indexes/n6.json" : "documents/n1.bin";
+            document["size"] = change == "size" ? 17 : 18;
+            document["sha256"] = change == "digest" ? new string('0', 64) :
+                "6a47c31b7b7c3b9a1dbc960669f4674ce088c8fc9d9a4f7e9fcc3f6a81f7b86c";
+        });
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var first = await mapping.ReadAsync(new(FederationOperation.Document, Version));
+        ValueTask<FederationReadResult> Second() => mapping.ReadAsync(new(FederationOperation.Document, Item + "/versions/v2"));
+        if (change == "same")
+        {
+            var second = await Second();
+            await Assert.That(second.SelectedXid).IsEqualTo(Item + "/versions/v2");
+            await Assert.That(await DirectoryMappingTests.ReadHex(second.Document!)).IsEqualTo(await DirectoryMappingTests.ReadHex(first.Document!));
+        }
+        else { await Check.Error(() => Second().AsTask(), FederationErrorCode.InvalidPackage); }
+        await Assert.That(tree.Reads.Count(path => path == "documents/n1.bin")).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task MetadataOnlyDanglingAliasRejectsDocumentsBeforeOpeningItsIndex()
+    {
+        var tree = Changed(record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() == "/")
+            {
+                record["entity"]!["modelsource"]!["groups"]!["documents"]!["resources"]!["assets"]!["hasdocument"] = false;
+            }
+        });
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        foreach (var suffix in new[] { "", "/versions/v1" })
+        {
+            await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Document,
+                "/mirrors/local/assets/dangling" + suffix)).AsTask(), FederationErrorCode.UnsupportedOperation);
+        }
+        await Assert.That(tree.Reads.Single()).IsEqualTo("registry.json");
+    }
+
+    [Test]
+    [Arguments("v2", "v1", false, true)]
+    [Arguments("missing", "v1", false, false)]
+    [Arguments("v4", "v1", false, false)]
+    [Arguments("v2", "v1", true, false)]
+    [Arguments("v2", "v3", false, false)]
+    [Arguments("v2", "v3", true, true)]
+    public async Task SelectiveReadChecksInlineSiblingInExternalVersionIndex(
+        string ancestorId, string defaultId, bool siblingIsDefault, bool accepted)
+    {
+        // Select self-rooted v1. Inline v4 points to v3; v3 can reach external v2 or close a cycle.
+        var tree = Tree(MappingUriFixture.Inline(Chain(4).Files,
+            path => path is "records/chain-v3.json" or "records/chain-v4.json", record =>
+        {
+            if (record["entity"] is not JsonObject entity) { return; }
+            switch (entity["xid"]?.GetValue<string>())
+            {
+                case Item + "/meta":
+                    entity["defaultversionid"] = defaultId;
+                    break;
+                case Version:
+                    entity["isdefault"] = defaultId == "v1";
+                    break;
+                case Item + "/versions/v3":
+                    entity["ancestorid"] = ancestorId;
+                    entity["isdefault"] = siblingIsDefault;
+                    break;
+            }
+        }));
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+
+        if (accepted)
+        {
+            var result = await mapping.ReadAsync(new(FederationOperation.Entity, Version));
+            await Assert.That(result.SelectedXid).IsEqualTo(Version);
+            await Assert.That(result.Metadata.GetProperty("entity").GetProperty("isdefault").GetBoolean())
+                .IsEqualTo(defaultId == "v1");
+        }
+        else
+        {
+            await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Entity, Version)).AsTask(),
+                FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(tree.Reads.Contains("indexes/n6.json")).IsTrue();
+        await Assert.That(tree.Reads.Contains("records/nb.json")).IsFalse();
+        await Assert.That(tree.Reads.Contains("records/chain-v3.json")).IsFalse();
+        await Assert.That(tree.Reads.Contains("records/chain-v4.json")).IsFalse();
+        await NoDocuments(tree);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task CompleteVersionCollectionsRejectMissingAndDuplicateDefaultFlags(bool duplicate)
@@ -696,8 +868,9 @@ public class DirectoryMappingVersionStateTests
 
     [Test]
     [Arguments("OpenAPI/3.1", true)]
-    [Arguments("openapi/3.1", false)]
-    public async Task DirectoryNonApiFormatMatchVersionsUsesOrdinalEquality(string second, bool accepted)
+    [Arguments("openapi/3.1", true)]
+    [Arguments("OpenAPI/3.0", false)]
+    public async Task DirectoryNonApiFormatMatchVersionsIgnoresCase(string second, bool accepted)
     {
         var tree = DirectoryFormatTree("document", "api", "OpenAPI/3.1", second, true, matchFormat: true);
         await using var mapping = await DirectoryMapping.OpenAsync(tree);

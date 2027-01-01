@@ -11,6 +11,30 @@ namespace XRegistry.Server.Tests;
 
 public class RegistryQueryTests
 {
+    [Test]
+    public async Task UnpagedCollectionsUseDecodedIdCollationForDirectFilteredAndNestedResults()
+    {
+        var engine = Create(QueryModel);
+        await Send(engine, RegistryAction.Replace, "/", """
+            {"fleets":{"Zulu":{"name":"match"},"alpha":{"name":"match"},"mix:b":{"name":"match"},
+             "mix-b":{"name":"match"},"mix_a":{"name":"match"}}}
+            """);
+        var explicitOrder = await Send(engine, RegistryAction.Read, "/fleets", null,
+            new KeyValuePair<string, string?>("sort", "fleetid"));
+        var expected = Ids(explicitOrder.Metadata!.RootElement);
+        await Assert.That(expected[0]).IsEqualTo("alpha");
+        await Assert.That(expected[^1]).IsEqualTo("Zulu");
+        await Assert.That(expected).Contains("mix:b");
+        var unpaged = await Send(engine, RegistryAction.Read, "/fleets");
+        await Assert.That(unpaged.Page).IsNull();
+        await Assert.That(Ids(unpaged.Metadata!.RootElement).SequenceEqual(expected)).IsTrue();
+        var filtered = await Send(engine, RegistryAction.Read, "/fleets", null,
+            new KeyValuePair<string, string?>("filter", "name=match"));
+        await Assert.That(Ids(filtered.Metadata!.RootElement).SequenceEqual(expected)).IsTrue();
+        var nested = await Send(engine, RegistryAction.Read, "/", null, new KeyValuePair<string, string?>("inline", "fleets"));
+        await Assert.That(Ids(nested.Metadata!.RootElement.GetProperty("fleets")).SequenceEqual(expected)).IsTrue();
+    }
+
     internal const string QueryModel = """
         {"groups":{"fleets":{"singular":"fleet","attributes":{
           "rank":{"type":"decimal"},"active":{"type":"boolean"},"at":{"type":"timestamp"},

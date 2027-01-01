@@ -80,6 +80,7 @@ internal static class ScalarValues
         {
             RegistryValueType.Binary => IsCanonicalBase64(text),
             RegistryValueType.String => true,
+            RegistryValueType.StringTemplate => UriSyntax.IsTemplate(text, stringTemplate: true),
             RegistryValueType.Timestamp => TryTimestamp(text, out _),
             RegistryValueType.Uri or RegistryValueType.Url => UriSyntax.IsReference(text, out _),
             RegistryValueType.UriAbsolute or RegistryValueType.UrlAbsolute => UriSyntax.IsReference(text, out var absolute) && absolute,
@@ -112,6 +113,14 @@ internal static class ScalarValues
                 TryTimestamp(left.GetString()!, out var first) && TryTimestamp(right.GetString()!, out var second) &&
                 SameTimestamp(first, second)
             : Equal(left, right);
+
+    internal static bool FilterEqual(RegistryValueType type, JsonElement left, JsonElement right) =>
+        type is RegistryValueType.String or RegistryValueType.StringTemplate or RegistryValueType.Uri or RegistryValueType.UriAbsolute or
+            RegistryValueType.UriRelative or RegistryValueType.UriTemplate or RegistryValueType.Url or
+            RegistryValueType.UrlAbsolute or RegistryValueType.UrlRelative
+            ? left.ValueKind == JsonValueKind.String && right.ValueKind == JsonValueKind.String &&
+                RegistryCaseFolding.Fold(left.GetString()!) == RegistryCaseFolding.Fold(right.GetString()!)
+            : Equal(type, left, right);
 
     internal static bool Allowed(RegistryAttributeDefinition definition, JsonElement value,
         Action<JsonElement> chargeComparison)
@@ -146,7 +155,7 @@ internal static class ScalarValues
             chargeComparison(item);
             if (definition.IsSystemDefined && definition.Name == "compatibility" &&
                 item.ValueKind == JsonValueKind.String && value.ValueKind == JsonValueKind.String
-                ? string.Equals(item.GetString(), value.GetString(), StringComparison.OrdinalIgnoreCase)
+                ? RegistryCaseFolding.CapabilityComparer.Equals(item.GetString(), value.GetString())
                 : Equal(item, value))
             {
                 return true;
@@ -234,8 +243,7 @@ internal static class ScalarValues
         }
 
         var utc = new DateTime(ticks, DateTimeKind.Utc);
-        if (second == 60 && !(utc.Hour == 23 && utc.Minute == 59 &&
-            (utc.Month == 6 && utc.Day == 30 || utc.Month == 12 && utc.Day == 31)))
+        if (second == 60 && !IsLeapSecondMinute(utc))
         {
             return false;
         }
@@ -244,6 +252,15 @@ internal static class ScalarValues
             (second == 60 ? "60" : utc.Second.ToString("00", CultureInfo.InvariantCulture)) + fraction + "Z";
         return true;
     }
+
+    // UTC insertions through IERS Bulletin C 72: https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat
+    private static bool IsLeapSecondMinute(DateTime utc) =>
+        utc.Hour == 23 && utc.Minute == 59 && (utc.Month, utc.Day) switch
+        {
+            (6, 30) => utc.Year is 1972 or 1981 or 1982 or 1983 or 1985 or 1992 or 1993 or 1994 or 1997 or 2012 or 2015,
+            (12, 31) => utc.Year is >= 1972 and <= 1979 or 1987 or 1989 or 1990 or 1995 or 1998 or 2005 or 2008 or 2016,
+            _ => false
+        };
 
     private static bool Digits(ReadOnlySpan<char> text, out int result)
     {
@@ -266,7 +283,7 @@ internal static class ScalarValues
         try
         {
             var path = RegistryPath.Parse(text);
-            return !path.IsDetails && path.Kind is RegistryPathKind.Registry or RegistryPathKind.Group or
+            return !path.HasView && path.Kind is RegistryPathKind.Registry or RegistryPathKind.Group or
                 RegistryPathKind.Resource or RegistryPathKind.Meta or RegistryPathKind.Version;
         }
         catch (RegistryException)

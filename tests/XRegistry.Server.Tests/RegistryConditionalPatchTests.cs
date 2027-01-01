@@ -239,26 +239,44 @@ public class RegistryConditionalPatchTests
     }
 
     [Test]
+    [Arguments(RegistryAction.Replace)]
+    [Arguments(RegistryAction.Patch)]
+    public async Task ImmutableServerValuesAreIgnoredWhileTimestampsRemainWritable(RegistryAction action)
+    {
+        var engine = Create("""
+            {"attributes":{"specversion":{"immutable":true}}}
+            """);
+        var original = await Send(engine, RegistryAction.Read, "/");
+        await ExpectCode(() => Send(engine, action, "/", """{"specversion":42,"createdat":false}"""), "invalid_attribute");
+        var updated = await Send(engine, action, "/", """{"specversion":{},"createdat":"2024-01-01T00:00:00Z","description":"new"}""");
+        var entity = updated.Metadata!.RootElement;
+        await Assert.That(entity.GetProperty("specversion").GetString()).IsEqualTo("1.0-rc4");
+        await Assert.That(entity.GetProperty("createdat").GetString()).IsEqualTo("2024-01-01T00:00:00Z");
+        await Assert.That(entity.GetProperty("description").GetString()).IsEqualTo("new");
+        await Assert.That(entity.GetProperty("epoch").GetInt32()).IsEqualTo(original.Metadata!.RootElement.GetProperty("epoch").GetInt32() + 1);
+    }
+
+    [Test]
     public async Task ImmutableValuesIgnorePatchAndReplaceChangesAfterTheyAreSet()
     {
         var engine = Create("""
             {"groups":{"gs":{"singular":"g","attributes":{
-              "name":{"immutable":true},
+              "xid":{"immutable":true},
               "kind":{"type":"string","ifvalues":{"on":{"siblingattributes":{"extra":{"type":"integer"}}}}}
             }}}}
             """);
-        await Send(engine, RegistryAction.Replace, "/gs/g", """{"name":"original","kind":"on","extra":1}""");
+        await Send(engine, RegistryAction.Replace, "/gs/g", """{"kind":"on","extra":1}""");
 
-        var patched = await Send(engine, RegistryAction.Patch, "/gs/g", """{"name":"changed","extra":2}""");
-        await Assert.That(patched.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("original");
+        var patched = await Send(engine, RegistryAction.Patch, "/gs/g", """{"xid":"/gs/changed","extra":2}""");
+        await Assert.That(patched.Metadata!.RootElement.GetProperty("xid").GetString()).IsEqualTo("/gs/g");
         await Assert.That(patched.Metadata.RootElement.GetProperty("extra").GetInt32()).IsEqualTo(2);
 
         var replaced = await Send(engine, RegistryAction.Replace, "/gs/g", """{"kind":"on","extra":3}""");
-        await Assert.That(replaced.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("original");
+        await Assert.That(replaced.Metadata!.RootElement.GetProperty("xid").GetString()).IsEqualTo("/gs/g");
         await Assert.That(replaced.Metadata.RootElement.GetProperty("extra").GetInt32()).IsEqualTo(3);
 
-        var deleted = await Send(engine, RegistryAction.Patch, "/gs/g", """{"name":null,"extra":4}""");
-        await Assert.That(deleted.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("original");
+        var deleted = await Send(engine, RegistryAction.Patch, "/gs/g", """{"xid":null,"extra":4}""");
+        await Assert.That(deleted.Metadata!.RootElement.GetProperty("xid").GetString()).IsEqualTo("/gs/g");
         await Assert.That(deleted.Metadata.RootElement.GetProperty("extra").GetInt32()).IsEqualTo(4);
     }
 

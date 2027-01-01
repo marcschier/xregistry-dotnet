@@ -48,12 +48,18 @@ public sealed class MessageDefinitionConstraints
     public string? RepresentationContentType => Text(Metadata.RootElement, "datacontenttype") ??
         ProtocolContentType() ?? (StructuredCloudEvent
             ? Text(Value(Metadata.RootElement, "envelopeoptions"), "format") : EnvelopeContentType);
-    /// <summary>The nested payload content type for structured CloudEvents; otherwise the Message representation type.</summary>
+    /// <summary>The event data content type, distinct from a structured envelope's representation type.</summary>
     public string? PayloadContentType
     {
         get
         {
-            return StructuredCloudEvent ? EnvelopeContentType : RepresentationContentType ?? EnvelopeContentType;
+            if (!string.Equals(Envelope, "CloudEvents/1.0", StringComparison.OrdinalIgnoreCase))
+            {
+                return RepresentationContentType;
+            }
+            return EnvelopeContentType is { } value
+                ? value.Contains('{', StringComparison.Ordinal) ? null : value
+                : Text(Value(Metadata.RootElement, "envelopeoptions"), "mode") == "binary" ? RepresentationContentType : null;
         }
     }
 
@@ -69,6 +75,7 @@ public sealed class MessageDefinitionConstraints
         {
             case "HTTP":
             case "NATS":
+            case "KAFKA":
                 var headers = Value(options, "headers");
                 if (headers.ValueKind == JsonValueKind.Array)
                 {
@@ -86,20 +93,6 @@ public sealed class MessageDefinitionConstraints
                 return Text(Value(Value(options, "properties"), "content-type"), "value");
             case "MQTT/5.0":
                 return Text(options, "content_type");
-            case "KAFKA":
-                var kafka = Value(options, "headers");
-                if (kafka.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var header in kafka.EnumerateObject())
-                    {
-                        if (string.Equals(header.Name, "Content-Type", StringComparison.OrdinalIgnoreCase) &&
-                            Text(header.Value, "value") is { } contentType)
-                        {
-                            return contentType;
-                        }
-                    }
-                }
-                break;
         }
         return null;
     }
