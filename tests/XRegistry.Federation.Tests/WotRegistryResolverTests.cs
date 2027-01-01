@@ -5133,6 +5133,65 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments("untrusted-first")]
+    [Arguments("untrusted-last")]
+    [Arguments("trusted")]
+    [Arguments("tie")]
+    [Arguments("incomplete")]
+    public async Task PreferredThingModelChecksWriterTrustBeforeRankingAcrossGroups(string scenario)
+    {
+        const string other = "/thingmodelgroups/other/thingmodels";
+        var source = new Source { OtherCollection = other };
+        var competitor = other + "/assigned";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == other && scenario == "incomplete") { metadata["complete"] = false; }
+            if (request.Target == source.Resource + "/versions/1.0.0") { metadata["entity"]!["maturity"] = "Vendor"; }
+            if (request.Target == competitor + "/versions/1.0.0")
+            {
+                metadata["entity"]!["maturity"] = scenario == "tie" ? "Vendor" : "Standard";
+                metadata["entity"]!["standardsbody"] = "Self-asserted";
+            }
+        };
+        string[] collections = scenario == "untrusted-first" ? [other, source.Collection] : [source.Collection, other];
+        var checkedWriters = new List<string>();
+        ValueTask<WotResolvedDocument> Resolve() => WotRegistryResolver.ResolvePreferredThingModelAcrossGroupsAsync(
+            source, collections, source.Request, (context, xid) =>
+            {
+                checkedWriters.Add(xid);
+                return context == source.Context && (xid == source.Resource || scenario is "trusted" or "tie");
+            });
+        if (scenario is "tie" or "incomplete")
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () => await Resolve());
+            await Assert.That(failure!.Code).IsEqualTo(scenario == "tie"
+                ? FederationErrorCode.Ambiguous : FederationErrorCode.LimitExceeded);
+            await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+            return;
+        }
+        var selected = await Resolve();
+        var winner = scenario == "trusted" ? competitor : source.Resource;
+        await Assert.That(selected.ResourceXid).IsEqualTo(winner);
+        await Assert.That(checkedWriters).IsEquivalentTo([competitor, source.Resource], StringComparer.Ordinal);
+        await Assert.That(source.Reads.Single(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(winner + "/versions/2.0.0");
+        await Assert.That(source.Reads.Any(read => read.Target == competitor + "/meta")).IsEqualTo(scenario == "trusted");
+    }
+
+    [Test]
+    [Arguments("/thingmodelgroups/%74enant/thingmodels")]
+    [Arguments("/thingdescriptiongroups/second/thingdescriptions")]
+    [Arguments("/thingmodelgroups/second/other")]
+    public async Task MultiGroupScopeRejectsDuplicateAndIncompatibleCollectionsBeforeReading(string other)
+    {
+        var source = new Source();
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await WotRegistryResolver.ResolvePreferredThingModelAcrossGroupsAsync(source, [source.Collection, other],
+                source.Request, static (_, _) => true));
+        await Assert.That(source.Reads).IsEmpty();
+    }
+
+    [Test]
     [Arguments("Standard", "Consortium", "Vendor", false, "assigned")]
     [Arguments("Standard", null, "Vendor", false, null)]
     [Arguments("Standard", null, "Vendor", true, "competitor")]
@@ -6002,6 +6061,7 @@ public class WotRegistryResolverTests
         }
 
         internal string Collection { get; }
+        internal string? OtherCollection { get; init; }
         internal string Resource => Collection + "/assigned";
         internal WotVersionResolutionRequest Request { get; }
         internal List<FederationReadRequest> Reads { get; } = [];
@@ -6078,9 +6138,9 @@ public class WotRegistryResolverTests
                 };
             }
             var entities = new JsonObject();
-            if (request.Target == Collection)
+            if (request.Target == Collection || request.Target == OtherCollection)
             {
-                entities["assigned"] = new JsonObject { ["xid"] = Resource };
+                entities["assigned"] = new JsonObject { ["xid"] = request.Target + "/assigned" };
             }
             else if (path.Kind == RegistryPathKind.VersionCollection)
             {

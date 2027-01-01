@@ -564,6 +564,43 @@ public static partial class WotRegistryResolver
             isTrustedWriter: isTrustedWriter, isTrustedCanonicalUrl: isTrustedCanonicalUrl, rankByMaturity: true).RunAsync();
     }
 
+    /// <summary>Ranks trusted Thing Models across an explicit set of authorized Group collections
+    /// of the same model type. All collections share one source capture and budget.</summary>
+    public static ValueTask<WotResolvedDocument> ResolvePreferredThingModelAcrossGroupsAsync(
+        IFederationReadSource source, IReadOnlyList<string> resourceCollections, WotVersionResolutionRequest request,
+        Func<NativeRegistryContext, string, bool> isTrustedWriter, Func<string, bool>? isTrustedCanonicalUrl = null,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(resourceCollections);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(isTrustedWriter);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (resourceCollections.Count == 0 || request.IsDocumentLocal || request.TargetKind != WotReferenceTargetKind.ThingModel)
+        {
+            throw new ArgumentException("Supply authorized collections and a nonlocal Thing Model reference.");
+        }
+        budget ??= new();
+        var groups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var collections = new List<FederationReadRequest>();
+        foreach (var target in resourceCollections)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(target);
+            budget.ChargeWork(1L + target.Length);
+            var collection = new FederationReadRequest(FederationOperation.Collection, target);
+            var parts = collection.Parts;
+            if (parts.Length != 3 || !groups.Add(parts[1]) ||
+                collections.Count != 0 && (collections[0].Parts[0] != parts[0] || collections[0].Parts[2] != parts[2]))
+            {
+                throw new ArgumentException("Select distinct Groups with the same Thing Model collection type.", nameof(resourceCollections));
+            }
+            collections.Add(collection);
+        }
+        return new Resolution(source, collections[0], request, budget, cancellationToken, isTrustedWriter: isTrustedWriter,
+            isTrustedCanonicalUrl: isTrustedCanonicalUrl, rankByMaturity: true).RunAsync(collections);
+    }
+
     /// <summary>Resolves a WoT URI-reference with its captured JSON-LD context, selects its Version, and applies its fragment.</summary>
     /// <remarks>
     /// The caller supplies an authorized Group Resource collection, the exact source pointer and only remote
@@ -1233,11 +1270,22 @@ public static partial class WotRegistryResolver
             _documentUrlAttribute = singular + "url";
         }
 
-        internal async ValueTask<WotResolvedDocument> RunAsync()
+        private async IAsyncEnumerable<string> CandidatesAsync(IReadOnlyList<FederationReadRequest> collections)
         {
-            var candidatePage = await _reads.MetadataAsync(_collection, _resourceXidPin is null ? _request.TargetWotId : null)
-                .ConfigureAwait(false);
-            var resources = Members(candidatePage, _collection.Target);
+            foreach (var collection in collections)
+            {
+                var page = await _reads.MetadataAsync(collection, _resourceXidPin is null ? _request.TargetWotId : null)
+                    .ConfigureAwait(false);
+                foreach (var member in Members(page, collection.Target))
+                {
+                    _token.ThrowIfCancellationRequested();
+                    yield return collection.Target + "/" + Uri.EscapeDataString(member.Name);
+                }
+            }
+        }
+
+        internal async ValueTask<WotResolvedDocument> RunAsync(IReadOnlyList<FederationReadRequest>? collections = null)
+        {
             string? resourceXid = null;
             string? selectedResourceXid = null;
             string? aliasTargetXid = null;
@@ -1249,10 +1297,8 @@ public static partial class WotRegistryResolver
             var bestMaturity = -1;
             JsonElement preferredVersion = default;
             var ambiguous = false;
-            foreach (var member in resources)
+            await foreach (var xid in CandidatesAsync(collections ?? [_collection]).ConfigureAwait(false))
             {
-                _token.ThrowIfCancellationRequested();
-                var xid = _collection.Target + "/" + Uri.EscapeDataString(member.Name);
                 if ((_resourceXidPin is not null && !FederationSyntax.SameXid(xid, _resourceXidPin)) ||
                     _isTrustedWriter?.Invoke(_context, xid) == false)
                 {
@@ -1371,7 +1417,7 @@ public static partial class WotRegistryResolver
             }
             if (resourceXid is null)
             {
-                throw new RegistryException(new("not-found", "", "No WoT Resource matches in the selected Group."));
+                throw new RegistryException(new("not-found", "", "No WoT Resource matches in the selected scope."));
             }
             WotVersionResolver.ValidateReplayPin(_request);
 

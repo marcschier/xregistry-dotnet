@@ -2605,6 +2605,18 @@ using URLs you already trust. The resolver does not fetch those URLs. If
 preferences are equal, lookup reports ambiguity. Ordinary lookup does not rank
 competing Resources.
 
+`ResolvePreferredThingModelAcrossGroupsAsync` applies the same policy to
+an explicit list of authorized Group collections of one model type. It
+checks all collection results in one capture before fetching the winning
+Version. An untrusted Group cannot win by claiming a standards body.
+Omitting an inaccessible Group from the requested scope is a caller policy
+decision, not a fallback after a failed read.
+
+`WotProjectionFormRoute.MatchesEndpoint` optionally compares the resolved
+Form address with the exact URI strings in a materialized `EndpointDefinition`.
+An unexpanded Form template does not match. A match identifies neither the
+Endpoint Group nor a trusted peer and does not authorize network access.
+
 Opening a channel reads the retained manifest and checks its descriptor, scope
 and completeness. Offline replay is limited to `offline-complete` manifests,
 which must supply every referenced object. Replay verifies each object again

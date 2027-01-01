@@ -3638,6 +3638,14 @@ public class CapturedRegistryReadSourceTests
         await Assert.That(result.SecurityDefinitions.Select(item => item.Definition.GetProperty("scheme").GetString())
             .SequenceEqual(["basic", "digest"])).IsTrue();
         await Assert.That(result.Routes[0].Form.GetProperty("href").GetString()).IsEqualTo("https://first.test/two");
+        var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse("""
+            {"usage":["producer"],"protocol":"HTTP","protocoloptions":{"method":"GET",
+              "endpoints":[{"uri":"https://first.test/ONE"},{"uri":"https://first.test/{path}","priority":2}]}}
+            """), RegistryJson.Parse("""{"path":"two"}"""));
+        await Assert.That(result.Routes[0].MatchesEndpoint(endpoint)).IsTrue();
+        await Assert.That(result.Routes[1].MatchesEndpoint(endpoint)).IsFalse();
+        await Assert.That(result.Routes[2].MatchesEndpoint(endpoint)).IsFalse();
+        await Assert.That(new WotProjectionFormRoute("https://first.test/{path}", null, []).MatchesEndpoint(endpoint)).IsFalse();
         await Assert.That(result.Routes[0].Form.GetProperty("policy")[0].GetString()).IsEqualTo("q:s:first:access");
         const string securityTerm = "https://www.w3.org/2019/wot/td#hasSecurityConfiguration";
         await Assert.That(result.Routes[0].Form.TryGetProperty(securityTerm, out _)).IsFalse();

@@ -83819,11 +83819,13 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): The TD can carry Form addresses, but an address alone is not an Endpoint Registry correlation. No optional mapping from a Form to an Endpoint Group located. Open check: Declare the correlation option unused or test exact address matching against a selected Endpoint Group."
+        "note": "MatchesEndpoint compares a captured Form's resolved absolute target with a caller-selected Endpoint Group's materialized address strings. Case differences, other addresses and unexpanded templates do not match. Correlation does not supply Group identity or permission to connect."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.ProjectionFormRoutesShareDefinitionsWithoutConflatingDifferentRoutingOwners"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89763,11 +89765,13 @@
         "roles": [
           "client"
         ],
-        "note": "Scoped writer trust is checked before maturity or canonical URL ranking, including an alias whose target writer is not trusted. Confirm the same wotid across two distinct writable Groups in a Registry-wide query."
+        "note": "One captured lookup ranks identical wotid candidates across explicitly authorized Groups. The writer decision precedes metadata ranking regardless of Group order, including for aliases. A self-asserted standards body cannot raise an untrusted candidate. A tie or incomplete collection returns no Document."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "WotRegistryResolverTests.PreferredThingModelChecksWriterTrustBeforeRankingAcrossGroups",
+          "WotRegistryResolverTests.MultiGroupScopeRejectsDuplicateAndIncompatibleCollectionsBeforeReading",
           "WotRegistryResolverTests.PreferredThingModelRanksTrustedWritersAndLeavesUnbrokenTiesAmbiguous",
           "WotRegistryResolverTests.PreferredThingModelDoesNotFollowTrustedAliasToUntrustedWriter"
         ],
