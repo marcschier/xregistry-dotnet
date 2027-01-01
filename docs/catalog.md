@@ -1176,6 +1176,22 @@ before commit so an encoding failure can still abort the transaction.
 Return the encoded value only after the operation completes. An exception
 after dispatch is not proof of rollback.
 
+For a domain mutation with one structured output, use
+`OpcUaRegistryWriter.CallStructuredMutationAsync`. Supply the domain's
+bounded decoder for the result status and issue codes. The Session adapter
+checks Service, Call and input-argument status first. The writer releases
+the output only for a Good embedded status. A Bad result with a matching
+first issue means no change committed. The exception retains that result
+in `Data["OpcUa.ResultStatusCode"]` and its codes in `Data["OpcUa.Issues"]`.
+An absent output, Uncertain status or contradictory issues do not establish
+rollback. Reconcile the mutation rather than retrying automatically.
+
+`OpcUaMetadataResult.CoreErrorCode` lets a domain encoder include the Core
+error code without copying private messages or request values. If the
+encoder cannot represent the failure, fail the Call without usable output.
+Individual operations in one Write Service request can succeed or fail
+independently. Do not infer atomicity from their grouping.
+
 Pass either a replacement record or an ordered list of member and array
 changes. Use a JSON null for a `Set` of a nullable value and no value for
 `Remove`. The writer checks a nonzero `ExpectedEpoch` separately from a

@@ -11944,6 +11944,48 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments("missing")]
+    [Arguments("null")]
+    [Arguments("empty-issues")]
+    [Arguments("wrong-issue")]
+    [Arguments("uncertain")]
+    [Arguments("session")]
+    public async Task UnusableStructuredMutationDoesNotEstablishRollbackOrRetry(string scenario)
+    {
+        var (session, writer) = await WriterForResource();
+        const string method = "ApplyMappedChanges";
+        session.MethodOutputs[method] = scenario switch
+        {
+            "missing" => [],
+            "null" => [default],
+            _ => [new Variant("fixture")]
+        };
+        if (scenario == "session")
+        {
+            session.SessionIdentity = new NodeId("original", 1);
+            session.AfterMethod = () => session.SessionIdentity = new NodeId("other", 1);
+        }
+        var decoded = 0;
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await writer.CallStructuredMutationAsync(GroupNode, method, [], _ =>
+            {
+                decoded++;
+                StatusCode status = scenario == "uncertain" ? StatusCodes.Uncertain : StatusCodes.BadInvalidState;
+                return (status, scenario switch
+                {
+                    "empty-issues" => Array.Empty<StatusCode>(),
+                    "wrong-issue" => new StatusCode[] { StatusCodes.BadInvalidArgument, status },
+                    _ => new[] { status }
+                });
+            }));
+        await Assert.That(failure!.Code).IsEqualTo(scenario == "session"
+            ? FederationErrorCode.InconsistentSnapshot : FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Data.Contains("OpcUa.ResultStatusCode")).IsFalse();
+        await Assert.That(session.MethodCalls.Count).IsEqualTo(1);
+        await Assert.That(decoded).IsEqualTo(scenario is "session" or "null" or "missing" ? 0 : 1);
+    }
+
+    [Test]
     public async Task PropertyWriteUsesTheDeclaredBuiltInType()
     {
         var (session, writer) = await WriterForResource();

@@ -310,6 +310,32 @@ public class OpcUaMetadataWriterTests
     }
 
     [Test]
+    public async Task FailedResultEncodingRaisesCallFailureWithoutPublishingOrInventingSuccess()
+    {
+        var fixture = new Fixture();
+        await fixture.WriteAsync(Group, """{"name":"original"}""");
+        var generation = await fixture.GenerationAsync();
+        var events = await fixture.EventsAsync();
+        var attempts = new List<OpcUaMetadataResult>();
+        var failure = await Assert.ThrowsAsync<ServiceResultException>(async () =>
+            await fixture.Writer.ExecuteAsync(new(RegistryPath.Parse(Group), RegistryJson.Parse("""{"name":42}"""), 0),
+                fixture.Caller, result =>
+                {
+                    attempts.Add(result);
+                    return default;
+                }, default));
+        await Assert.That(failure!.StatusCode).IsEqualTo(StatusCodes.BadEncodingError);
+        var rejected = attempts.Single();
+        await Assert.That(rejected.StatusCode).IsEqualTo(StatusCodes.BadInvalidArgument);
+        await Assert.That(rejected.Issues.Single()).IsEqualTo(rejected.StatusCode);
+        await Assert.That(rejected.CoreErrorCode).IsEqualTo("invalid_attribute");
+        await Assert.That(rejected.TransactionId).IsNull();
+        await Assert.That(rejected.Metadata).IsNull();
+        await Assert.That(await fixture.GenerationAsync()).IsEqualTo(generation);
+        await Assert.That(await fixture.EventsAsync()).IsEqualTo(events);
+    }
+
+    [Test]
     [Arguments(Group)]
     [Arguments(Note)]
     public async Task EncodingFailureCannotPublishPreparedMetadataOrEvents(string path)

@@ -147198,11 +147198,18 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Service and operation statuses and native argument diagnostics precede output use. Deployment has its own result checks, not the generic structured Result and Issues contract. Open check: Exercise structured failure with matching first issue, no commit and no encoded-result fallback, plus mixed independent Writes."
+        "note": "Service, Call and argument status precede a host-supplied structured decoder. A valid Bad result requires a matching first issue. The encrypted domain Method returns an operation failure without publishing; a failed encoder cannot return usable output. The host codec is not evidence of the unpublished companion binary ABI."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaSessionAdapterTests.NonGoodServiceCannotBeOverriddenByGoodOperation",
+          "OpcUaSessionAdapterTests.GoodServiceDoesNotOverrideFailedOperationAndRetainsDiagnostics",
+          "OpcUaSessionAdapterTests.MethodFailureRetainsArgumentStatusAndDiagnostics",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit",
+          "OpcUaRegistryReaderTests.UnusableStructuredMutationDoesNotEstablishRollbackOrRetry",
+          "OpcUaMetadataWriterTests.FailedResultEncodingRaisesCallFailureWithoutPublishingOrInventingSuccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -153519,11 +153526,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Service and operation statuses and native argument diagnostics precede output use. Deployment has its own result checks, not the generic structured Result and Issues contract. Open check: Exercise structured failure with matching first issue, no commit and no encoded-result fallback, plus mixed independent Writes."
+        "note": "The adapter preserves native Service, operation and input-argument diagnostics. Structured mutation dispatch checks the embedded status before releasing the result. A domain encoder can include the Core error code without copying request values or private messages."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaSessionAdapterTests.MethodFailureRetainsArgumentStatusAndDiagnostics",
+          "OpcUaSessionAdapterTests.GoodServiceDoesNotOverrideFailedOperationAndRetainsDiagnostics",
+          "OpcUaMetadataWriterTests.FailedResultEncodingRaisesCallFailureWithoutPublishingOrInventingSuccess",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit"
+        ],
         "nativeEvidence": []
       }
     },
@@ -153588,11 +153600,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Service and operation statuses and native argument diagnostics precede output use. Deployment has its own result checks, not the generic structured Result and Issues contract. Open check: Exercise structured failure with matching first issue, no commit and no encoded-result fallback, plus mixed independent Writes."
+        "note": "A rejected structured mutation leaves generation and events unchanged. A malformed, uncertain or session-substituted response does not establish rollback and is not retried. A live Write with one rejected entry and one accepted entry preserves the latter's value."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.MixedNativeWritesReportIndependentOutcomes",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit",
+          "OpcUaRegistryReaderTests.UnusableStructuredMutationDoesNotEstablishRollbackOrRetry",
+          "OpcUaMetadataWriterTests.EncodingFailureCannotPublishPreparedMetadataOrEvents",
+          "OpcUaMetadataWriterTests.FailedResultEncodingRaisesCallFailureWithoutPublishingOrInventingSuccess"
+        ],
         "nativeEvidence": []
       }
     },

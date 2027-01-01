@@ -27,6 +27,8 @@ public sealed record OpcUaMetadataWrite(RegistryPath Target, RegistryJson? Metad
 /// <summary>Fields for the host's mutation result encoder. No metadata is returned on rejection.</summary>
 public sealed record OpcUaMetadataResult(StatusCode StatusCode, IReadOnlyList<StatusCode> Issues, RegistryJson? Metadata)
 {
+    /// <summary>Optional Core diagnostic code for a domain error payload. No request values or private messages.</summary>
+    public string? CoreErrorCode { get; internal init; }
     /// <summary>Core interaction ID for successful transaction-returning Method codecs.
     /// Do not add an output to Methods that do not declare one.</summary>
     public string? TransactionId { get; internal init; }
@@ -133,7 +135,7 @@ public sealed class OpcUaMetadataWriter
         }
         catch (RegistryException error) when (!preparing)
         {
-            return Encode(encode, Failure(error.Diagnostic.Code switch
+            var failure = Failure(error.Diagnostic.Code switch
             {
                 "forbidden" or "unauthorized" or "policy_denied" or "readonly" => StatusCodes.BadUserAccessDenied,
                 "invalid_state" or "mismatched_epoch" => StatusCodes.BadInvalidState,
@@ -142,7 +144,8 @@ public sealed class OpcUaMetadataWriter
                 "unsupported_operation" or "action_not_supported" => StatusCodes.BadNotSupported,
                 "server_busy" or "operation_limit" => StatusCodes.BadResourceUnavailable,
                 _ => StatusCodes.BadInvalidArgument
-            }));
+            });
+            return Encode(encode, failure with { CoreErrorCode = error.Diagnostic.Code });
         }
     }
 

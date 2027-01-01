@@ -32,6 +32,47 @@ public sealed class OpcUaRegistryWriter
         await session.WriteValueAsync(variable, ToVariant(value), cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Calls a mapped mutation with one structured output and releases that output only on embedded success.</summary>
+    /// <remarks>The trusted decoder checks the expected type, encoding and limits and reads only the status
+    /// and issue codes. A valid Bad result carries OpcUa.ResultStatusCode and OpcUa.Issues on the exception.
+    /// An unusable reply does not establish rollback. Reconcile before considering a retry.</remarks>
+    public async ValueTask<Variant> CallStructuredMutationAsync(NodeId target, string methodBrowseName,
+        IReadOnlyList<Variant> inputArguments, Func<Variant, (StatusCode Status, IReadOnlyList<StatusCode> Issues)> decodeStatus,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(methodBrowseName);
+        ArgumentNullException.ThrowIfNull(inputArguments);
+        ArgumentNullException.ThrowIfNull(decodeStatus);
+        cancellationToken.ThrowIfCancellationRequested();
+        reader.EnsureSpecVersionValidatedForWrite();
+        var identity = session.SessionIdentity;
+        var outputs = await session.CallMethodAsync(target, methodBrowseName, inputArguments, cancellationToken)
+            .ConfigureAwait(false);
+        if (session.SessionIdentity != identity)
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The OPC UA Session changed during the mutation.");
+        }
+        RequireOutputCount(outputs, 1, methodBrowseName);
+        var output = outputs[0];
+        if (output.IsNull)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage, "The structured mutation result is absent.");
+        }
+        var (status, issues) = decodeStatus(output);
+        if (issues is null || !StatusCode.IsGood(status) &&
+            (!StatusCode.IsBad(status) || issues.Count == 0 || issues[0] != status))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The mutation did not return a usable operation status and issue list.");
+        }
+        if (StatusCode.IsGood(status)) { return output; }
+        var failure = OpcUaSessionAdapter.StatusFailure(status);
+        failure.Data["OpcUa.ResultStatusCode"] = status;
+        failure.Data["OpcUa.Issues"] = issues.ToArray();
+        throw failure;
+    }
+
     /// <summary>Replaces authored ModelSource through the explicitly mapped domain String Property.</summary>
     /// <remarks>The server validates and commits the replacement. This operation never writes the effective Model file.</remarks>
     public async ValueTask ReplaceModelSourceAsync(NodeId registry, string modelSource,
