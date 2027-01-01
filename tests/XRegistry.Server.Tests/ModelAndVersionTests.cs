@@ -2517,6 +2517,49 @@ public class ModelAndVersionTests
     }
 
     [Test]
+    [Arguments("password", false)]
+    [Arguments("accessToken", true)]
+    [Arguments("privateKey", false)]
+    public async Task ApiPublisherCanRejectEmbeddedCredentialsBeforeCommit(string field, bool validate)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var inspected = new List<string>();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "api-policy",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.Api),
+            ResourceValidator = validate ? new BuiltInRegistryResourceValidator { EnableHttpApi = true } : null,
+            ApproveApiDocument = (path, candidate, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                inspected.Add(path.ToXid());
+                using var stream = candidate.Document.OpenRead();
+                using var document = System.Text.Json.JsonDocument.Parse(stream);
+                var scheme = document.RootElement.GetProperty("components").GetProperty("securitySchemes").GetProperty("Auth");
+                return scheme.EnumerateObject().All(member => member.Name is "type" or "scheme");
+            }
+        }, store, new PermitPolicy());
+        const string path = "/apigroups/g/apis/plant";
+        const string description = """
+            {"openapi":"3.1.0","info":{"title":"Plant","version":"1"},"paths":{},
+             "components":{"securitySchemes":{"Auth":{"type":"http","scheme":"bearer"}}}}
+            """;
+        static string Details(string version, string value) => $$"""
+            {"versionid":"{{version}}","format":"OpenAPI/3.1","contenttype":"application/json",
+             "apibase64":"{{Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(value))}}"}
+            """;
+        await Send(engine, RegistryAction.Replace, path + "$details", Details("v1", description));
+        using var before = await store.ReadSnapshotAsync();
+        var rejected = description.Replace("\"bearer\"", $"\"bearer\",\"x-{field}\":\"fixture\"", StringComparison.Ordinal);
+        await ExpectCode(() => Send(engine, RegistryAction.Post, path + "$details", Details("v2", rejected)), "forbidden");
+        await Assert.That(inspected.Contains(path + "/versions/v2", StringComparer.Ordinal)).IsTrue();
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, path + "/versions/v2"), "not_found");
+    }
+
+    [Test]
     [Arguments("OpenAPI/3.0", "application/json",
         """{"openapi":"3.0.3","info":{"title":"Plant","version":"1"},"paths":{"/read":{"get":{"responses":{"200":{"description":"OK"}}}}}}""",
         "\"description\":\"OK\"", "\"description\":false")]

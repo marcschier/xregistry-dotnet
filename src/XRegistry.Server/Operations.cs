@@ -391,6 +391,11 @@ public sealed record RegistryEngineOptions
     /// <remarks>Supply a deterministic local policy. Check provider-specific fields and template contracts,
     /// not runtime credentials. False rejects the entire write; null leaves provider checks to consumers.</remarks>
     public Func<RegistryPath, JsonElement, CancellationToken, bool>? ApproveEndpointAuthorization { get; init; }
+    /// <summary>Checks embedded API descriptions before publication, independently of format validation.</summary>
+    /// <remarks>Use a bounded local policy for the declared language, including examples and extensions.
+    /// Reject embedded credentials or unreviewed content. External URLs use DocumentReferencePolicy instead.
+    /// The callback can run for retained Versions as well as new ones. False rejects the transaction.</remarks>
+    public Func<RegistryPath, RegistryVersionCandidate, CancellationToken, bool>? ApproveApiDocument { get; init; }
     /// <summary>Treats committed Descriptor Versions as published for use and retains their identities and entries after deletion.</summary>
     /// <remarks>Enable before exposing a Descriptor Registry to catalog readers and keep enabled across restarts.</remarks>
     public bool ProtectPublishedDescriptors { get; init; }

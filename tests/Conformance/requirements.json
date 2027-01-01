@@ -61817,13 +61817,20 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "client"
+          "client",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): Security-scheme metadata is checked without contacting OAuth services. That does not establish publisher secret exclusion or consumer trust decisions for subsequent invocation. Open check: Provide publisher and consumer fixtures for separate registry credentials, description hygiene and trust decisions on service and authorization URLs."
+        "note": "Publisher policy can reject embedded credential fields independently of validation. Consumer admission runs after acquisition and selection checks and can independently restrict service and OAuth URLs. Registry credentials do not authorize these destinations; selection performs no invocation. The host supplies language-specific policies and must separately authorize imported documents, expanded destinations and subsequent calls."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.ApiPublisherCanRejectEmbeddedCredentialsBeforeCommit",
+          "ApiRegistryDocumentAcquirerTests.ApiAdmissionChecksServiceAndAuthorizationAddressesIndependently",
+          "ApiRegistryDocumentAcquirerTests.ApiDefaultAcquisitionRejectsChangedSelectionWithoutRetry",
+          "HttpTests.HttpExternalApiAcquisitionRetainsTheAuthorizedEffectiveUrlForRelativeDependencies",
+          "ApiOperationReferenceTests.OpenApiLinkedSecurityChainsUseEntryAndContainingDocumentBasesWithoutRetrievingOAuthAddresses"
+        ],
         "nativeEvidence": []
       }
     },

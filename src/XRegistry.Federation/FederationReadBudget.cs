@@ -79,6 +79,9 @@ public sealed class FederationReadBudget
     /// <summary>Optional preselection filter for an independently known claim inventory.
     /// Receives a captured exact Version XID. A positive result does not replace byte verification.</summary>
     public Func<NativeRegistryContext, string, bool>? HasWotClaim { get; init; }
+    /// <summary>Optional local admission policy for acquired API descriptions. Check server and authorization
+    /// addresses against independent trust configuration. Neither acquisition nor approval authorizes invocation.</summary>
+    public Func<ApiAcquiredDocument, CancellationToken, bool>? AcceptApiDocument { get; init; }
     /// <summary>Bytes successfully charged so far.</summary>
     public long BytesRead { get { lock (gate) { return bytes; } } }
     internal long RemainingBytes { get { lock (gate) { return Limits.MaxTotalBytes - bytes; } } }

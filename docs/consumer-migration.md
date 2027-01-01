@@ -567,6 +567,15 @@ disappears or the selection changes, the reader reports `InconsistentSnapshot`
 without retrying or selecting another Version. Authorization denials remain
 denials. These checks do not provide an atomic snapshot.
 
+Set `FederationReadBudget.AcceptApiDocument` to apply consumer policy to
+the acquired entry after integrity and selection checks. For example, check
+each effective service URL against approved API destinations and each OAuth
+URL against the approved identity provider. Return `false` for an untrusted
+description (`PolicyDenied`). Apply the same rules to imported descriptions
+and expanded server templates before use. Without a callback, acquisition
+returns untrusted data. Registry credentials are not API credentials.
+Neither acquisition nor operation selection authorizes a network call.
+
 `ApiOperationDocumentResolver.Capabilities` advertises finite parser and retrieval
 budgets: 1 MiB per document, 4 MiB total, 100,000 parsed JSON values or source
 tokens, document nesting and reference-chain limits of 64, at most 32 external

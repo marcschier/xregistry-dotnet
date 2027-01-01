@@ -1908,6 +1908,15 @@ not extend to Message Versions. To enforce provider-specific authorization
 rules within an Endpoint's protocol options, use
 [`ApproveEndpointAuthorization`](endpoint-templates.md) before publication.
 
+For embedded API descriptions, set `RegistryEngineOptions.ApproveApiDocument`
+to inspect exact Version bytes before commit. Use a bounded parser for the
+declared format and check examples and extensions as well as security schemes.
+Describe how to authenticate without publishing passwords, tokens or private
+keys. Return `false` to reject the whole transaction, even when format
+validation is disabled. The callback can see retained Versions. It does not
+fetch external Documents or review imported dependencies and aliases on
+the publisher's behalf. With no callback the Registry does not screen for secrets.
+
 Before the first WoT publication, replacing the composite model removes its
 fixed `wotversionprofile` value if the new model does not declare it. Once a
 WoT Version has been published, the profile cannot change, even after deleting

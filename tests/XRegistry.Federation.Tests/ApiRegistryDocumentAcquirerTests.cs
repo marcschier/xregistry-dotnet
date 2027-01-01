@@ -15,6 +15,52 @@ namespace XRegistry.Federation.Tests;
 public class ApiRegistryDocumentAcquirerTests
 {
     [Test]
+    [Arguments("https://api.example/", "https://auth.example/authorize", true)]
+    [Arguments("https://registry.example/", "https://auth.example/authorize", false)]
+    [Arguments("https://api.example/", "https://api.example/authorize", false)]
+    public async Task ApiAdmissionChecksServiceAndAuthorizationAddressesIndependently(
+        string server, string authorization, bool accepted)
+    {
+        var source = new Source
+        {
+            InputBytes = Encoding.UTF8.GetBytes($$$$$"""
+                {"openapi":"3.1.0","info":{"title":"Plant","version":"1"},"paths":{},
+                 "servers":[{"url":"{{{{{server}}}}}"}],"components":{"securitySchemes":{"Auth":{
+                   "type":"oauth2","flows":{"implicit":{"authorizationUrl":"{{{{{authorization}}}}}","scopes":{}}}
+                 }}}}
+                """)
+        };
+        var calls = 0;
+        var budget = new FederationReadBudget
+        {
+            AcceptApiDocument = (candidate, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                calls++;
+                using var stream = candidate.Document.OpenRead();
+                using var parsed = JsonDocument.Parse(stream);
+                var root = parsed.RootElement;
+                var flow = root.GetProperty("components").GetProperty("securitySchemes").GetProperty("Auth")
+                    .GetProperty("flows").GetProperty("implicit");
+                return candidate.VersionXid == Source.Path &&
+                    root.GetProperty("servers")[0].GetProperty("url").ValueEquals("https://api.example/") &&
+                    flow.GetProperty("authorizationUrl").ValueEquals("https://auth.example/authorize");
+            }
+        };
+        ValueTask<ApiAcquiredDocument> Acquire() => ApiRegistryDocumentAcquirer.AcquireDefaultAsync(
+            source, "/apigroups/g/apis/a", budget, (_, _) => throw new InvalidOperationException("Unexpected retrieval."));
+        if (accepted)
+        {
+            await Assert.That((await Acquire()).VersionXid).IsEqualTo(Source.Path);
+        }
+        else
+        {
+            await Check.Error(async () => await Acquire(), FederationErrorCode.PolicyDenied);
+        }
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ExternalApiAcquisitionRequiresExplicitAuthorityAndPreservesTheEffectiveOrigin(bool relative)
@@ -760,8 +806,12 @@ public class ApiRegistryDocumentAcquirerTests
     public async Task ApiDefaultAcquisitionRejectsChangedSelectionWithoutRetry()
     {
         var source = new Source { ChangeDefault = true };
+        var budget = new FederationReadBudget
+        {
+            AcceptApiDocument = (_, _) => throw new InvalidOperationException("A stale default reached admission.")
+        };
         var error = await Assert.That(async () =>
-            await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a"))
+            await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a", budget))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected default race rejection.");
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
         await Assert.That(source.Reads.Count).IsEqualTo(5);
