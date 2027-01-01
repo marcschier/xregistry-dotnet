@@ -96,7 +96,7 @@ public sealed partial class OpcUaDocumentFiles
                 };
                 await _engine.ExecuteAsync(new(version.Length == 0 ? RegistryAction.Post : RegistryAction.Replace, path)
                 {
-                    ResourceCreation = new(getOrCreate, qualified, allocateId),
+                    NativeCreation = new(getOrCreate, qualified, allocateId),
                     CaptureLocalDocument = true,
                     Document = Stream.Null,
                     OpcUaWriteEpoch = 0,

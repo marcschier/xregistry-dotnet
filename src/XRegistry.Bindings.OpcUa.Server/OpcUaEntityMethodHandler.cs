@@ -10,7 +10,7 @@ using XRegistry.Server;
 
 namespace XRegistry.Bindings.OpcUa.Server;
 
-/// <summary>Binds entity deletion and string label Methods to authoritative Core transactions.</summary>
+/// <summary>Binds Group creation, entity deletion and string label Methods to authoritative Core transactions.</summary>
 /// <remarks>The host owns the Object-to-path mapping and must retire its AddressSpace projection
 /// when the corresponding entity is removed. This handler does not mutate detached snapshots.</remarks>
 public sealed class OpcUaEntityMethodHandler
@@ -25,6 +25,80 @@ public sealed class OpcUaEntityMethodHandler
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _resolveCaller = resolveCaller ?? throw new ArgumentNullException(nameof(resolveCaller));
     }
+
+    /// <summary>Bind CreateGroup or GetOrCreateGroup to a Registry and Group collection. Use
+    /// separately named domain Methods for a Registry with more than one Group collection.</summary>
+    /// <remarks>The allocator returns the ID from the authoritative domain source without reserving it.
+    /// The resolver must return the matching Group node. Publish new nodes only after commit.</remarks>
+    public void BindGroupCreation(NodeId registry, RegistryPath collection, MethodState method, bool getOrCreate,
+        Func<RegistryPath, RegistryId?> allocateId, Func<RegistryPath, BaseObjectState?> resolveGroup)
+    {
+        ArgumentNullException.ThrowIfNull(collection);
+        ArgumentNullException.ThrowIfNull(method);
+        ArgumentNullException.ThrowIfNull(allocateId);
+        ArgumentNullException.ThrowIfNull(resolveGroup);
+        var name = method.BrowseName;
+        var qualified = name.Name is not ("CreateGroup" or "GetOrCreateGroup");
+        if (registry.IsNull || collection.Kind != RegistryPathKind.GroupCollection || collection.HasView ||
+            string.IsNullOrEmpty(name.Name) || !qualified && getOrCreate != (name.Name == "GetOrCreateGroup") ||
+            method.OnCallMethod is not null || method.OnCallMethod2 is not null || method.OnCallMethod2Async is not null)
+        {
+            throw new ArgumentException("Supply an unbound Registry creation Method and a Group collection.");
+        }
+        method.OnCallMethod2Async = async (current, called, owner, inputs, outputs, token) =>
+        {
+            const string companion = "http://opcfoundation.org/UA/xRegistry/";
+            if (owner != registry || !ReferenceEquals(method, called) || called.BrowseName != name ||
+                !qualified && current.NamespaceUris?.GetString(name.NamespaceIndex) != companion)
+            {
+                return StatusCodes.BadMethodInvalid;
+            }
+            if (inputs.Count != 1 || outputs.Count != (getOrCreate ? 2 : 1) ||
+                !inputs[0].TryGetValue(out string? id) || !RegistryId.IsValid(id))
+            {
+                return StatusCodes.BadInvalidArgument;
+            }
+            var caller = await CallerAsync(current, token).ConfigureAwait(false);
+            if (caller is null) { return StatusCodes.BadUserAccessDenied; }
+            var path = RegistryPath.ForGroup(collection.GroupType!, RegistryId.Parse(id!));
+            var context = new RegistryOperationContext(caller)
+            {
+                PrepareResponseAsync = (result, _) =>
+                {
+                    var node = resolveGroup(path);
+                    if (node is null || node.NodeId.IsNull || node.NodeId == registry ||
+                        node.BrowseName.Name != id || current.NamespaceUris?.GetString(node.BrowseName.NamespaceIndex) != companion ||
+                        node.FindChild(current, new QualifiedName("Xid", node.BrowseName.NamespaceIndex)) is not BaseDataVariableState xid ||
+                        !xid.Value.TryGetValue(out string? value) || value != path.ToXid())
+                    {
+                        throw ServerErrors.Create("bad_request", path.EscapedPath, "The mapped Group identity does not match.");
+                    }
+                    outputs[0] = new Variant(node.NodeId);
+                    if (getOrCreate) { outputs[1] = new Variant(result.Kind == RegistryResultKind.Created); }
+                    return ValueTask.CompletedTask;
+                }
+            };
+            try
+            {
+                await _engine.ExecuteAsync(new(RegistryAction.Replace, path)
+                {
+                    NativeCreation = new(getOrCreate, qualified, allocateId),
+                    Metadata = RegistryJson.Parse("{}"),
+                    OpcUaWriteEpoch = 0,
+                    ValidateNativeTimestamp = OpcUaMetadataWriter.ValidateTimestamp
+                }, context, token).ConfigureAwait(false);
+                return ServiceResult.Good;
+            }
+            catch (RegistryConcurrencyException) { return StatusCodes.BadInvalidState; }
+            catch (RegistryException error) { return OpcUaDocumentFiles.Failure(error); }
+        };
+    }
+
+    private ValueTask<ClaimsPrincipal?> CallerAsync(ISystemContext context, CancellationToken token) =>
+        context is ServerSystemContext { OperationContext: { Session: not null } operation } &&
+        !operation.SessionId.IsNull && operation.ChannelContext?.EndpointDescription?.SecurityMode == MessageSecurityMode.SignAndEncrypt &&
+        operation.UserIdentity is { TokenType: not UserTokenType.Anonymous } user
+            ? _resolveCaller(user, token) : ValueTask.FromResult<ClaimsPrincipal?>(null);
 
     /// <summary>Bind Delete to the entity Object, or AddAttribute and RemoveAttribute to its label
     /// container. Supply the Resource path for delegated Labels and the Meta path for MetaLabels.
@@ -52,14 +126,7 @@ public sealed class OpcUaEntityMethodHandler
             {
                 return StatusCodes.BadMethodInvalid;
             }
-            if (context is not ServerSystemContext { OperationContext: { } operation } ||
-                operation.Session is null || operation.SessionId.IsNull ||
-                operation.ChannelContext?.EndpointDescription?.SecurityMode != MessageSecurityMode.SignAndEncrypt ||
-                operation.UserIdentity is not { TokenType: not UserTokenType.Anonymous } user)
-            {
-                return StatusCodes.BadUserAccessDenied;
-            }
-            var caller = await _resolveCaller(user, token).ConfigureAwait(false);
+            var caller = await CallerAsync(context, token).ConfigureAwait(false);
             return await ExecuteAsync(path, inputs, caller, token, name).ConfigureAwait(false);
         };
     }

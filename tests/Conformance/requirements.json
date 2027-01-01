@@ -148186,11 +148186,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client uses base Calls with IDs only. The composed path checks the returned Version against a selected collection after acquisition. Open check: Verify precommit domain source ID allocation, mismatches and ambiguous multi-collection rejection; expose documented qualified Calls if needed."
+        "note": "The native Group handler counts every effective model collection before allocation, including an empty second collection. It rejects ambiguous base Calls, missing domain identity and case mismatches with Bad_InvalidArgument. A qualified Method targets the declared collection; repeated get-or-create returns the same Group without a second commit."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.GroupCreationUsesTheAllocatedIdentityAndCountsEmptyCollections"
+        ],
         "nativeEvidence": []
       }
     },

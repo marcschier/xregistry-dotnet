@@ -387,6 +387,99 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task GroupCreationUsesTheAllocatedIdentityAndCountsEmptyCollections(bool multiple)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse(multiple
+            ? """{"groups":{"teams":{"singular":"team"},"other":{"singular":"item"}}}"""
+            : """{"groups":{"teams":{"singular":"team"}}}"""));
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "catalog", PublicRoot = new Uri(EventSourceUrl), Model = model
+        }, store, new PermitAllPolicy());
+        var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "deployer")], "test"));
+        var handler = new OpcUaEntityMethodHandler(engine, (user, _) =>
+            ValueTask.FromResult(user.DisplayName == "deployer" ? caller : null));
+        var allocations = 0;
+        void Attach(ISystemContext context, BaseObjectState root, ushort companion)
+        {
+            var ns = root.NodeId.NamespaceIndex;
+            var registry = new BaseObjectState(root)
+            {
+                NodeId = new NodeId("DomainRegistry", ns),
+                BrowseName = new QualifiedName("DomainRegistry", ns),
+                ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                TypeDefinitionId = root.TypeDefinitionId
+            };
+            var team = new BaseObjectState(null)
+            {
+                NodeId = new NodeId("AllocatedTeam", ns), BrowseName = new QualifiedName("Team", companion)
+            };
+            team.AddChild(new BaseDataVariableState(team)
+            {
+                NodeId = new NodeId("AllocatedTeam.Xid", ns), BrowseName = new QualifiedName("Xid", companion),
+                ReferenceTypeId = ReferenceTypeIds.HasProperty, DataType = DataTypeIds.String,
+                Value = new Variant("/teams/Team")
+            });
+            static Argument ArgumentOf(string name, NodeId type) => new() { Name = name, DataType = type, ValueRank = ValueRanks.Scalar };
+            foreach (var name in new[] { "CreateGroup", "GetOrCreateGroup", "GetOrCreateTeam" })
+            {
+                var get = name != "CreateGroup";
+                var method = new MethodState(registry)
+                {
+                    NodeId = new NodeId("DomainRegistry." + name, ns),
+                    BrowseName = new QualifiedName(name, name == "GetOrCreateTeam" ? ns : companion),
+                    ReferenceTypeId = ReferenceTypeIds.HasComponent, Executable = true, UserExecutable = true
+                };
+                method.CreateOrReplaceInputArguments(context, null).Value = [ArgumentOf("GroupId", DataTypeIds.String)];
+                method.CreateOrReplaceOutputArguments(context, null).Value = get
+                    ? [ArgumentOf("GroupNodeId", DataTypeIds.NodeId), ArgumentOf("Created", DataTypeIds.Boolean)]
+                    : [ArgumentOf("GroupNodeId", DataTypeIds.NodeId)];
+                handler.BindGroupCreation(registry.NodeId, RegistryPath.Parse("/teams"), method, get, path =>
+                {
+                    allocations++;
+                    return path.GroupId!.Value == "unknown" ? null : RegistryId.Parse("Team");
+                }, _ => team);
+                registry.AddChild(method);
+            }
+            root.AddChild(registry);
+        }
+        var password = RandomNumberGenerator.GetBytes(24);
+        await using var server = await InProcessRegistryServer.StartAsync(configureEvents: Attach,
+            deployment: new(null, password, RandomNumberGenerator.GetBytes(24), new(false)));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var client = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var registry = new NodeId("DomainRegistry", server.GroupType.NamespaceIndex);
+        var writer = new OpcUaRegistryWriter(connection.Reader);
+        using var initial = await store.ReadSnapshotAsync(token);
+        var strict = await Assert.ThrowsAsync<FederationException>(async () =>
+            await writer.CreateGroupAsync(registry, multiple ? "Team" : "team", token));
+        await Assert.That(((ServiceResultException)strict!.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadInvalidArgument);
+        var missing = await Assert.ThrowsAsync<FederationException>(async () =>
+            await writer.GetOrCreateGroupAsync(registry, multiple ? "Team" : "unknown", token));
+        await Assert.That(((ServiceResultException)missing!.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadInvalidArgument);
+        await Assert.That(allocations).IsEqualTo(multiple ? 0 : 2);
+        using var rejected = await store.ReadSnapshotAsync(token);
+        await Assert.That(rejected.Generation).IsEqualTo(initial.Generation);
+        foreach (var created in new[] { true, false })
+        {
+            var values = await connection.Adapter.CallMethodAsync(registry,
+                multiple ? "GetOrCreateTeam" : "GetOrCreateGroup", [new Variant("Team")], token);
+            await Assert.That(values[0].AsBoxedObject()).IsEqualTo(new NodeId("AllocatedTeam", registry.NamespaceIndex));
+            await Assert.That(values[1].AsBoxedObject()).IsEqualTo(created);
+        }
+        using var after = await store.ReadSnapshotAsync(token);
+        await Assert.That(after.Generation).IsEqualTo(initial.Generation + 1);
+        await Assert.That(after.Find("/teams/Team")).IsNotNull();
+        await Assert.That(after.Find("/other/Team")).IsNull();
+    }
+
+    [Test]
     [Arguments("strict")]
     [Arguments("lookup")]
     [Arguments("ambiguous")]

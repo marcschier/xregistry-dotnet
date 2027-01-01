@@ -1372,6 +1372,13 @@ attributes together, even if the final bytes match the original. A failed
 Write, abandoned handle or unmodified mode-2 Close publishes nothing.
 Reconcile an uncertain Close against the exact Version before retrying.
 
+Use `OpcUaEntityMethodHandler.BindGroupCreation` for `CreateGroup` and
+`GetOrCreateGroup` on a Registry with one Group collection. Omit them
+when the Model declares none. Multiple collections, including empty or
+hidden ones, require separately named collection-specific Methods. Supply
+the ID allocated from the domain source without reserving it. The handler
+checks the exact spelling, Group BrowseName and `Xid` before commit.
+
 Use `OpcUaDocumentFiles.BindCreation` to bind the Group's `CreateResource`
 and `GetOrCreateResource` Methods. Supply the Resource collection path, a
 side-effect-free domain ID allocator and a resolver for the bound exact

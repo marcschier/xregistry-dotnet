@@ -277,7 +277,7 @@ public sealed partial class OpcUaDocumentFiles
         return _authorize(user, path, write) is { Caller: not null, View.Length: > 0 } access ? access : null;
     }
 
-    private static ServiceResult Failure(RegistryException error) => error.Diagnostic.Code switch
+    internal static ServiceResult Failure(RegistryException error) => error.Diagnostic.Code switch
     {
         "unauthorized" or "forbidden" or "policy_denied" => StatusCodes.BadUserAccessDenied,
         "not_found" => StatusCodes.BadNotFound,

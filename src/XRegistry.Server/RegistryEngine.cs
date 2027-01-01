@@ -248,37 +248,10 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
             }
 
             CheckAvailability(operation.Path, operation.Action, capabilities);
-            if (operation.ResourceCreation is { } creation)
+            if (operation.NativeCreation is { } creation)
             {
-                var path = operation.Path;
-                var collections = model.Groups[path.GroupType!].Resources;
-                if (!collections[path.ResourceType!].HasDocument ||
-                    !creation.CollectionQualified && collections.Values.Count(static resource => resource.HasDocument) != 1)
-                {
-                    throw ServerErrors.Create("bad_request", path.EscapedPath, "A unique document collection is required.");
-                }
-                var group = RegistryPath.ForGroup(path.GroupType!, path.GroupId!);
-                var owner = RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!);
-                await AuthorizeAsync(context, path, RegistryAccess.Read, cancellationToken).ConfigureAwait(false);
-                if (snapshot.Find(ServerJson.Key(group)) is null)
-                {
-                    throw ServerErrors.Create("not_found", group.EscapedPath, "The owning Group does not exist.");
-                }
-                if (creation.AllocateId(owner) != path.ResourceId)
-                {
-                    throw ServerErrors.Create("bad_request", owner.EscapedPath, "The domain Resource identity does not match.");
-                }
-                if (snapshot.Find(ServerJson.Key(path)) is not null)
-                {
-                    if (creation.GetOrCreate)
-                    {
-                        operation = new(RegistryAction.Read, path) { CaptureLocalDocument = true };
-                    }
-                    else if (path.Kind == RegistryPathKind.Version)
-                    {
-                        throw ServerErrors.Create("already_exists", path.EscapedPath, "The exact Version already exists.");
-                    }
-                }
+                await AuthorizeAsync(context, operation.Path, RegistryAccess.Read, cancellationToken).ConfigureAwait(false);
+                operation = ResolveNativeCreation(operation, creation, snapshot, model);
             }
             if (operation.DeploymentCommit is { } stage)
             {
@@ -381,6 +354,45 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         static bool HasAttribute(System.Text.Json.JsonElement envelope, string name) =>
             envelope.GetProperty("attributes").TryGetProperty(name, out var value) &&
             value.ValueKind != System.Text.Json.JsonValueKind.Null;
+    }
+
+    private static RegistryOperation ResolveNativeCreation(RegistryOperation operation, RegistryNativeCreation creation,
+        IRegistrySnapshot snapshot, RegistryModel model)
+    {
+        var path = operation.Path;
+        var isGroup = path.Kind == RegistryPathKind.Group;
+        var identity = path;
+        if (isGroup)
+        {
+            if (!creation.CollectionQualified && model.Groups.Count != 1)
+            {
+                throw ServerErrors.Create("bad_request", path.EscapedPath, "A unique Group collection is required.");
+            }
+        }
+        else
+        {
+            var collections = model.Groups[path.GroupType!].Resources;
+            if (!collections[path.ResourceType!].HasDocument ||
+                !creation.CollectionQualified && collections.Values.Count(static resource => resource.HasDocument) != 1)
+            {
+                throw ServerErrors.Create("bad_request", path.EscapedPath, "A unique document collection is required.");
+            }
+            var group = RegistryPath.ForGroup(path.GroupType!, path.GroupId!);
+            if (snapshot.Find(ServerJson.Key(group)) is null)
+            {
+                throw ServerErrors.Create("not_found", group.EscapedPath, "The owning Group does not exist.");
+            }
+            identity = RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!);
+        }
+        var exists = snapshot.Find(ServerJson.Key(path)) is not null;
+        if ((!isGroup || !exists) && creation.AllocateId(identity) != (isGroup ? path.GroupId : path.ResourceId))
+        {
+            throw ServerErrors.Create("bad_request", identity.EscapedPath, "The domain identity does not match.");
+        }
+        if (!exists) { return operation; }
+        if (creation.GetOrCreate) { return new(RegistryAction.Read, path) { CaptureLocalDocument = !isGroup }; }
+        if (path.Kind == RegistryPathKind.Resource) { return operation; }
+        throw ServerErrors.Create("already_exists", path.EscapedPath, "The exact entity already exists.");
     }
 
     private static void DisposeAfterOperation(IDisposable resource, Exception? failure, bool committed, string key)
