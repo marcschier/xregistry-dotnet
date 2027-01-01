@@ -87133,11 +87133,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Missing selections, unavailable views and absent selector targets fail without substitution. Ordinary correlation checks a JSON object and selector, not full TD validity or evidence that it is the published resolved view. Open check: Exercise an invalid-but-object TD and unresolved source. If reconstruction is supported, bind it to verified closure and the publication instance; otherwise require the exact view."
+        "note": "The exact Registry publication profile requires whole-object Descriptor and resolved TD validators in addition to structural, identity, Version and security checks. Unavailable or ambiguous descriptions, unresolved source content, invalid selectors and absent targets do not trigger another read. Ordinary correlation delegates full validation to its reader."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotRegistryResolverTests.PublishedDescriptorCorrelationNeverSubstitutesTheDefaultOrUnresolvedSource",
+          "WotRegistryResolverTests.StructuredCloudEventRequiresDescribedByAndNeverUsesSourceAsFallback",
+          "DescriptorBundleHttpTests.CorrelatesOnlyTheDescriptorAndThingDescriptionSelectedByTheEvent"
+        ],
         "nativeEvidence": []
       }
     },
@@ -87168,11 +87172,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Missing selections, unavailable views and absent selector targets fail without substitution. Ordinary correlation checks a JSON object and selector, not full TD validity or evidence that it is the published resolved view. Open check: Exercise an invalid-but-object TD and unresolved source. If reconstruction is supported, bind it to verified closure and the publication instance; otherwise require the exact view."
+        "note": "AcquirePublishedCloudEventSubjectAsync requires an independently bound exact TD Version and URL, rechecks retained access, matches version.instance and any id, and selects the affordance from those bytes. No reconstruction is claimed. Neither a closure marker nor an event source query permits substituting another Version or fetching live dependencies."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotRegistryResolverTests.PublishedDescriptorCorrelationNeverSubstitutesTheDefaultOrUnresolvedSource",
+          "WotRegistryResolverTests.PreparedCloudEventAddressRoundTripsAnExactPublishedViewThroughStructuredJson"
+        ],
         "nativeEvidence": []
       }
     },

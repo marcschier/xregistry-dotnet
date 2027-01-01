@@ -1046,8 +1046,9 @@ public static partial class WotRegistryResolver
         return await SelectFragmentTokensAsync(document, tokens, readBudget, eventSubject: true, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Reads the resolved TD and optional affordance selected by a CloudEvent's describedby Descriptor.</summary>
-    /// <remarks>The reader authorizes both reads. Neither source nor subject supplies a fallback.</remarks>
+    /// <summary>Reads the TD and optional affordance selected by a CloudEvent's describedby Descriptor.</summary>
+    /// <remarks>The reader authorizes both reads and is responsible for validating the published view.
+    /// Use AcquirePublishedCloudEventSubjectAsync for an independently bound Registry publication.</remarks>
     public static ValueTask<DescriptorThingDescriptionCorrelation> AcquireStructuredCloudEventSubjectAsync(
         RegistryJson cloudEvent, DescriptorCorrelationReader reader, string? namedEntry = null,
         RegistryJsonLimits? limits = null, CancellationToken cancellationToken = default)
@@ -1055,6 +1056,66 @@ public static partial class WotRegistryResolver
         ArgumentNullException.ThrowIfNull(cloudEvent);
         ArgumentNullException.ThrowIfNull(reader);
         cancellationToken.ThrowIfCancellationRequested();
+        return DescriptorBundleAcquirer.AcquireWotThingDescriptionAsync(CloudEventDescriptor(cloudEvent),
+            reader, namedEntry, limits: limits, allowBundleEntries: false, cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Correlates an event with one independently authorized, exact published TD.
+    /// The descriptor reader is never used for a TD, source document or fallback.</summary>
+    /// <remarks>The host binds the publication URL to the selected Version and supplies whole-object
+    /// Descriptor and resolved TD validators for its profile. No live reconstruction is attempted.</remarks>
+    public static async ValueTask<DescriptorThingDescriptionCorrelation> AcquirePublishedCloudEventSubjectAsync(
+        RegistryJson cloudEvent, DescriptorCorrelationReader readDescriptor, string publicationUrl,
+        WotResolvedDocument published, Func<RegistryJson, bool> validateDescriptor,
+        Func<RegistryJson, bool> validateResolvedDescription, string? namedEntry = null,
+        RegistryJsonLimits? limits = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(cloudEvent);
+        ArgumentNullException.ThrowIfNull(readDescriptor);
+        ArgumentException.ThrowIfNullOrEmpty(publicationUrl);
+        ArgumentNullException.ThrowIfNull(published);
+        ArgumentNullException.ThrowIfNull(validateDescriptor);
+        ArgumentNullException.ThrowIfNull(validateResolvedDescription);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (published.Kind != WotReferenceTargetKind.ThingDescription)
+        {
+            throw new ArgumentException("A published Thing Description is required.", nameof(published));
+        }
+        var describedBy = CloudEventDescriptor(cloudEvent);
+        limits ??= new();
+        limits.Validate();
+        var budget = new FederationReadBudget(new(maxObjectBytes: limits.MaxBytes, maxResultBytes: limits.MaxBytes,
+            maxJsonDepth: limits.MaxDepth));
+        var retained = RetainedPublicationVersionXid(published);
+        void CheckAccess()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (retained is not null)
+            {
+                WotPublicationClosure.RecheckGraphDocumentPolicy(published, retained, budget, cancellationToken);
+            }
+        }
+
+        var result = await DescriptorBundleAcquirer.AcquirePublishedDescriptionAsync(describedBy, readDescriptor,
+            publicationUrl, () => { CheckAccess(); return published.Document; }, validateDescriptor, view =>
+            {
+                var root = view.RootElement;
+                FederationJson.RequireObject(root);
+                if (FederationJson.String(FederationJson.Required(root, "version"), "instance") != published.Version.VersionId ||
+                    root.TryGetProperty("id", out _) && FederationJson.String(root, "id") != published.Version.WotId)
+                {
+                    throw new FederationException(FederationErrorCode.IntegrityError,
+                        "The linked TD does not identify the selected publication Version.");
+                }
+                _ = WotThingDescriptionCompletion.Complete(view, RegistryJson.Parse("{}"), budget, cancellationToken);
+                return validateResolvedDescription(view);
+            }, namedEntry, limits, cancellationToken).ConfigureAwait(false);
+        CheckAccess();
+        return result;
+    }
+
+    private static string CloudEventDescriptor(RegistryJson cloudEvent)
+    {
         var root = cloudEvent.RootElement;
         if (FederationJson.String(root, "specversion") != "1.0" ||
             !IsCloudEventId(FederationJson.String(root, "id")) ||
@@ -1065,8 +1126,7 @@ public static partial class WotRegistryResolver
         {
             throw FederationJson.Invalid("The CloudEvent requires valid routing attributes and a revisioned WoT type.");
         }
-        return DescriptorBundleAcquirer.AcquireWotThingDescriptionAsync(FederationJson.String(root, "describedby"),
-            reader, namedEntry, limits: limits, allowBundleEntries: false, cancellationToken: cancellationToken);
+        return FederationJson.String(root, "describedby");
     }
 
     /// <summary>Prepares CloudEvents addressing attributes from an exact published Thing Description view.</summary>

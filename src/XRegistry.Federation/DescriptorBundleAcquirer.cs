@@ -370,6 +370,27 @@ public static class DescriptorBundleAcquirer
         return CreateThingDescriptionCorrelation(descriptorUrl, name, entry, document, exactBytes, limits, cancellationToken);
     }
 
+    internal static async ValueTask<DescriptorThingDescriptionCorrelation> AcquirePublishedDescriptionAsync(
+        string describedBy, DescriptorCorrelationReader reader, string publicationUrl, Func<FederationDocument> published,
+        Func<RegistryJson, bool> validateDescriptor, Func<RegistryJson, bool> validateDescription,
+        string? namedEntry, RegistryJsonLimits limits, CancellationToken token)
+    {
+        var descriptorUrl = ReadDescribedByUrl(describedBy);
+        var descriptor = await AwaitCallbackAsync(reader(descriptorUrl, token), token).ConfigureAwait(false)
+            ?? throw new FederationException(FederationErrorCode.Unavailable, "The describedby Descriptor is unavailable.");
+        RequireDescriptorJson(descriptor, "The describedby Descriptor metadata");
+        var metadata = RegistryJson.Parse(descriptor.ExactBytes, limits);
+        if (!validateDescriptor(metadata)) { throw FederationJson.Invalid("The Descriptor failed its publication profile."); }
+        token.ThrowIfCancellationRequested();
+        var (name, entry) = SelectDescription(metadata, namedEntry, limits, false, token);
+        if (entry.GetProperty("url").GetString() != publicationUrl)
+        {
+            throw new FederationException(FederationErrorCode.IntegrityError,
+                "The selected entry does not name the authorized published TD.");
+        }
+        return CreateThingDescriptionCorrelation(descriptorUrl, name, entry, published(), true, limits, token, validateDescription);
+    }
+
     /// <summary>Correlates a Thing Description from a bundle supplied for the Descriptor selected by describedby.</summary>
     /// <remarks>Supports negotiated bundles. Checks the selected Version and entries and does not issue requests.</remarks>
     public static DescriptorThingDescriptionCorrelation ReadBundledThingDescription(string describedBy,
@@ -398,11 +419,17 @@ public static class DescriptorBundleAcquirer
     }
 
     private static DescriptorThingDescriptionCorrelation CreateThingDescriptionCorrelation(Uri descriptorUrl, string name,
-        JsonElement entry, FederationDocument document, bool exactBytes, RegistryJsonLimits limits, CancellationToken cancellationToken)
+        JsonElement entry, FederationDocument document, bool exactBytes, RegistryJsonLimits limits, CancellationToken cancellationToken,
+        Func<RegistryJson, bool>? validateDescription = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ValidateWotDocumentMediaType(document);
         var view = RegistryJson.Parse(document.ExactBytes, limits);
+        if (validateDescription is not null && !validateDescription(view))
+        {
+            throw FederationJson.Invalid("The selected TD is not a valid resolved publication.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
         var affordance = RegistryDomainRules.SelectDescriptorAffordance(entry, view.RootElement);
         cancellationToken.ThrowIfCancellationRequested();
         return new(descriptorUrl, name, WithEffectiveDocumentBase(document, entry.GetProperty("url").GetString()!, limits), affordance)

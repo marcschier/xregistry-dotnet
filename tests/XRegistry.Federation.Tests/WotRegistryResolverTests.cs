@@ -1989,6 +1989,83 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments("selected", null)]
+    [Arguments("whole", null)]
+    [Arguments("ambiguous", null)]
+    [Arguments("missing-affordance", null)]
+    [Arguments("invalid-selector", null)]
+    [Arguments("missing", FederationErrorCode.Unavailable)]
+    [Arguments("invalid-descriptor", FederationErrorCode.InvalidPackage)]
+    [Arguments("other-url", FederationErrorCode.IntegrityError)]
+    [Arguments("wrong-version", FederationErrorCode.IntegrityError)]
+    [Arguments("wrong-id", FederationErrorCode.IntegrityError)]
+    [Arguments("bad-security", FederationErrorCode.InvalidPackage)]
+    [Arguments("unresolved", FederationErrorCode.InvalidPackage)]
+    public async Task PublishedDescriptorCorrelationNeverSubstitutesTheDefaultOrUnresolvedSource(
+        string scenario, FederationErrorCode? expected)
+    {
+        const string url = "https://registry.test/thingdescriptiongroups/tenant/thingdescriptions/assigned/versions/2.0.0";
+        var view = JsonNode.Parse("""
+            {"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:test:device:v1","title":"Pump",
+             "version":{"instance":"2.0.0"},"security":"public","securityDefinitions":{"public":{"scheme":"nosec"}},
+             "events":{"reading":{"title":"Pressure","forms":[{"href":"https://pump.test/reading"}]}}}
+            """)!;
+        if (scenario == "wrong-version") { view["version"]!["instance"] = "1.0.0"; }
+        if (scenario == "wrong-id") { view["id"] = "urn:other"; }
+        if (scenario == "bad-security") { view["security"] = "missing"; }
+        if (scenario == "unresolved") { view["events"]!["reading"]!["td:ref"] = "https://unavailable.test/td"; }
+        var bytes = Encoding.UTF8.GetBytes(" " + view.ToJsonString() + "\n");
+        var source = new Source(true) { SecondBytes = bytes };
+        var published = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+            WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;wotversion=2.0.0"));
+        var reads = source.Reads.Count;
+        var envelope = RegistryJson.Parse($$"""
+            {"specversion":"1.0","id":"event-1","type":"com.example.pressure.v1",
+             "describedby":"{{DescriptorUrl}}","source":"https://other.test/default","subject":"#/events/other"}
+            """);
+        var contacts = new List<string>();
+        var entry = new JsonObject { ["url"] = scenario == "other-url" ? url.Replace("2.0.0", "1.0.0", StringComparison.Ordinal) : url };
+        if (scenario != "whole") { entry["affordanceselector"] = "/events/reading"; }
+        var descriptor = new JsonObject { ["thingdescription"] = new JsonObject { ["pump"] = entry } };
+        if (scenario == "ambiguous") { descriptor["thingdescription"]!["other"] = entry.DeepClone(); }
+        if (scenario == "missing-affordance") { entry["affordanceselector"] = "/events/absent"; }
+        if (scenario == "invalid-selector") { entry["affordanceselector"] = "#/events/reading"; }
+        ValueTask<DescriptorThingDescriptionCorrelation> Select() =>
+            WotRegistryResolver.AcquirePublishedCloudEventSubjectAsync(envelope, (uri, _) =>
+            {
+                contacts.Add(uri.OriginalString);
+                return ValueTask.FromResult<FederationDocument?>(scenario == "missing" ? null :
+                    new(Encoding.UTF8.GetBytes(descriptor.ToJsonString()), "application/json"));
+            }, url, published, metadata => scenario != "invalid-descriptor" && metadata.RootElement.TryGetProperty("thingdescription", out _),
+                td => !td.RootElement.GetProperty("events").GetProperty("reading").TryGetProperty("td:ref", out _));
+
+        if (scenario is "ambiguous" or "missing-affordance" or "invalid-selector")
+        {
+            var failure = await Assert.ThrowsAsync<RegistryException>(async () => await Select());
+            await Assert.That(failure!.Diagnostic.Path).IsEqualTo(scenario switch
+            {
+                "ambiguous" => "/thingdescription",
+                "invalid-selector" => "/thingdescription/pump/affordanceselector",
+                _ => "/affordanceselector"
+            });
+        }
+        else if (expected is { } code)
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () => await Select());
+            await Assert.That(error!.Code).IsEqualTo(code);
+        }
+        else
+        {
+            var selected = await Select();
+            await Assert.That(selected.Document.ExactBytes.SequenceEqual(bytes)).IsTrue();
+            if (scenario == "whole") { await Assert.That(selected.Affordance).IsNull(); }
+            else { await Assert.That(selected.Affordance!.Value.GetProperty("title").GetString()).IsEqualTo("Pressure"); }
+        }
+        await Assert.That(contacts.Single()).IsEqualTo(DescriptorUrl);
+        await Assert.That(source.Reads.Count).IsEqualTo(reads);
+    }
+
+    [Test]
     public async Task StructuredCloudEventRequiresDescribedByAndNeverUsesSourceAsFallback()
     {
         var envelope = RegistryJson.Parse("""
