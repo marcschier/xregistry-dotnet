@@ -147127,11 +147127,12 @@
           "client",
           "server"
         ],
-        "note": "The client never retries an uncertain Close or claims an atomic epoch comparison for FileType. A failed transfer abandons the handle. The host must reconcile before retry. Full server commit, identical-byte epoch advance and independent reconciliation still require evidence."
+        "note": "The standard FileType writer has no commit-time comparison. Any supplied expectedEpoch, including zero, fails as unsupported before browsing, creating, claiming a creation handle or starting a transfer. A later explicitly unguarded transfer can still use the handle."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryReaderTests.AtomicEpochReplacementNeverUsesUncheckedFileTransfer",
           "OpcUaRegistryReaderTests.ResourceDocumentWriteFailureDoesNotTriggerACommittingClose",
           "OpcUaRegistryReaderTests.ResourceDocumentWriteCloseFailureAfterSuccessIsReported",
           "OpcUaRegistryReaderTests.CreationFileCanOnlyBeConsumedOnceEvenWhenCloseFails",

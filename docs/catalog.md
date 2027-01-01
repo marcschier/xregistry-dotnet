@@ -1163,7 +1163,11 @@ Generic `ReadFileAsync` does not recheck Version metadata.
 get-or-create, delete and attribute Methods; and replaces model-declared
 Resource documents through FileTransfer. It supports both entity `Labels` and
 Resource Meta `MetaLabels`. Document writes are bounded, start at position
-zero, erase the prior contents and always attempt to close an opened handle.
+zero, erase the prior contents and close the handle only after the transfer succeeds.
+For document replacement, any supplied `expectedEpoch`, including zero,
+returns `UnsupportedOperation` before lookup, creation, handle consumption
+or transfer. FileType cannot check an epoch at commit. A separate Read or
+exclusive file open does not supply that guarantee.
 `DeleteByPathAsync` resolves a Group, logical Resource or exact Version
 through the mapped collection folders and calls `DeleteAsync` once.
 The standard mapping has no atomic collection delete. Collection paths

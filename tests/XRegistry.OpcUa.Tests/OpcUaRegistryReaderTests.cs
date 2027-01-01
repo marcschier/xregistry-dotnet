@@ -148,7 +148,7 @@ public partial class OpcUaRegistryReaderTests
         {
             if (write)
             {
-                await new OpcUaRegistryWriter(reader).ReplaceFileDocumentAsync(File, new byte[] { 1 }, cancellation.Token);
+                await new OpcUaRegistryWriter(reader).ReplaceFileDocumentAsync(File, new byte[] { 1 }, cancellationToken: cancellation.Token);
             }
             else
             {
@@ -1083,6 +1083,37 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.CancellationToken).IsEqualTo(cancellation.Token);
         await Assert.That(session.Closed).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(0u)]
+    [Arguments(1u)]
+    [Arguments(uint.MaxValue)]
+    public async Task AtomicEpochReplacementNeverUsesUncheckedFileTransfer(uint epoch)
+    {
+        var (session, writer) = await WriterForResource();
+        var opened = new OpcUaCreationFile(session, session.SessionIdentity, File, 42);
+        var initialBrowses = session.BrowsedNodes.Count;
+        var initialTransfers = session.FileOperations.Count;
+        byte[] bytes = [1, 2];
+        foreach (var replace in new Func<ValueTask>[]
+        {
+            () => writer.ReplaceFileDocumentAsync(File, bytes, expectedEpoch: epoch),
+            () => writer.CompleteCreatedResourceDocumentAsync(opened, bytes, expectedEpoch: epoch),
+            () => writer.ReplaceResourceDocumentAsync(SchemaCollection, "/teams/team-a", "schemas", "schema-a",
+                ResourceType, bytes, expectedEpoch: epoch),
+            async () => { _ = await writer.CreateOrReplaceResourceDocumentAsync(GroupNode, SchemaCollection,
+                "/teams/team-a", "schemas", "schema-a", ResourceType, ResourceVersionsType, bytes, expectedEpoch: epoch); }
+        })
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () => await replace());
+            await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        }
+        await Assert.That(session.MethodCalls).IsEmpty();
+        await Assert.That(session.BrowsedNodes.Count).IsEqualTo(initialBrowses);
+        await Assert.That(session.FileOperations.Count).IsEqualTo(initialTransfers);
+        await writer.CompleteCreatedResourceDocumentAsync(opened, bytes);
+        await Assert.That(session.WrittenChunks.Single()).IsEquivalentTo(bytes, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -11423,7 +11454,7 @@ public partial class OpcUaRegistryReaderTests
             }
             else
             {
-                await writer.ReplaceFileDocumentAsync(File, new byte[] { 1 }, cancellation.Token);
+                await writer.ReplaceFileDocumentAsync(File, new byte[] { 1 }, cancellationToken: cancellation.Token);
             }
         });
 
@@ -11492,11 +11523,11 @@ public partial class OpcUaRegistryReaderTests
             }
             else if (operation == "created")
             {
-                await writer.CompleteCreatedResourceDocumentAsync(new(session, session.SessionIdentity, file, 42), bytes, cancellation.Token);
+                await writer.CompleteCreatedResourceDocumentAsync(new(session, session.SessionIdentity, file, 42), bytes, cancellationToken: cancellation.Token);
             }
             else
             {
-                await writer.ReplaceFileDocumentAsync(file, bytes, cancellation.Token);
+                await writer.ReplaceFileDocumentAsync(file, bytes, cancellationToken: cancellation.Token);
             }
         });
 

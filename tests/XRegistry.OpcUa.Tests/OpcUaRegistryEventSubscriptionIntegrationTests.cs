@@ -3660,14 +3660,14 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 () => writer.RemoveAttributeAsync(server.LabelsNode, "label", 1, cancellation.Token),
                 () => writer.AddMetaAttributeAsync(server.MetaLabelsNode, "label", "value", 1, cancellation.Token),
                 () => writer.RemoveMetaAttributeAsync(server.MetaLabelsNode, "label", 1, cancellation.Token),
-                () => writer.ReplaceFileDocumentAsync(server.DocumentFile, new byte[] { 1 }, cancellation.Token),
+                () => writer.ReplaceFileDocumentAsync(server.DocumentFile, new byte[] { 1 }, cancellationToken: cancellation.Token),
                 () => writer.ReplaceResourceDocumentAsync(server.SchemaCollection, "/teams/team-a", "schemas", "schema-a",
                     ObjectTypeIds.FileType, new byte[] { 1 }, cancellationToken: cancellation.Token),
                 async () => { _ = await writer.CreateOrReplaceResourceDocumentAsync(
                     server.GroupNode, server.SchemaCollection, "/teams/team-a", "schemas", "schema-a", ObjectTypeIds.FileType,
                     server.ResourceVersionsType, new byte[] { 1 }, cancellationToken: cancellation.Token); },
                 () => writer.CompleteCreatedResourceDocumentAsync(new(connection.Adapter, connection.Adapter.SessionIdentity, server.DocumentFile, 7),
-                    new byte[] { 1 }, cancellation.Token)
+                    new byte[] { 1 }, cancellationToken: cancellation.Token)
             ];
             foreach (var mutation in mutations)
             {
@@ -3718,7 +3718,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(createdResource.FileHandle).IsGreaterThan(0u);
         byte[] createdDocument = "created resource document"u8.ToArray();
         await writer.CompleteCreatedResourceDocumentAsync(
-            createdResource.OpenedFile!, createdDocument, cancellation.Token);
+            createdResource.OpenedFile!, createdDocument, cancellationToken: cancellation.Token);
         var createdReadback = await connection.Reader.ReadFileAsync(server.DocumentFile, cancellation.Token);
         await Assert.That(Convert.ToHexString(createdReadback)).IsEqualTo(Convert.ToHexString(createdDocument));
 
@@ -3729,7 +3729,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(resolvedResource.Created).IsFalse();
         byte[] resolvedDocument = "short"u8.ToArray();
         await writer.CompleteCreatedResourceDocumentAsync(
-            resolvedResource.OpenedFile!, resolvedDocument, cancellation.Token);
+            resolvedResource.OpenedFile!, resolvedDocument, cancellationToken: cancellation.Token);
         var resolvedReadback = await connection.Reader.ReadFileAsync(server.DocumentFile, cancellation.Token);
         await Assert.That(Convert.ToHexString(resolvedReadback)).IsEqualTo(Convert.ToHexString(resolvedDocument));
 
@@ -3738,7 +3738,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             byte[] replacement = requestedVersion is null ? "composed replacement"u8.ToArray() : "exact"u8.ToArray();
             var replaced = await writer.CreateOrReplaceResourceDocumentAsync(
                 group, server.SchemaCollection, "/teams/team-a", "schemas", "schema-a", ObjectTypeIds.FileType,
-                server.ResourceVersionsType, replacement, requestedVersion, cancellation.Token);
+                server.ResourceVersionsType, replacement, requestedVersion, cancellationToken: cancellation.Token);
             await Assert.That(replaced.ResourceNode).IsEqualTo(server.DocumentVersionFile);
             await Assert.That(replaced.VersionId).IsEqualTo("v1");
             await Assert.That(replaced.Created).IsFalse();
@@ -3787,7 +3787,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(Convert.ToHexString(resourceReadback)).IsEqualTo(Convert.ToHexString(resourceDocument));
 
         byte[] document = "replacement document"u8.ToArray();
-        await writer.ReplaceFileDocumentAsync(server.DocumentFile, document, cancellation.Token);
+        await writer.ReplaceFileDocumentAsync(server.DocumentFile, document, cancellationToken: cancellation.Token);
         var readback = await connection.Reader.ReadFileAsync(server.DocumentFile, cancellation.Token);
         await Assert.That(Convert.ToHexString(readback)).IsEqualTo(Convert.ToHexString(document));
     }

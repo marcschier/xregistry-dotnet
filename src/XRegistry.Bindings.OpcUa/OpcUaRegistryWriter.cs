@@ -265,11 +265,12 @@ public sealed class OpcUaRegistryWriter
     /// <summary>Replaces a document-bearing Resource's complete byte stream in the selected collection.</summary>
     public async ValueTask ReplaceResourceDocumentAsync(NodeId resourceCollectionNode, string groupXid,
         string resourceCollection, string resourceId, NodeId resourceType, ReadOnlyMemory<byte> contents,
-        string? versionId = null, NodeId? resourceVersionsType = null,
+        string? versionId = null, NodeId? resourceVersionsType = null, uint? expectedEpoch = null,
         CancellationToken cancellationToken = default)
     {
         reader.EnsureSpecVersionValidatedForWrite();
         cancellationToken.ThrowIfCancellationRequested();
+        RequireUnguardedTransfer(expectedEpoch);
         if (contents.Length > reader.MaxBytes)
         {
             throw new FederationException(FederationErrorCode.LimitExceeded, "The document exceeds the byte budget.");
@@ -277,17 +278,18 @@ public sealed class OpcUaRegistryWriter
 
         var file = await reader.ResolveResourceDocumentAsync(resourceCollectionNode, groupXid, resourceCollection, resourceId,
             resourceType, versionId, resourceVersionsType, cancellationToken).ConfigureAwait(false);
-        await ReplaceFileDocumentAsync(file, contents, cancellationToken).ConfigureAwait(false);
+        await ReplaceFileDocumentAsync(file, contents, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Calls the Group Method, verifies its exact Version in the selected Resource collection, then replaces the document.</summary>
     public async ValueTask<OpcUaResourceResolution> CreateOrReplaceResourceDocumentAsync(
         NodeId groupNode, NodeId resourceCollectionNode, string groupXid, string resourceCollection, string resourceId,
         NodeId resourceType, NodeId resourceVersionsType, ReadOnlyMemory<byte> contents,
-        string? versionId = null, CancellationToken cancellationToken = default)
+        string? versionId = null, uint? expectedEpoch = null, CancellationToken cancellationToken = default)
     {
         reader.EnsureSpecVersionValidatedForWrite();
         cancellationToken.ThrowIfCancellationRequested();
+        RequireUnguardedTransfer(expectedEpoch);
         if (groupNode.IsNull || resourceCollectionNode.IsNull || resourceType.IsNull || resourceVersionsType.IsNull)
         {
             throw new ArgumentException("The selected Group, Resource collection, ResourceType and ResourceVersionsType are required.");
@@ -309,18 +311,28 @@ public sealed class OpcUaRegistryWriter
             throw new FederationException(FederationErrorCode.InvalidPackage,
                 "GetOrCreateResource returned a NodeId outside the selected exact Version.");
         }
-        await ReplaceFileDocumentAsync(exactVersion, contents, cancellationToken).ConfigureAwait(false);
+        await ReplaceFileDocumentAsync(exactVersion, contents, cancellationToken: cancellationToken).ConfigureAwait(false);
         return result;
+    }
+
+    private static void RequireUnguardedTransfer(uint? expectedEpoch)
+    {
+        if (expectedEpoch.HasValue)
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "FileType cannot atomically compare the requested epoch when committing a document replacement.");
+        }
     }
 
     /// <summary>Replaces the complete byte stream of a supplied FileType node.</summary>
     /// <remarks>Close commits a replacement. After an interrupted transfer, abandon the owning
     /// Session to release the uncommitted handle. Reconcile an uncertain Close before retrying.</remarks>
     public async ValueTask ReplaceFileDocumentAsync(NodeId file, ReadOnlyMemory<byte> contents,
-        CancellationToken cancellationToken = default)
+        uint? expectedEpoch = null, CancellationToken cancellationToken = default)
     {
         reader.EnsureSpecVersionValidatedForWrite();
         cancellationToken.ThrowIfCancellationRequested();
+        RequireUnguardedTransfer(expectedEpoch);
         if (contents.Length > reader.MaxBytes)
         {
             throw new FederationException(FederationErrorCode.LimitExceeded, "The document exceeds the byte budget.");
@@ -350,10 +362,11 @@ public sealed class OpcUaRegistryWriter
 
     /// <summary>Closes a creation-time handle unchanged and reopens with truncation before replacing its document.</summary>
     public async ValueTask CompleteCreatedResourceDocumentAsync(OpcUaCreationFile openedFile,
-        ReadOnlyMemory<byte> contents, CancellationToken cancellationToken = default)
+        ReadOnlyMemory<byte> contents, uint? expectedEpoch = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(openedFile);
         reader.EnsureSpecVersionValidatedForWrite();
+        RequireUnguardedTransfer(expectedEpoch);
         openedFile.Claim(session);
         Exception? failure = null;
         try
@@ -370,7 +383,7 @@ public sealed class OpcUaRegistryWriter
         }
         await CloseFileAsync(openedFile.File, openedFile.Handle, openedFile.Identity, failure).ConfigureAwait(false);
         reader.RequireFileSession(openedFile.Identity);
-        await ReplaceFileDocumentAsync(openedFile.File, contents, cancellationToken).ConfigureAwait(false);
+        await ReplaceFileDocumentAsync(openedFile.File, contents, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask CloseFileAsync(NodeId file, uint handle, NodeId? identity, Exception? failure)
