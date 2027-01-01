@@ -192,6 +192,7 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
 
         var parsedEvents = ParseBatch(batch);
         var resolved = new List<(OpcUaRegistryEventRoute Route, BaseEventState Event)>(parsedEvents.Count);
+        var createdResources = new Dictionary<string, OpcUaRegistryEventRoute>(StringComparer.Ordinal);
         foreach (var parsed in parsedEvents)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -201,7 +202,28 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
                 route = route with { DisclosedChanged = disclosedChanged.ToArray() };
             }
             ValidateRoute(parsed, route);
+            if (parsed is { Entity: RegistryEventEntity.Resource, Action: RegistryEventAction.Created })
+            {
+                createdResources.Add(parsed.CanonicalSubject, route);
+            }
             resolved.Add((route, CreateEvent(parsed.Request, route, parsed.NativeEventId)));
+        }
+
+        if (createdResources.Count != 0)
+        {
+            for (var index = 0; index < parsedEvents.Count; index++)
+            {
+                var item = parsedEvents[index];
+                if (item is not { Entity: RegistryEventEntity.Version, Action: RegistryEventAction.Created }) { continue; }
+                var path = RegistryPath.Parse(item.CanonicalSubject);
+                var owner = RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!).ToXid();
+                var version = resolved[index].Route;
+                if (createdResources.TryGetValue(owner, out var resource) &&
+                    (resource.SourceNode == version.SourceNode || resource.SourceName == version.SourceName))
+                {
+                    throw InvalidBatch("A created Resource and its first Version require distinct SourceNode and SourceName values.");
+                }
+            }
         }
 
         foreach (var item in resolved)

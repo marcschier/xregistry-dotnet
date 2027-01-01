@@ -39,6 +39,32 @@ public class OpcUaRegistryEventDecoderTests
     }
 
     [Test]
+    [Arguments(null)]
+    [Arguments("Case-Sensitive:7")]
+    public async Task CloudEventUsesBothTransactionFieldsOrNeither(string? transaction)
+    {
+        var decoder = Decoder((s_resourceUpdated, "io.xregistry.resource.updated"));
+        var notification = Notification(s_resourceUpdated, "/teams/g/files/f", [255, 251],
+            epoch: 42u, metaEpoch: 9u, changed: s_changed, txId: transaction);
+        await Assert.That(decoder.TryDecode(notification, out var decoded)).IsTrue();
+        var envelope = decoded!.ToCloudEvent().RootElement;
+        var data = envelope.GetProperty("data");
+        await Assert.That(envelope.GetProperty("id").GetString()).IsEqualTo("//s=");
+        await Assert.That(envelope.GetProperty("source").GetString()).IsEqualTo("https://registry.example.test");
+        await Assert.That(data.GetProperty("xid").GetString()).IsEqualTo("/teams/g/files/f");
+        await Assert.That(data.GetProperty("epoch").GetUInt32()).IsEqualTo(42u);
+        await Assert.That(data.GetProperty("meta.epoch").GetUInt32()).IsEqualTo(9u);
+        await Assert.That(data.GetProperty("changed").GetArrayLength()).IsEqualTo(2);
+        await Assert.That(envelope.TryGetProperty("xregtxid", out var extension)).IsEqualTo(transaction is not null);
+        await Assert.That(data.TryGetProperty("txid", out var payload)).IsEqualTo(transaction is not null);
+        if (transaction is not null)
+        {
+            await Assert.That(extension.GetString()).IsEqualTo(transaction);
+            await Assert.That(payload.GetString()).IsEqualTo(transaction);
+        }
+    }
+
+    [Test]
     public async Task ResourceUpdatedDecodesNativeFieldsAndCloudEventIdentity()
     {
         var decoder = Decoder(

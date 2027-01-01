@@ -25,7 +25,12 @@ public sealed record OpcUaMetadataWrite(RegistryPath Target, RegistryJson? Metad
     bool IgnoreDocumentEpoch = false, bool CollectionsOnly = false, IReadOnlyList<OpcUaMetadataChange>? Changes = null);
 
 /// <summary>Fields for the host's mutation result encoder. No metadata is returned on rejection.</summary>
-public sealed record OpcUaMetadataResult(StatusCode StatusCode, IReadOnlyList<StatusCode> Issues, RegistryJson? Metadata);
+public sealed record OpcUaMetadataResult(StatusCode StatusCode, IReadOnlyList<StatusCode> Issues, RegistryJson? Metadata)
+{
+    /// <summary>Core interaction ID for successful transaction-returning Method codecs.
+    /// Do not add an output to Methods that do not declare one.</summary>
+    public string? TransactionId { get; internal init; }
+}
 
 /// <summary>Executes decoded Group and sole-Version metadata Resource writes in a Core transaction.</summary>
 /// <remarks>The host owns the companion codecs and binds the operation to its authorized Registry.
@@ -85,7 +90,11 @@ public sealed class OpcUaMetadataWriter
             PrepareResponseAsync = (response, _) =>
             {
                 preparing = true;
-                result = Encode(encode, new(StatusCodes.Good, [], response.Metadata));
+                result = Encode(encode, new(StatusCodes.Good, [], response.Metadata)
+                {
+                    TransactionId = response.CorrelationId ??
+                        throw new InvalidOperationException("The native mutation has no Core transaction ID.")
+                });
                 preparing = false;
                 return ValueTask.CompletedTask;
             }

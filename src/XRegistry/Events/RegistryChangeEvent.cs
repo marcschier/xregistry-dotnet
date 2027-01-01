@@ -355,38 +355,40 @@ public sealed class RegistryChangeEvent
         return encoded.ToString();
     }
 
-    private string FormatContextTime() => Time.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture);
+    private RegistryJson Serialize() => SerializeStructured(Type, Source, Subject, Id, Time, CorrelationId, Epoch, MetaEpoch, Changed);
 
-    private RegistryJson Serialize() => RegistryJson.Create(writer =>
+    internal static RegistryJson SerializeStructured(string type, string source, string subject, string id,
+        DateTimeOffset time, string? transactionId, BigInteger? epoch, BigInteger? metaEpoch,
+        IReadOnlyList<string>? changed) => RegistryJson.Create(writer =>
     {
         writer.WriteStartObject();
         writer.WriteString("specversion", "1.0");
-        writer.WriteString("type", Type);
-        writer.WriteString("source", Source);
-        writer.WriteString("subject", Subject);
-        writer.WriteString("id", Id);
-        writer.WriteString("time", FormatContextTime());
-        writer.WriteString("xregtxid", CorrelationId);
+        writer.WriteString("type", type);
+        writer.WriteString("source", source);
+        writer.WriteString("subject", subject);
+        writer.WriteString("id", id);
+        writer.WriteString("time", time.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture));
+        if (transactionId is not null) { writer.WriteString("xregtxid", transactionId); }
         writer.WriteStartObject("data");
-        writer.WriteString("action", Type);
-        writer.WriteString("registry", Source);
-        writer.WriteString("xid", Subject);
-        writer.WriteString("time", Time.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture));
-        writer.WriteString("txid", CorrelationId);
-        if (Epoch is { } epoch)
+        writer.WriteString("action", type);
+        writer.WriteString("registry", source);
+        writer.WriteString("xid", subject);
+        writer.WriteString("time", time.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture));
+        if (transactionId is not null) { writer.WriteString("txid", transactionId); }
+        if (epoch.HasValue)
         {
             writer.WritePropertyName("epoch");
-            writer.WriteRawValue(epoch.ToString(CultureInfo.InvariantCulture));
+            writer.WriteRawValue(epoch.Value.ToString(CultureInfo.InvariantCulture));
         }
-        if (MetaEpoch is { } metaEpoch)
+        if (metaEpoch.HasValue)
         {
             writer.WritePropertyName("meta.epoch");
-            writer.WriteRawValue(metaEpoch.ToString(CultureInfo.InvariantCulture));
+            writer.WriteRawValue(metaEpoch.Value.ToString(CultureInfo.InvariantCulture));
         }
-        if (Changed is not null)
+        if (changed is not null)
         {
             writer.WriteStartArray("changed");
-            foreach (var name in Changed)
+            foreach (var name in changed)
             {
                 writer.WriteStringValue(name);
             }

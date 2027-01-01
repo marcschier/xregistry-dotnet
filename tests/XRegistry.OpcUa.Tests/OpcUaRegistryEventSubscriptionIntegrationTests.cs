@@ -1916,6 +1916,47 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    public async Task FirstVersionAndResourceCreationRequireDistinctNativeSourcesBeforeAnyReport()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "registry-a",
+            PublicRoot = new Uri(EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"groups":{"teams":{"singular":"team","resources":{"versioned":{"singular":"artifact"}}}}}
+                """))
+        }, new InMemoryRegistryPersistence(), new PermitAllPolicy());
+        var caller = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity("test")));
+        const string resource = "/teams/g/versioned/a";
+        const string version = resource + "/versions/v1";
+        using var bytes = new MemoryStream(ExpectedVersionDocument);
+        var created = await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(version))
+        {
+            Document = bytes
+        }, caller);
+        var batch = (await engine.ReadEventBatchesAsync(caller)).Single(b => b.CorrelationId == created.CorrelationId);
+        var root = server.RegistryRootState;
+        var events = await server.CaptureEventsAsync(batch, new TestEventRouteResolver(root));
+        var parent = events.Single(e => Equals(server.ReadEventField(e, "Subject"), resource));
+        var child = events.Single(e => Equals(server.ReadEventField(e, "Subject"), version));
+        await Assert.That(parent.Time!.Value).IsEqualTo(child.Time!.Value);
+        await Assert.That(parent.SourceNode!.Value == child.SourceNode!.Value).IsFalse();
+        await Assert.That(parent.SourceName!.Value == child.SourceName!.Value).IsFalse();
+        await Assert.That(events.All(e => Equals(server.ReadEventField(e, "TxId"), created.CorrelationId))).IsTrue();
+        foreach (var sameNode in new[] { true, false })
+        {
+            var reported = 0;
+            var resolver = new TestEventRouteResolver(root, createRoute: request => new(
+                new NodeId(request.Type, 1), new NodeId(sameNode ? resource : request.Subject, 1),
+                sameNode ? request.Subject : resource, root));
+            await Assert.ThrowsAsync<InvalidDataException>(async () =>
+                await server.CaptureEventsAsync(batch, resolver, (_, _) => reported++));
+            await Assert.That(reported).IsZero();
+        }
+    }
+
+    [Test]
     public async Task CommittedRegistryOutboxBatchIsDeliveredAndAcknowledgedThroughOpcUa()
     {
         await using var server = await InProcessRegistryServer.StartAsync();
@@ -3440,15 +3481,28 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await using var application = client.Application;
         await using var connection = client.Connection;
         var writer = new OpcUaRegistryWriter(connection.Reader);
-        async Task<StatusCode> ReplaceTeam(uint expected)
+        async Task<(StatusCode Status, string? Transaction)> ReplaceTeam(uint expected)
         {
             var result = await connection.Adapter.CallMethodAsync(server.GroupNode, "ReplaceTeam",
                 [new Variant(expected), new Variant("changed")], token);
-            return result.Single().TryGetValue(out StatusCode code) ? code :
+            return result.Count == 2 && result[0].TryGetValue(out StatusCode code) ? (code, result[1].AsBoxedObject() as string) :
                 throw new InvalidOperationException("The domain Method did not encode an operation status.");
         }
-        await Assert.That(await ReplaceTeam(2)).IsEqualTo(StatusCodes.BadInvalidState);
-        await Assert.That(await ReplaceTeam(0)).IsEqualTo(StatusCodes.Good);
+        var failed = await ReplaceTeam(2);
+        await Assert.That(failed.Status).IsEqualTo(StatusCodes.BadInvalidState);
+        await Assert.That(failed.Transaction).IsNull();
+        var success = await ReplaceTeam(0);
+        await Assert.That(success.Status).IsEqualTo(StatusCodes.Good);
+        await Assert.That(string.IsNullOrEmpty(success.Transaction)).IsFalse();
+        var committed = (await engine.ReadEventBatchesAsync(context, cancellationToken: token))
+            .Single(batch => batch.CorrelationId == success.Transaction);
+        var native = await server.CaptureEventsAsync(committed, new TestEventRouteResolver(server.RegistryRootState),
+            cancellationToken: token);
+        await Assert.That(native.Count).IsGreaterThan(0);
+        foreach (var item in native)
+        {
+            await Assert.That(server.ReadEventField(item, "TxId")).IsEqualTo(success.Transaction);
+        }
         var team = await engine.ExecuteAsync(new(RegistryAction.Read, path), context, token);
         await Assert.That(team.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("changed");
         await writer.AddAttributeAsync(server.LabelsNode, "site", "", 1, token);
@@ -5674,14 +5728,19 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 };
                 replace.CreateOrReplaceInputArguments(SystemContext, null).Value =
                     [CreateArgument("ExpectedEpoch", DataTypeIds.UInt32), CreateArgument("Name", DataTypeIds.String)];
-                replace.CreateOrReplaceOutputArguments(SystemContext, null).Value = [CreateArgument("Status", DataTypeIds.StatusCode)];
+                replace.CreateOrReplaceOutputArguments(SystemContext, null).Value =
+                    [CreateArgument("Status", DataTypeIds.StatusCode), CreateArgument("TransactionId", DataTypeIds.String)];
                 replace.OnCallMethod2Async = async (context, _, owner, inputs, outputs, token) =>
                 {
                     if (owner != group.NodeId || inputs.Count != 2 || !inputs[0].TryGetValue(out uint expected) ||
                         !inputs[1].TryGetValue(out string? name)) { return StatusCodes.BadInvalidArgument; }
                     var record = RegistryJson.Parse(new JsonObject { ["name"] = name }.ToJsonString());
                     outputs[0] = await metadataWriter.WriteAsync(context,
-                        new(RegistryPath.Parse("/teams/team-a"), record, expected), result => new Variant(result.StatusCode), token);
+                        new(RegistryPath.Parse("/teams/team-a"), record, expected), result =>
+                        {
+                            outputs[1] = result.TransactionId is { } transaction ? new Variant(transaction) : default;
+                            return new Variant(result.StatusCode);
+                        }, token);
                     return ServiceResult.Good;
                 };
                 group.AddChild(replace);

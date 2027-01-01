@@ -22,7 +22,18 @@ public sealed record OpcUaRegistryEvent(
     uint? Epoch,
     uint? MetaEpoch,
     IReadOnlyList<string>? Changed,
-    string? TxId);
+    string? TxId)
+{
+    /// <summary>Produces a structured CloudEvent preserving the native EventId, interaction time
+    /// and optional transaction ID. Native routing fields are not part of the payload.</summary>
+    public RegistryJson ToCloudEvent()
+    {
+        var result = RegistryChangeEvent.SerializeStructured(Type, SourceUrl, Subject, Id, Time, TxId,
+            Epoch, MetaEpoch, Changed);
+        _ = RegistryChangeEvent.ReadStructuredEvent(result.RootElement, TxId ?? string.Empty);
+        return result;
+    }
+}
 
 /// <summary>Decodes event fields selected in the xRegistry OPC UA binding's canonical field order.</summary>
 public sealed class OpcUaRegistryEventDecoder

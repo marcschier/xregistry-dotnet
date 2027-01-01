@@ -1131,6 +1131,16 @@ Independent reads do not establish that two observations share a revision.
 
 `OpcUaMetadataWriter.WriteAsync` processes decoded `WriteMetadata` and
 `ApplyChanges` requests for Groups and sole-Version metadata Resources.
+For a transaction-returning Method, encode `OpcUaMetadataResult.TransactionId`
+in the declared result. It matches `TxId` on the committed notifications.
+Do not add outputs to Methods that do not declare a transaction ID.
+`OpcUaRegistryEvent.ToCloudEvent()` preserves the native event ID as Base64.
+It writes both `xregtxid` and `data.txid` when `TxId` is present and omits
+both when absent.
+When one interaction creates both a Resource and its first Version, assign
+distinct `SourceNode` and `SourceName` values to their routes. The sink
+rejects a collision before reporting any event from the batch.
+
 The host supplies the companion decoder, Method declarations, identity mapper
 and a bounded result encoder. The encoder must not send the result: it runs
 before commit so an encoding failure can still abort the transaction.

@@ -150632,11 +150632,13 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core outbox separates first Version and logical Resource changes. Native source identities come from a host route; the live create/write test verifies bytes, not the event boundaries. Open check: Capture one structural Call followed by a writing Close and verify separate interactions, equal creation Time, distinct source identities and no repeated creation."
+        "note": "A committed first Version and Resource produce distinct Subjects, SourceNodes and SourceNames with the same interaction Time and transaction ID. The native sink validates both routes before reporting anything and rejects either source collision. Creation-time file handle and later Close behavior are tracked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.FirstVersionAndResourceCreationRequireDistinctNativeSourcesBeforeAnyReport"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150989,11 +150991,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core event data and extension agree and emitted TxId matches the Core result. No generic transaction-returning native Method implementation was identified. Open check: Verify Result.TransactionId through all native notifications and CloudEvents omission when the upstream ID is absent."
+        "note": "The structured metadata writer supplies the successful Core transaction ID to the host result codec before publication. A live encrypted transaction-returning Method exposes that ID and every native event of its committed batch carries it as TxId. A rejected Method result carries no ID. The host owns the companion result encoding; base Methods do not acquire extra fields."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.EncodingFailureCannotPublishPreparedMetadataOrEvents",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151022,11 +151027,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core event data and extension agree and emitted TxId matches the Core result. No generic transaction-returning native Method implementation was identified. Open check: Verify Result.TransactionId through all native notifications and CloudEvents omission when the upstream ID is absent."
+        "note": "Native result and notification IDs match the Core outbox. The shared structured CloudEvent serializer maps a native TxId to both data.txid and xregtxid verbatim and omits both members when absent. It retains the Base64 EventId, source, subject, epochs and changed names."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventDecoderTests.CloudEventUsesBothTransactionFieldsOrNeither",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.CommittedRegistryOutboxBatchIsDeliveredAndAcknowledgedThroughOpcUa",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit"
+        ],
         "nativeEvidence": []
       }
     },
