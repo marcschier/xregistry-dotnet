@@ -2517,6 +2517,62 @@ public class ModelAndVersionTests
     }
 
     [Test]
+    [Arguments("OpenAPI/3.0", "application/json",
+        """{"openapi":"3.0.3","info":{"title":"Plant","version":"1"},"paths":{"/read":{"get":{"responses":{"200":{"description":"OK"}}}}}}""",
+        "\"description\":\"OK\"", "\"description\":false")]
+    [Arguments("OpenAPI/3.1", "application/json",
+        """{"openapi":"3.1.0","info":{"title":"Plant","version":"1"},"paths":{"/read":{"get":{"responses":{"200":{"description":"OK"}}}}}}""",
+        "\"description\":\"OK\"", "\"description\":false")]
+    [Arguments("Swagger/2.0", "application/json",
+        """{"swagger":"2.0","info":{"title":"Plant","version":"1"},"paths":{"/read":{"get":{"responses":{"200":{"description":"OK"}}}}}}""",
+        "\"description\":\"OK\"", "\"description\":false")]
+    [Arguments("OpenRPC/1.4", "application/json",
+        """{"openrpc":"1.4.0","info":{"title":"Plant","version":"1"},"methods":[{"name":"Read","params":[]}]}""",
+        "\"params\":[]", "\"params\":{}")]
+    [Arguments("WSDL/1.1", "application/xml",
+        """<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:t="urn:plant" targetNamespace="urn:plant"><message name="Input"/><portType name="Port"><operation name="Read"><input message="t:Input"/></operation></portType></definitions>""",
+        "t:Input", "t:Missing")]
+    [Arguments("WSDL/2.0", "application/wsdl+xml",
+        """<description xmlns="http://www.w3.org/ns/wsdl" targetNamespace="urn:plant"><interface name="Port"><operation name="Read"><input element="#none"/><output element="#any"/></operation></interface></description>""",
+        "#any", "#invalid")]
+    [Arguments("GraphQL/September2025", "application/graphql", "type Query { read: String }", "String", "Missing")]
+    [Arguments("Thrift", "text/plain", "service Plant { string read() }", "string", "Missing")]
+    [Arguments("Smithy/2.0", "application/json",
+        """{"smithy":"2.0","shapes":{"plant#Read":{"type":"operation"}}}""", "operation", "unknown")]
+    public async Task ApiProfileViolationsLeaveTheValidatedVersionAndEventsUnchanged(
+        string format, string contentType, string document, string valid, string invalid)
+    {
+        using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Api);
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "api-validation",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(source.RootElement.GetRawText())),
+            ResourceValidator = new BuiltInRegistryResourceValidator
+            {
+                EnableHttpApi = true, EnableOpenRpc = true, EnableWsdl = true, EnableThrift = true
+            }
+        }, store, new PermitPolicy());
+        const string path = "/apigroups/g/apis/plant";
+        string Details(string version, string text) => $$"""
+            {"versionid":"{{version}}","format":"{{format}}","contenttype":"{{contentType}}",
+             "apibase64":"{{Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text))}}"}
+            """;
+        var first = await Send(engine, RegistryAction.Replace, path + "$details", Details("v1", document));
+        await Assert.That(first.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Post, path + "$details",
+            Details("v2", document.Replace(valid, invalid, StringComparison.Ordinal))), "format_violation");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, path + "/versions/v2"), "not_found");
+        var retained = await Send(engine, RegistryAction.Read, path + "$details");
+        await Assert.That(retained.Metadata!.RootElement.GetProperty("versionid").GetString()).IsEqualTo("v1");
+        await Assert.That(retained.Metadata.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+    }
+
+    [Test]
     public async Task ApiAvroProtocolRejectsAnInvalidVersionWithoutChangingThePublishedDocument()
     {
         using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Api);

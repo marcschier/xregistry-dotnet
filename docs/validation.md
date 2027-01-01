@@ -7,6 +7,19 @@ metadata or application data instances. `BuiltInDocumentValidator` returns `Vali
 turns an unsupported construct, exhausted budget or unresolved reference into
 successful validation.
 
+API storage, validation and operation selection are separate. The API model
+accepts Documents without requiring an operation resolver. With
+`validateformat: true`, the Registry uses its enabled `formats` and the
+configured validator. A valid result sets `formatvalidated: true`. A profile
+violation rejects the entire write, even with `strictvalidation: false`.
+An unchecked Document is not a successful validation.
+
+`ApiOperationDocumentResolver.Capabilities` lists the optional resolver's
+formats, media types and selector forms. Select the API Version first, then
+apply the profile's selector to that Document. A selector match does not
+validate the whole Document or authorize a service call. The profile sections
+below describe supported subsets and dependency limits.
+
 `ResolveReference` receives the reference, which can include URI user information
 or query data. If no Document is supplied, the `reference.unresolved` diagnostic
 detail does not echo the reference value.

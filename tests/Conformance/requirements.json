@@ -60697,14 +60697,22 @@
       "text": "For embedded documents in a supported format, `validateformat: true` requires validation against the selected API profile. Parsing JSON or XML alone does not establish conformance. Malformed or invalid documents MUST be rejected; successful checks set `formatvalidated: true` under Core's result rules.",
       "review": {
         "status": "reviewed",
-        "note": "The enabled Avro IDL profile rejects schema-only roots atomically even with advisory validation and marks valid protocols validated. Complete profile-by-profile semantic validation evidence remains open.",
+        "note": "The enabled adapter checks language-specific contracts, not just serialization. The API model publishes checked revisions and rejects invalid replacements without changing generation or the default. Evidence covers HTTP APIs, OpenRPC, WSDL, GraphQL SDL and introspection, Smithy, Thrift, gRPC source and descriptors, and Avro protocols and IDL. The bounded language subsets are documented in docs/validation.md; this is not independent grammar qualification.",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "ModelAndVersionTests.ApiProfileViolationsLeaveTheValidatedVersionAndEventsUnchanged",
+          "ModelAndVersionTests.ApiGrpcDescriptorValidationUsesPerVersionPolicyAndRetainsBinaryDocuments",
+          "BuiltInValidationAdapterTests.GrpcSourceValidationIsAdvertisedByTheOptInAdapter",
+          "BuiltInValidationAdapterTests.InvalidGrpcSourceRejectsWithoutPublishingMetadataOrEvents",
+          "ModelAndVersionTests.ApiAvroProtocolRejectsAnInvalidVersionWithoutChangingThePublishedDocument",
+          "BuiltInValidationCapabilityIsolationTests.AdapterValidatesGraphQlFormatsWithoutAdvertisingCompatibility",
+          "GraphQlIntrospectionValidationTests.ObjectExtensionsRemainUninterpreted",
+          "GraphQlIntrospectionValidationTests.PartialSchemaIsInvalidAndDoesNotResolveReferences",
           "BuiltInValidationAdapterTests.EnabledAvroIdlRequiresAProtocolEvenForAdvisoryValidation",
           "ApiOperationReferenceTests.AvroIdlSchemaOnlyDocumentIsNotAnApiRoot",
           "AvroValidationTests.AvroIdlValidatorAcceptsValidProtocol",
@@ -61846,11 +61854,23 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Storage, optional validation and locator dispatch are distinct. The enabled IDL validation issue above prevents treating storage plus selection as proof of the full extension. Open check: Close IDs 23 and 41 and record supported resolver subsets and policy evidence separately."
+        "note": "The API model enforces Group and Resource format constraints, document alternatives and Core validation independently of operation selection. ApiOperationDocumentResolver advertises finite formats and selectors, not validation. The profile-specific rows cover native selector identity and escaping; missing, ambiguous, denied and unsupported inputs do not select a fallback. Service invocation is outside locator resolution."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.ApiResourceCreationProducesItsOwningApiGroup",
+          "ModelAndVersionTests.ApiGroupCannotAddAFormatThatConflictsWithExistingResources",
+          "ModelAndVersionTests.ApiDocumentAlternativesRejectMultipleInputsWithoutChangingState",
+          "ModelAndVersionTests.ApiUnconfiguredValidationReportsUncheckedAndClearsAbsentCompatibility",
+          "ModelAndVersionTests.ApiProfileViolationsLeaveTheValidatedVersionAndEventsUnchanged",
+          "BuiltInValidationAdapterTests.EnabledAvroIdlRequiresAProtocolEvenForAdvisoryValidation",
+          "ApiOperationReferenceTests.ParsesDocumentViewReferencesAndDecodesOnce",
+          "ApiCapturedDocumentViewTests.MissingCapturedVersionDoesNotSelectTheDefaultOrReadDocuments",
+          "ApiOperationReferenceTests.DuplicateOperationIdsAreAmbiguous",
+          "ApiOperationReferenceTests.OpenRpcDoesNotReturnAnEarlyMatchWhenAnotherMethodIsUnavailableOrDenied",
+          "ApiFormatCaseResolutionTests.DifferentProfilesRemainUnsupportedRegardlessOfSpelling"
+        ],
         "nativeEvidence": []
       }
     },
