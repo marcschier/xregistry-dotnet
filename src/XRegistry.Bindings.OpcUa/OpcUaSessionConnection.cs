@@ -46,6 +46,32 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
     internal OpcUaFederationTarget Target { get; }
     internal NodeId VerifiedSessionId { get; }
 
+    /// <summary>Checks enabled capabilities and caller-specific indicators without dispatching a mutation.</summary>
+    /// <remarks>Supply the mapped Variable, File or Method owner. For label operations supply the entity,
+    /// not its label container. A positive observation is not a grant; the Server rechecks each write.</remarks>
+    public async ValueTask<bool> CanWriteAsync(NodeId target, OpcUaWriteOperation operation,
+        CancellationToken cancellationToken = default)
+    {
+        if (target.IsNull) { throw new ArgumentException("A mapped target is required.", nameof(target)); }
+        if (!Enum.IsDefined(operation)) { throw new ArgumentOutOfRangeException(nameof(operation)); }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Session.SessionId != VerifiedSessionId)
+        {
+            throw new FederationException(FederationErrorCode.Unavailable, "The verified Registry Session has changed.");
+        }
+        if (Session.Endpoint?.SecurityMode != MessageSecurityMode.SignAndEncrypt) { return false; }
+        try
+        {
+            using var capabilities = await Reader.ReadCapabilitiesAsync(RegistryRoot, cancellationToken).ConfigureAwait(false);
+            return await Adapter.CanWriteAsync(target, operation, capabilities.RootElement, VerifiedSessionId, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (FederationException error) when (error.Code is FederationErrorCode.PolicyDenied or FederationErrorCode.NotFound)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Discovers endpoints, applies caller policy, connects, maps the root, and checks Core version.</summary>
     public static ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
         ApplicationConfiguration configuration, ITelemetryContext telemetry, IUserIdentity userIdentity,

@@ -263,6 +263,64 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     private const string LayoutMetadata = """{ "xid":"/teams/A%3AB/metadata/same", "vendor": [null, false, 12345678901234567890.123456789] }""";
 
     [Test]
+    public async Task EffectiveModelOnlyRefusesSourceReplacementAndRetainsExactBytes()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var client = await OpenEventClientAsync(server, token, requireEncryption: true);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var root = new NodeId("EmptyLayout", server.GroupType.NamespaceIndex);
+        var model = (await connection.Reader.BrowseAllAsync(root, token)).Single(node => node.BrowseName.Name == "Model");
+        var before = await connection.Reader.ReadFileAsync(model.Target, token);
+        var unmapped = await Assert.ThrowsAsync<FederationException>(async () =>
+            await connection.Reader.ReadModelSourceAsync(root, token));
+        await Assert.That(unmapped!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        var writer = new OpcUaRegistryWriter(connection.Reader);
+        var denied = await Assert.ThrowsAsync<FederationException>(async () =>
+            await writer.ReplaceFileDocumentAsync(model.Target, "{}"u8.ToArray(), cancellationToken: token));
+        await Assert.That(((ServiceResultException)denied!.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadNotWritable);
+        await Assert.That((await connection.Reader.ReadFileAsync(model.Target, token)).SequenceEqual(before)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WriteDiscoveryUsesEnabledCapabilitiesAndCallerAccessWithoutMutation(bool secured)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var client = await OpenEventClientAsync(server, token, requireEncryption: secured);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        if (!secured)
+        {
+            var rejected = await Assert.That(() => new OpcUaTrustedProviderLease(connection,
+                new NativeRegistryContext("opcua", server.Endpoint), CreateMetadataTypeMap(server)))
+                .Throws<FederationException>();
+            await Assert.That(rejected!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        }
+        foreach (var operation in new[] { OpcUaWriteOperation.CreateGroup, OpcUaWriteOperation.GetOrCreateGroup })
+        {
+            await Assert.That(await connection.CanWriteAsync(connection.RegistryRoot, operation, token)).IsEqualTo(secured);
+        }
+        foreach (var operation in new[] { OpcUaWriteOperation.CreateResource, OpcUaWriteOperation.GetOrCreateResource,
+            OpcUaWriteOperation.AddLabel, OpcUaWriteOperation.RemoveLabel })
+        {
+            await Assert.That(await connection.CanWriteAsync(server.GroupNode, operation, token)).IsEqualTo(secured);
+        }
+        await Assert.That(await connection.CanWriteAsync(server.WriteProbe, OpcUaWriteOperation.Property, token)).IsEqualTo(secured);
+        await Assert.That(await connection.CanWriteAsync(server.WriteProbe, OpcUaWriteOperation.ModelSourceProperty, token)).IsFalse();
+        await Assert.That(await connection.CanWriteAsync(connection.RegistryRoot, OpcUaWriteOperation.AddLabel, token)).IsFalse();
+        await Assert.That(await connection.CanWriteAsync(server.GroupNode, OpcUaWriteOperation.Delete, token)).IsFalse();
+        await Assert.That((await connection.Adapter.ReadJsonValueAsync(server.WriteProbe, token)).Value.GetString()).IsEqualTo("before");
+        await Assert.That(server.AttributeMethodInvocations).IsZero();
+        await Assert.That(server.DeleteInvocations).IsZero();
+    }
+
+    [Test]
     public async Task EmptySnapshotExposesEffectiveModelAndEnabledCapabilitiesWithCompleteFileServices()
     {
         await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
@@ -3521,8 +3579,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 telemetry,
                 new UserIdentity(),
                 activeTargetServer.RegistryType,
-                static endpoint => endpoint.SecurityMode == MessageSecurityMode.None &&
-                    endpoint.SecurityPolicyUri == SecurityPolicies.None,
+                static endpoint => endpoint.SecurityMode == MessageSecurityMode.SignAndEncrypt &&
+                    endpoint.SecurityPolicyUri == SecurityPolicies.Basic256Sha256,
                 static profile => profile == Profiles.UaTcpTransport,
                 static version => version == "1.0",
                 token);
@@ -5270,7 +5328,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             AddReadOnlyFile(root, new NodeId("Registry.Model", NamespaceIndex), "Model",
                 System.Text.Encoding.UTF8.GetBytes(modelJson));
             AddReadOnlyFile(root, new NodeId("Registry.Capabilities", NamespaceIndex), "Capabilities",
-                """{"flags":["inline"]}"""u8.ToArray());
+                """{"flags":["inline"],"available":{"entities":{"mutable":true},"model":{"mutable":false},"capabilities":{"mutable":false}}}"""u8.ToArray());
             if (includePublicationChannel)
             {
                 AddGroupProperty(root, "AuthoredModel", new Variant("{}"), DataTypeIds.String, writable: true);

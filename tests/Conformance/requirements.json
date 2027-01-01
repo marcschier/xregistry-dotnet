@@ -146037,11 +146037,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Read security is delegated to endpoint policy; read handles have narrow channel exemptions. Mutations require encryption. Open check: Capture signed read and subscription policy and show None-mode observations never become identity or integrity evidence."
+        "note": "Endpoint selection requires caller policy. Signed and explicitly permitted None reads retain independent authorization checks. None subscriptions acknowledge delivery without asserting authenticity. A None Session cannot be admitted as a trusted provider or used to write."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.WriteDiscoveryUsesEnabledCapabilitiesAndCallerAccessWithoutMutation",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.TrustedProviderResolverReadsAnExternalVersionFromAnAlternateTargetModel",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SubsequentPublishAcknowledgesTheDeliveredEventOnTheSelectedChannel",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SnapshotMetadataPinsRawBytesSessionAndWholeDocumentAccess",
+          "OpcUaSessionAdapterTests.FileTransferReadAppendModeAllowsReadOnlyPositionAndCloseWithoutMutationPermission"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147278,11 +147284,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Replacement has no epoch guard, does not automatically retry and propagates failed Close. No scoped locking or ordinary writer reconciliation protocol located. Open check: Document refusal when a guard is required and prove state reconciliation, pinned Version commit, same-byte epoch advance, abandonment and failed-Close semantics."
+        "note": "The optional LockingServicesType is not advertised or relied upon. The Client refuses guarded FileType replacement before dispatch and never treats an exclusive handle or separate Read as a scoped lock. Atomic publication access separately checks capture evidence."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.AtomicEpochReplacementNeverUsesUncheckedFileTransfer"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147507,11 +147515,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Raw capabilities and Method discovery exist and denied status is retained. Name discovery does not check Executable, UserExecutable or write access indicators. Open check: Provide nonmutating per-caller capability discovery and verify absent, non-executable and denied paths without trial writes."
+        "note": "CanWriteAsync combines raw enabled capabilities with access and user access bits, both FileType writable indicators, executable and user executable attributes, and resolution of the appropriate label container. Missing, ambiguous or denied operations are unavailable; the client never tries a write for discovery."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.WriteDiscoveryUsesEnabledCapabilitiesAndCallerAccessWithoutMutation",
+          "OpcUaSessionAdapterTests.MethodDiscoveryRequiresOneExecutableMethodAndCallerPermission",
+          "OpcUaSessionAdapterTests.FileDiscoveryChecksBothPropertiesAndEveryReplacementMethod",
+          "OpcUaSessionAdapterTests.PropertyDiscoveryRequiresBothWriteBitsAndTheCorrectCapability",
+          "OpcUaSessionAdapterTests.GoodServiceDoesNotOverrideFailedOperationAndRetainsDiagnostics"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147980,11 +147994,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Explicit mapped Property supplies and replaces authored source, including unset empty object, without falling back to effective Model. Open check: Demonstrate server refusal when only effective Model exists; if a file mapping is claimed verify mode 6 and replacement commit."
+        "note": "The explicitly mapped authored ModelSource Property reads as an empty object before assignment and is independent of the effective Model. Without a mapping, the Client reports unsupported_operation rather than substituting that file."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelSourceReplacementUsesNativeWriteWithoutChangingEffectiveModel",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EffectiveModelOnlyRefusesSourceReplacementAndRetainsExactBytes",
+          "OpcUaRegistryReaderTests.FederationInlineExportReadsOnlyTheMappedModelSource"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148048,11 +148066,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Explicit mapped Property supplies and replaces authored source, including unset empty object, without falling back to effective Model. Open check: Demonstrate server refusal when only effective Model exists; if a file mapping is claimed verify mode 6 and replacement commit."
+        "note": "The supported authored-source mapping replaces an explicit domain String Property, not the effective file. On an encrypted Session an Open for replacement of the effective-only Model returns Bad_NotWritable and leaves the original bytes intact. No Model-as-source file mapping is claimed."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EffectiveModelOnlyRefusesSourceReplacementAndRetainsExactBytes",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelSourceReplacementUsesNativeWriteWithoutChangingEffectiveModel",
+          "OpcUaRegistryReaderTests.WriterReplacesOnlyTheExplicitModelSourceProperty"
+        ],
         "nativeEvidence": []
       }
     },

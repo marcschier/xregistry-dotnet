@@ -896,6 +896,23 @@ unsupported requested transport profile returns `unsupported_operation`
 before discovery. The `registryroot` parameter identifies a portable NodeId,
 not an Application URI or Server table index.
 
+Use `Sign` or `SignAndEncrypt` for reads and subscriptions. If policy
+explicitly permits `None`, the returned Application URI, metadata, document
+bytes and events are observations only. They carry no channel guarantee of
+authenticity, integrity or confidentiality. `OpcUaTrustedProviderLease`
+requires a signed channel on the verified Session in addition to the
+caller's certificate and provider policy.
+
+Use `OpcUaSessionConnection.CanWriteAsync` with the mapped Variable, file
+or Method owner. For labels pass the entity that owns the container.
+The check reads enabled `Capabilities`, not `CapabilitiesInfo`, then checks
+the requested native access indicators without a trial mutation. Both the
+general and user-specific indicators must permit the operation. File
+replacement also requires executable Open, SetPosition, Write and Close.
+An absent target, a denied read or a channel without `SignAndEncrypt`
+returns `false`. A positive result is not a reservation. The Server still
+checks each request, and a denied write reports `PolicyDenied`.
+
 `OpcUaRegistryReader` applies the protocol rules over an abstract Session: it
 rejects a root that is not a Registry, pages Browse to completion and releases
 continuation points on failure, and reads FileType objects with Open, Read until
@@ -1195,6 +1212,9 @@ For document replacement, any supplied `expectedEpoch`, including zero,
 returns `UnsupportedOperation` before lookup, creation, handle consumption
 or transfer. FileType cannot check an epoch at commit. A separate Read or
 exclusive file open does not supply that guarantee.
+The binding does not advertise or rely on the optional `LockingServicesType`.
+It does not treat a host lock as covering document replacement or snapshot
+capture without an operation-specific guarantee.
 `DeleteByPathAsync` resolves a Group, logical Resource or exact Version
 through the mapped collection folders and calls `DeleteAsync` once.
 The standard mapping has no atomic collection delete. Collection paths

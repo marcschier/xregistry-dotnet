@@ -2819,6 +2819,105 @@ public class OpcUaSessionAdapterTests
     }
 
     [Test]
+    [Arguments("allowed", true)]
+    [Arguments("disabled", false)]
+    [Arguments("user-disabled", false)]
+    [Arguments("missing", false)]
+    [Arguments("duplicate", false)]
+    [Arguments("foreign", false)]
+    [Arguments("read-only", false)]
+    [Arguments("changed-session", false)]
+    public async Task MethodDiscoveryRequiresOneExecutableMethodAndCallerPermission(string scenario, bool supported)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        var owner = new NodeId("Registry", 1);
+        var method = new ReferenceDescription
+        {
+            NodeClass = NodeClass.Method, IsForward = true, ReferenceTypeId = ReferenceTypeIds.HasComponent,
+            BrowseName = new QualifiedName("CreateGroup", 1),
+            NodeId = new ExpandedNodeId(new NodeId("create", 1), null, scenario == "foreign" ? 1u : 0u)
+        };
+        proxy.BrowseResultFactory = _ => new BrowseResult
+        {
+            References = scenario switch { "missing" => [], "duplicate" => [method, method], _ => [method] }
+        };
+        proxy.AccessValue = read => new Variant(read.AttributeId switch
+        {
+            Attributes.Executable => scenario != "disabled",
+            Attributes.UserExecutable => scenario != "user-disabled",
+            _ => throw new InvalidOperationException("Unexpected discovery attribute.")
+        });
+        var caps = RegistryJson.Parse(scenario == "read-only"
+            ? """{"available":{"entities":{"mutable":false}}}""" : """{"available":{"ENTITIES":{"mutable":true}}}""");
+        var session = proxy.SessionId;
+        if (scenario == "changed-session")
+        {
+            proxy.AfterBrowse = () => proxy.SessionId = new NodeId("replacement", 1);
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await adapter.CanWriteAsync(owner, OpcUaWriteOperation.CreateGroup, caps.RootElement, session, default));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        }
+        else
+        {
+            await Assert.That(await adapter.CanWriteAsync(owner, OpcUaWriteOperation.CreateGroup, caps.RootElement,
+                session, default)).IsEqualTo(supported);
+        }
+        if (scenario == "read-only") { await Assert.That(proxy.NativeOperationCount).IsZero(); }
+        await Assert.That(proxy.MethodCalls).IsEmpty();
+        await Assert.That(proxy.WriteCount).IsZero();
+    }
+
+    [Test]
+    [Arguments("allowed", true)]
+    [Arguments("Writable", false)]
+    [Arguments("UserWritable", false)]
+    [Arguments("Open", false)]
+    [Arguments("Close", false)]
+    [Arguments("Write", false)]
+    [Arguments("SetPosition", false)]
+    [Arguments("missing-write", false)]
+    public async Task FileDiscoveryChecksBothPropertiesAndEveryReplacementMethod(string disabled, bool supported)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        var names = new[] { "Writable", "UserWritable", "Open", "Write", "SetPosition", "Close" };
+        proxy.BrowseResultFactory = _ => new BrowseResult
+        {
+            References = new ArrayOf<ReferenceDescription>(names.Where(n => disabled != "missing-write" || n != "Write")
+                .Select(n => new ReferenceDescription
+                {
+                    NodeId = new ExpandedNodeId(new NodeId(n, 1)), BrowseName = new QualifiedName(n), IsForward = true,
+                    NodeClass = n.EndsWith("Writable", StringComparison.Ordinal) ? NodeClass.Variable : NodeClass.Method,
+                    ReferenceTypeId = n.EndsWith("Writable", StringComparison.Ordinal)
+                        ? ReferenceTypeIds.HasProperty : ReferenceTypeIds.HasComponent
+                }).ToArray())
+        };
+        proxy.AccessValue = read => new Variant(read.NodeId.IdentifierAsString != disabled);
+        await Assert.That(await adapter.CanWriteAsync(new NodeId("file", 1), OpcUaWriteOperation.Document,
+            RegistryJson.Parse("{}").RootElement, proxy.SessionId, default)).IsEqualTo(supported);
+        await Assert.That(proxy.MethodCalls).IsEmpty();
+        await Assert.That(proxy.WriteCount).IsZero();
+    }
+
+    [Test]
+    [Arguments(true, true, true)]
+    [Arguments(false, true, false)]
+    [Arguments(true, false, false)]
+    public async Task PropertyDiscoveryRequiresBothWriteBitsAndTheCorrectCapability(bool general, bool user, bool supported)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        proxy.AccessValue = read => new Variant((read.AttributeId == Attributes.AccessLevel ? general : user)
+            ? AccessLevels.CurrentReadOrWrite : AccessLevels.CurrentRead);
+        var target = new NodeId("source", 1);
+        var caps = RegistryJson.Parse("""{"available":{"model":{"mutable":false},"modelsource":{"mutable":true}}}""");
+        await Assert.That(await adapter.CanWriteAsync(target, OpcUaWriteOperation.ModelSourceProperty, caps.RootElement,
+            proxy.SessionId, default)).IsEqualTo(supported);
+        await Assert.That(await adapter.CanWriteAsync(target, OpcUaWriteOperation.Property, caps.RootElement,
+            proxy.SessionId, default)).IsFalse();
+        await Assert.That(proxy.WriteCount).IsZero();
+        await Assert.That(proxy.MethodCalls).IsEmpty();
+    }
+
+    [Test]
     public async Task RegistryTypeDiscoveryNeverContinuesOnAReplacementSession()
     {
         var (adapter, proxy) = CreateAdapter();
@@ -3362,6 +3461,8 @@ public class OpcUaSessionAdapterTests
         public new EndpointDescription? Endpoint { get; set; } =
             new() { SecurityMode = MessageSecurityMode.SignAndEncrypt };
         public int EndpointReads { get; private set; }
+        public int WriteCount { get; private set; }
+        public Func<ReadValueId, Variant>? AccessValue { get; set; }
         public int NativeOperationCount { get; private set; }
         public List<CallMethodRequest> MethodCalls { get; } = [];
         public List<BrowseDescription> BrowseRequests { get; } = [];
@@ -3412,6 +3513,7 @@ public class OpcUaSessionAdapterTests
         public override ValueTask<WriteResponse> WriteAsync(RequestHeader? requestHeader,
             ArrayOf<WriteValue> nodesToWrite, CancellationToken ct = default)
         {
+            WriteCount++;
             NativeOperationCount++;
             if (ServiceFailure is not null)
             {
@@ -3485,6 +3587,7 @@ public class OpcUaSessionAdapterTests
                     Attributes.DataType => DeclaredDataType ?? new Variant(new NodeId(338u)),
                     Attributes.NodeClass => RootNodeClass,
                     Attributes.IsAbstract => TypeIsAbstract,
+                    _ when node.NamespaceIndex != 0 && AccessValue is not null => AccessValue(nodesToRead[0]),
                     _ => ReadValue ?? value
                 }, ReadStatus)]
             };
