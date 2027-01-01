@@ -261,6 +261,45 @@ public class DescriptorServerPresetTests
     }
 
     [Test]
+    public async Task OpcUaStreamEventPinsTheSelectedDescriptorDespiteDefaultChanges()
+    {
+        var engine = CreateDescriptorEngine(new InMemoryRegistryPersistence(), protect: true);
+        const string writer = """{"opcua":{"opcuapublisherid":"UInt16:12","opcuadatasetwriterid":17}}""";
+        await Send(engine, RegistryAction.Replace, SelectedVersion, writer);
+        await Send(engine, RegistryAction.Replace, Descriptor + "/versions/newer", writer);
+        await Send(engine, RegistryAction.Patch, Descriptor + "/meta", """{"defaultversionid":"newer"}""");
+        var input = RegistryJson.Parse("""
+            {"specversion":"1.0","id":"event-1","type":"com.example.measurement.v1",
+             "source":"urn:pump","data":{"value":9007199254740993}}
+            """);
+        var exact = RegistryPath.Parse(SelectedVersion);
+        var bound = await engine.BindOpcUaStreamDescriptorAsync(input, exact, Writer());
+        await Assert.That(bound.RootElement.GetProperty("describedby").GetString()).IsEqualTo("https://registry.example" + SelectedVersion);
+        await Assert.That(bound.RootElement.GetProperty("data").GetProperty("value").GetInt64()).IsEqualTo(9007199254740993L);
+        await Assert.That(input.RootElement.TryGetProperty("describedby", out _)).IsFalse();
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await engine.BindOpcUaStreamDescriptorAsync(input, RegistryPath.Parse(Descriptor), Writer()));
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await engine.BindOpcUaStreamDescriptorAsync(input, RegistryPath.Parse(SelectedVersion + "$doc"), Writer()));
+        var denied = await Assert.ThrowsAsync<RegistryException>(async () =>
+            await engine.BindOpcUaStreamDescriptorAsync(input, exact, Reader()));
+        await Assert.That(denied!.Diagnostic.Code).IsEqualTo("unauthorized");
+        const string alias = "/descriptorgroups/assets/descriptors/alias";
+        await Send(engine, RegistryAction.Replace, alias, """{"meta":{"xref":"/descriptorgroups/assets/descriptors/pump"}}""");
+        var indirect = await Assert.ThrowsAsync<RegistryException>(async () =>
+            await engine.BindOpcUaStreamDescriptorAsync(input, RegistryPath.Parse(alias + "/versions/selected"), Writer()));
+        await Assert.That(indirect!.Diagnostic.Code).IsEqualTo("cannot_doc_xref");
+        var incorrect = RegistryJson.Parse("""{"describedby":"https://registry.example/descriptorgroups/assets/descriptors/pump"}""");
+        var conflict = await Assert.ThrowsAsync<RegistryException>(async () =>
+            await engine.BindOpcUaStreamDescriptorAsync(incorrect, exact, Writer()));
+        await Assert.That(conflict!.Diagnostic.Path).IsEqualTo("/describedby");
+        await Send(engine, RegistryAction.Delete, SelectedVersion);
+        var missing = await Assert.ThrowsAsync<RegistryException>(async () =>
+            await engine.BindOpcUaStreamDescriptorAsync(bound, exact, Writer()));
+        await Assert.That(missing!.Diagnostic.Code).IsEqualTo("not_found");
+    }
+
+    [Test]
     public async Task OpcUaPublicationHonorsExplicitSchemaPrecedence()
     {
         var metadata = RegistryJson.Parse("""

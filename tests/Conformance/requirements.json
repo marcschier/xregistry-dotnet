@@ -165408,15 +165408,16 @@
       "text": "Consumers requiring a fixed interpretation SHOULD use a specific Version URL. The proposed [OPC UA Descriptor Profile][OPC UA] requires a fixed Descriptor version for OPC UA stream metadata. When the event's `describedby` identifies a Descriptor in this Registry for that purpose, the Producer MUST set `describedby` to a specific Descriptor Version URL.",
       "review": {
         "status": "reviewed",
-        "note": "The consumer can require an exact Version and reject a changed default. Enforcement of a fixed describedby URL by the OPC UA event producer has not been established.",
+        "note": "The OPC UA stream producer reads the exact local Descriptor Version under caller authorization and binds describedby to its configured public URL. A Resource, view suffix, alias Version, conflicting URL or missing target cannot silently select a default. Consumer controls independently verify the selected Version.",
         "roles": [
           "client",
           "producer"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "DescriptorServerPresetTests.OpcUaStreamEventPinsTheSelectedDescriptorDespiteDefaultChanges",
           "DescriptorBundleHttpTests.OrdinaryDescriptorConsumerChecksTheSelectedVersionWithoutFallingBack",
           "DescriptorBundleHttpTests.DescribedByBundleCorrelationNeverSubstitutesTheNewDefault"
         ],

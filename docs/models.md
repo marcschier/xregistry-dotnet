@@ -155,6 +155,13 @@ and captured base, and on media type when both declare one.
 An external Descriptor asset may omit its media type; if supplied, it must
 be concrete and have no repeated parameters before the stage is opened.
 
+For OPC UA stream metadata, pass the prepared structured CloudEvent and
+the selected Descriptor Version path to `RegistryEngine.BindOpcUaStreamDescriptorAsync`.
+It reads that Version under the caller's authorization and sets `describedby`
+to the fixed URL under the configured public root. A Resource path, conflicting
+`describedby` or missing Version fails rather than selecting the current default.
+The producer must still check the event profile and its payload.
+
 `ResolveDescriptorOpcUaWotJsonBinding` reconciles retained DataSetMessage
 `MetaDataVersion` or standalone `MinorVersion` with Descriptor and event
 metadata. It compares full UInt32 values and decodes omitted compact

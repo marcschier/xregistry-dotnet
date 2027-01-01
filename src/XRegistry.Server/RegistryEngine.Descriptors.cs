@@ -9,6 +9,45 @@ namespace XRegistry.Server;
 
 public sealed partial class RegistryEngine
 {
+    /// <summary>Sets describedby on an otherwise prepared OPC UA CloudEvent using a specific local
+    /// Descriptor Version. The caller remains responsible for payload and event profile validation.</summary>
+    public async ValueTask<RegistryJson> BindOpcUaStreamDescriptorAsync(RegistryJson cloudEvent,
+        RegistryPath descriptorVersion, RegistryOperationContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(cloudEvent);
+        ArgumentNullException.ThrowIfNull(descriptorVersion);
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (descriptorVersion.Kind != RegistryPathKind.Version || descriptorVersion.HasView)
+        {
+            throw new ArgumentException("Supply an exact Descriptor Version without a view suffix.", nameof(descriptorVersion));
+        }
+        var address = Url(ServerJson.Key(descriptorVersion));
+        var envelope = ServerJson.Object(RegistryJson.FromElement(cloudEvent.RootElement, Limits.Json));
+        if (envelope.TryGetPropertyValue("describedby", out var existing) &&
+            (existing is not JsonValue value || !value.TryGetValue<string>(out var supplied) || supplied != address))
+        {
+            throw ServerErrors.Create("invalid_attribute", "/describedby",
+                "The event already selects a different or unversioned Descriptor.");
+        }
+        var route = await DescribeAsync(RegistryAction.Read, descriptorVersion, context, cancellationToken).ConfigureAwait(false);
+        if (route.ResourceDefinition is not { HasDocument: false } definition ||
+            definition.Annotations.ModelCompatibleWith != RegistryDomainRules.DescriptorModelUri)
+        {
+            throw ServerErrors.Create("invalid_request", descriptorVersion.EscapedPath,
+                "The selected Resource is not a Descriptor.");
+        }
+        var selected = await ExecuteAsync(new(RegistryAction.Read, descriptorVersion)
+        {
+            ExpectedModelRevision = route.ModelRevision,
+            Parameters = [new("doc", null)]
+        }, context, cancellationToken).ConfigureAwait(false);
+        var metadata = selected.Metadata ?? throw new InvalidDataException("The Descriptor Version has no metadata.");
+        RegistryDomainRules.ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
+        envelope["describedby"] = address;
+        return ServerJson.Own(envelope, Limits.Json);
+    }
+
     /// <summary>Publishes a new protected Descriptor Version naming an exact retained Thing Description view.</summary>
     /// <remarks>The view and Descriptor can belong to separate Registries. The caller supplies independent
     /// authorization for each. Use the returned Descriptor Version's self URL as the event's describedby URL.
