@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Opc.Ua;
 using XRegistry.Federation;
+using XRegistry.Server;
 
 namespace XRegistry.Bindings.OpcUa.Server;
 
@@ -31,6 +32,7 @@ public sealed record OpcUaEntityRevision(uint Epoch, DateTime CreatedAt, DateTim
 public sealed class OpcUaRegistryLayout
 {
     private readonly RegistryModel _model;
+    private readonly uint _registryEpoch;
     private readonly ISystemContext _context;
     private readonly List<OpcUaSnapshotFile> _files = [];
     private sealed record TypedCapabilities(StatusCode Status, Variant Value);
@@ -98,6 +100,7 @@ public sealed class OpcUaRegistryLayout
         };
         Root.AddReference(ReferenceTypeIds.HasTypeDefinition, false, Root.TypeDefinitionId);
         Entity(Root, "/", registryId.Value, revision);
+        _registryEpoch = revision.Epoch;
         Text(Root, "RegistryId", registryId.Value);
         Text(Root, "SpecVersion", specVersion);
         Snapshot(Root, "Model", Encoding.UTF8.GetBytes(model.EffectiveModel.RootElement.GetRawText()), authorizeModel);
@@ -124,6 +127,48 @@ public sealed class OpcUaRegistryLayout
 
     /// <summary>Gets the root to register after binding the host's services and domain data.</summary>
     public BaseObjectState Root { get; }
+
+    /// <summary>Prepares the lifecycle event for a newly created Registry. Do not call when
+    /// projecting existing state at startup. The host commits the batch with creation.</summary>
+    public RegistryEventBatch PrepareRegistryCreation(Uri source, string transactionId, DateTimeOffset time)
+    {
+        var interaction = new RegistryInteractionEvents(source, transactionId, time);
+        interaction.Record(RegistryEventEntity.Registry, RegistryEventAction.Created, "/", epoch: _registryEpoch);
+        return LifecycleBatch(interaction);
+    }
+
+    /// <summary>Prepares deletion events from the complete pre-deletion layout, including retained
+    /// Versions. The host commits the batch with removal and retains the event routes for delivery.</summary>
+    /// <remarks>Metadata-only Resources require a separate domain event mapping. A budget failure
+    /// rejects preparation rather than returning a partial inventory.</remarks>
+    public RegistryEventBatch PrepareRegistryDeletion(Uri source, string transactionId, DateTimeOffset time,
+        RegistryEventLimits? limits = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var interaction = new RegistryInteractionEvents(source, transactionId, time, limits);
+        interaction.Record(RegistryEventEntity.Registry, RegistryEventAction.Deleted, "/");
+        foreach (var xid in _entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var entity = RegistryPath.Parse(xid).Kind switch
+            {
+                RegistryPathKind.Group => RegistryEventEntity.Group,
+                RegistryPathKind.Resource when _documents.ContainsKey(xid) => RegistryEventEntity.Resource,
+                RegistryPathKind.Version => RegistryEventEntity.Version,
+                _ => throw new NotSupportedException("Metadata-only deletion requires a domain event mapping.")
+            };
+            interaction.Record(entity, RegistryEventAction.Deleted, xid);
+        }
+        return LifecycleBatch(interaction);
+    }
+
+    private static RegistryEventBatch LifecycleBatch(RegistryInteractionEvents interaction) =>
+        new(interaction.CorrelationId, RegistryJson.Create(writer =>
+        {
+            writer.WriteStartArray();
+            foreach (var change in interaction.Seal()) { change.ToJson().RootElement.WriteTo(writer); }
+            writer.WriteEndArray();
+        }));
 
     private void AddCapabilitiesSnapshot(RegistryJson capabilities, Func<ISystemContext, string?> authorize,
         OpcUaCapabilitiesBinding binding)

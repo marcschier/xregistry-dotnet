@@ -1520,26 +1520,35 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task RecursiveDeletionReportsThroughTheSurvivingServerOrRegistry(bool deleteRegistry)
+    [Arguments("registry")]
+    [Arguments("group")]
+    [Arguments("resource")]
+    public async Task RecursiveDeletionReportsThroughTheSurvivingServerOrRegistry(string scope)
     {
+        var deleteRegistry = scope == "registry";
+        var deleteResource = scope == "resource";
         OpcUaRegistryEventSink? sink = null;
         void Attach(ISystemContext context, BaseObjectState root, ushort companion)
         {
+            var links = new List<NodeState.Notifier>();
+            root.GetNotifiers(context, links, ReferenceTypeIds.HasNotifier, false);
+            var groupNode = links.Single(link => link.Node!.NodeId.IdentifierAsString == "Registry.Group").Node!;
             var resolver = new TestEventRouteResolver(root, createRoute: request =>
             {
                 var (type, id) = request.Type switch
                 {
+                    "io.xregistry.registry.created" => ("RegistryCreatedEventType", "Registry"),
                     "io.xregistry.registry.deleted" => ("RegistryDeletedEventType", "Registry"),
                     "io.xregistry.registry.updated" => ("RegistryUpdatedEventType", "Registry"),
+                    "io.xregistry.group.updated" => ("GroupUpdatedEventType", "Registry.Group"),
                     "io.xregistry.group.deleted" => ("GroupDeletedEventType", "Registry.Group"),
                     "io.xregistry.resource.deleted" => ("ResourceDeletedEventType", "Registry.VersionedResource"),
                     "io.xregistry.version.deleted" => ("VersionDeletedEventType", "Registry.VersionedResource.Versions.v1"),
                     _ => throw new InvalidOperationException("Unexpected event.")
                 };
-                var notifier = request.DeletionNotifierXid == "/" || request.Type == "io.xregistry.registry.updated"
-                    ? root : ((IServerContext)((ServerSystemContext)context).Server).ServerObject;
+                var notifier = request.DeletionNotifierXid == "/teams/team-a" || request.Type == "io.xregistry.group.updated"
+                    ? groupNode : request.DeletionNotifierXid == "/" || request.Type is "io.xregistry.registry.updated" or "io.xregistry.registry.created"
+                        ? root : ((IServerContext)((ServerSystemContext)context).Server).ServerObject;
                 return new(new NodeId(type, companion), new NodeId(id, root.NodeId.NamespaceIndex), id,
                     notifier);
             });
@@ -1552,14 +1561,20 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await using var application = client.Application;
         await using var connection = client.Connection;
         await using var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
-            connection, deleteRegistry ? ObjectIds.Server : connection.RegistryRoot, deadline.Token);
+            connection, deleteRegistry ? ObjectIds.Server : deleteResource ? server.GroupNode : connection.RegistryRoot, deadline.Token);
         var notifications = new List<OpcUaRegistryEvent>();
+        var creation = new TaskCompletionSource<OpcUaRegistryEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
         var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         subscription.NotificationFailed += (_, error) => complete.TrySetException(error);
         subscription.EventReceived += (_, args) =>
         {
+            if (args.Value.Type == "io.xregistry.registry.created")
+            {
+                creation.TrySetResult(args.Value);
+                return;
+            }
             notifications.Add(args.Value);
-            if (notifications.Count == 4) { complete.TrySetResult(); }
+            if (notifications.Count == (deleteResource ? 3 : 4)) { complete.TrySetResult(); }
         };
         const string group = "/teams/team-a";
         const string resource = group + "/versioned/versioned-a";
@@ -1568,12 +1583,19 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         uint? finalEpoch = null;
         if (deleteRegistry)
         {
+            var layout = LifecycleLayout();
+            var source = new Uri(EventSourceUrl);
+            await sink!.PublishAsync(layout.PrepareRegistryCreation(source, "new-registry", FixedEventTime), deadline.Token);
+            var initial = await creation.Task.WaitAsync(deadline.Token);
+            await Assert.That(initial.Epoch).IsEqualTo(1u);
+            await Assert.That(initial.TxId).IsEqualTo("new-registry");
+            await Assert.That(initial.Subject).IsEqualTo("/");
+            layout.AddGroup("teams", RegistryId.Parse("team-a"), LifecycleType("Team"), LifecycleRevision);
+            layout.AddDocumentResource(RegistryPath.Parse(version), LifecycleType("Artifact"), LifecycleType("Versions"),
+                LifecycleRevision, LifecycleRevision, false, ExpectedVersionDocument, _ => "view", _ => "view");
             transaction = EventCorrelationId;
-            await sink!.PublishAsync(Batch(
-                Event("io.xregistry.registry.deleted", "registry", "/"),
-                Event("io.xregistry.group.deleted", "group", group),
-                Event("io.xregistry.resource.deleted", "resource", resource),
-                Event("io.xregistry.version.deleted", "version", version)), deadline.Token);
+            await sink.PublishAsync(layout.PrepareRegistryDeletion(source, transaction, FixedEventTime.AddMinutes(1)),
+                deadline.Token);
         }
         else
         {
@@ -1593,22 +1615,73 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 Document = bytes
             }, caller, deadline.Token);
             await engine.AcknowledgeEventBatchAsync(created.CorrelationId!, caller, deadline.Token);
-            var deleted = await engine.ExecuteAsync(new(RegistryAction.Delete, RegistryPath.Parse(group)), caller, deadline.Token);
+            var deleted = await engine.ExecuteAsync(new(RegistryAction.Delete, RegistryPath.Parse(deleteResource ? resource : group)),
+                caller, deadline.Token);
             transaction = deleted.CorrelationId!;
-            var current = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/")), caller, deadline.Token);
-            await Assert.That(current.Metadata!.RootElement.GetProperty("teamscount").GetInt32()).IsZero();
+            var current = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(deleteResource ? group : "/")),
+                caller, deadline.Token);
+            await Assert.That(current.Metadata!.RootElement.GetProperty(deleteResource ? "versionedcount" : "teamscount").GetInt32()).IsZero();
             finalEpoch = current.Metadata.RootElement.GetProperty("epoch").GetUInt32();
             await Assert.That(await engine.DeliverEventBatchesAsync(sink!, caller, cancellationToken: deadline.Token)).IsEqualTo(1);
         }
         await complete.Task.WaitAsync(deadline.Token);
-        await Assert.That(notifications.Select(item => item.Subject).SequenceEqual([version, resource, group, "/"])).IsTrue();
+        string[] expected = deleteResource ? [version, resource, group] : [version, resource, group, "/"];
+        await Assert.That(notifications.Select(item => item.Subject).SequenceEqual(expected)).IsTrue();
         await Assert.That(notifications[0].SourceNode).IsEqualTo(server.VersionNode);
-        await Assert.That(notifications[^1].SourceNode).IsEqualTo(connection.RegistryRoot);
+        await Assert.That(notifications[^1].SourceNode).IsEqualTo(deleteResource ? server.GroupNode : connection.RegistryRoot);
         await Assert.That(notifications.All(item => item.TxId == transaction)).IsTrue();
-        await Assert.That(notifications.Take(3).All(item => item.Epoch is null)).IsTrue();
+        await Assert.That(notifications.SkipLast(1).All(item => item.Epoch is null)).IsTrue();
         await Assert.That(notifications[^1].Epoch).IsEqualTo(finalEpoch);
         await Assert.That(notifications[^1].Type).IsEqualTo(deleteRegistry
-            ? "io.xregistry.registry.deleted" : "io.xregistry.registry.updated");
+            ? "io.xregistry.registry.deleted" : deleteResource ? "io.xregistry.group.updated" : "io.xregistry.registry.updated");
+    }
+
+    private static OpcUaEntityRevision LifecycleRevision => new(1, FixedEventTime.UtcDateTime, FixedEventTime.UtcDateTime);
+
+    private static BaseObjectTypeState LifecycleType(string name) =>
+        new() { NodeId = new NodeId(name, 2), IsAbstract = false };
+
+    private static OpcUaRegistryLayout LifecycleLayout()
+    {
+        var context = new SystemContext(DefaultTelemetry.Create(static _ => { }))
+        {
+            NamespaceUris = new NamespaceTable(["http://opcfoundation.org/UA/", "urn:domain", CompanionNamespaceUri])
+        };
+        var types = new TypeTable(context.NamespaceUris);
+        context.TypeTable = types;
+        var groupBase = LifecycleType("GroupType").NodeId;
+        var versionsBase = LifecycleType("ResourceVersionsType").NodeId;
+        types.AddSubtype(groupBase, NodeId.Null);
+        types.AddSubtype(versionsBase, NodeId.Null);
+        types.AddSubtype(LifecycleType("Team").NodeId, groupBase);
+        types.AddSubtype(LifecycleType("Versions").NodeId, versionsBase);
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"versioned":{"singular":"artifact","maxversions":2}}}}}
+            """));
+        return new OpcUaRegistryLayout(context, model, new NodeId("Registry", 1), RegistryId.Parse("registry-a"),
+            "1.0", LifecycleRevision, LifecycleType("Registry"), LifecycleType("Groups"), LifecycleType("Resources"),
+            groupBase, versionsBase, LifecycleType("Attributes"), RegistryJson.Parse("{}"), _ => "view", _ => "view");
+    }
+
+    [Test]
+    public async Task RegistryDeletionIncludesRetainedVersionsAndNeverReturnsAPartialBatch()
+    {
+        var layout = LifecycleLayout();
+        layout.AddGroup("teams", RegistryId.Parse("g"), LifecycleType("Team"), LifecycleRevision);
+        const string resource = "/teams/g/versioned/a";
+        layout.AddDocumentResource(RegistryPath.Parse(resource + "/versions/current"), LifecycleType("Artifact"),
+            LifecycleType("Versions"), LifecycleRevision, LifecycleRevision, false, ExpectedVersionDocument,
+            _ => "view", _ => "view");
+        layout.AddRetainedVersion(RegistryPath.Parse(resource + "/versions/old"), LifecycleRevision,
+            ExpectedVersionDocument, _ => "view");
+        RegistryEventBatch Prepare(int limit) => layout.PrepareRegistryDeletion(new Uri(EventSourceUrl),
+            EventCorrelationId, FixedEventTime, new() { MaxEvents = limit });
+        var failure = await Assert.That(() => Prepare(4)).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("event_limit");
+        var batch = Prepare(5);
+        await Assert.That(batch.Events.RootElement.EnumerateArray().Select(e => e.GetProperty("subject").GetString()!).ToArray())
+            .IsEquivalentTo(["/", "/teams/g", resource, resource + "/versions/current", resource + "/versions/old"],
+                StringComparer.Ordinal);
     }
 
     [Test]
@@ -5709,7 +5782,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             {
                 var updated = CreateEventType("VersionUpdatedEventType", versionedResourceType);
                 AddPredefinedNode(SystemContext, updated);
+                AddPredefinedNode(SystemContext, CreateEventType("RegistryCreatedEventType"));
                 AddPredefinedNode(SystemContext, CreateEventType("RegistryDeletedEventType"));
+                AddPredefinedNode(SystemContext, CreateEventType("GroupUpdatedEventType", groupType));
                 AddPredefinedNode(SystemContext, CreateEventType("GroupDeletedEventType", groupType));
                 AddPredefinedNode(SystemContext, CreateEventType("ResourceDeletedEventType", versionedResourceType));
                 AddPredefinedNode(SystemContext, CreateEventType("VersionDeletedEventType", versionedResourceType));

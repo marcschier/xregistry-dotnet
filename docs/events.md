@@ -92,9 +92,12 @@ root read URI and payload and returns a metadata address without reading
 it. Model, Model source and Capabilities use service read topics. The event
 keeps the interaction's `xregtxid` and `data.txid`, not RPC Correlation Data.
 
-For OPC UA events, the route resolver supplies the complete changed-name set
+For broadcast OPC UA events, the route resolver supplies the complete changed-name set
 only when every subscriber to the notifier may see every name. Otherwise, it
 returns `null` to omit `Changed`. The sink rejects a partial set.
+For subscriber-specific delivery use `PublishToAsync` with the active
+monitored item, event admission and individual name checks. A denied name
+omits the entire list for that subscriber without dropping the event.
 Before resolving routes, the sink rejects multiple lifecycle events for the
 same canonical subject and duplicate pairs of event type and subject. A
 deprecation event may accompany a lifecycle event, but the host must still
@@ -120,6 +123,15 @@ surviving the whole batch. Resolve it against the committed AddressSpace.
 `/` means the Registry and `null` means the Server Object. Retain the deleted
 Object's pre-delete `SourceNode` and `SourceName` separately. Subscribe to
 the Server Object to observe whole-Registry deletion.
+
+When the host owns Registry lifecycle, call `PrepareRegistryCreation` on
+the new `OpcUaRegistryLayout` at creation, never on startup or recovery.
+Call `PrepareRegistryDeletion` on the complete pre-deletion layout. It
+includes Groups, document Resources and every retained Version. A budget
+failure rejects the batch instead of silently dropping descendants.
+Metadata-only Resources require a domain event mapping. These helpers
+prepare events, not storage mutations. Commit the batch with the lifecycle
+change and retain the pre-deletion routes until delivery.
 
 Prepared events must be committed with their mutation, normally through a
 durable outbox, before a delivery sink observes them. Delivery retries and

@@ -150418,11 +150418,13 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Registry lifecycle types and recursive child events can be represented. Synthetic lifecycle input does not demonstrate startup or whole-Registry deletion generation. Open check: Verify lifecycle exposure and descendant delivery or record the documented excessive-count exception."
+        "note": "The layout prepares Registry creation explicitly, not during startup. It derives Registry and descendant deletion events from its complete pre-removal inventory. A Server Object subscription receives creation with its epoch and the later leaf-first deletion batch. The host commits the lifecycle mutation and batch together."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.RecursiveDeletionReportsThroughTheSurvivingServerOrRegistry"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150452,11 +150454,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Registry lifecycle types and recursive child events can be represented. Synthetic lifecycle input does not demonstrate startup or whole-Registry deletion generation. Open check: Verify lifecycle exposure and descendant delivery or record the documented excessive-count exception."
+        "note": "The lifecycle helper includes each Group, document Resource and retained Version. It fails preparation on budget exhaustion instead of truncating the inventory. Actual Core Group and Resource deletes deliver all descendant deletions through the surviving Registry or Group. Metadata-only lifecycle mapping remains domain-defined."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.RecursiveDeletionReportsThroughTheSurvivingServerOrRegistry",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.RegistryDeletionIncludesRetainedVersionsAndNeverReturnsAPartialBatch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -153702,11 +153707,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Informative event profile is partly exercised by the sink and live client. Actual declarations, notifier topology, routing and lifecycle generation remain host responsibilities. Open check: Verify the claimed host graph and generated lifecycle and recursive deletion events independently of synthetic batches."
+        "note": "Event support is opt-in. Live subscriptions on the Server, Registry and Group observe the corresponding Registry lifecycle and recursive descendant deletions, with the final parent update only for a surviving parent. The host supplies event declarations and routes. This is not a claim of full RC2 EventType coverage."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EventSourcePropertyUsesTheConfiguredAuthorityIndependentlyOfTheUaEndpoint",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.RecursiveDeletionReportsThroughTheSurvivingServerOrRegistry",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.VersionEventsTraverseDirectNotifiersFromExactVersionToRegistry"
+        ],
         "nativeEvidence": []
       }
     },
