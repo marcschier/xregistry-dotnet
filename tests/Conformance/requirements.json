@@ -165039,11 +165039,20 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Catalog selection can refuse a route before acquisition; identity checks and redirects are separate. Caller-established broker-to-connector trust and origin disclosure filtering were not shown for every service. Open check: Exercise independently authorized intermediary routes, credential isolation and denial of source identity disclosure in mixed results."
+        "note": "Catalog acquisition checks the selected route before contact and uses destination-specific credentials. Cross-origin HTTP reads, Git and OCI redirects cannot transfer credentials. File readers require an explicit boundary, MQTT navigation checks an approved route, and linked OCI content requires separately supplied bytes. Host policies must authorize external acquisition independently."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.UnauthorizedViaAndConflictingIdentityFailBeforeAcquisition",
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels",
+          "HttpFederationCompletionTests.CrossOriginReadRedirectStopsBeforeAnotherCredentialDecisionOrRequest",
+          "GitBindingCompletionTests.AuthenticationAndRedirectRejectionsNeverForwardCredentialsOrRetry",
+          "OciDistributionTests.UnauthorizedRedirectAndTokenFlowNeverForwardCredentials",
+          "OciProtocolCompletionTests.AuthorizedExternalContentChecksExactSizeDigestAndBase",
+          "FileRegistrySourceTests.CatalogAdvertisementsRequireAnExplicitAuthorizedBoundary",
+          "MqttNavigationAddressTests.NavigationAuthorizesBothExactTopicsOnTheConfiguredBrokerBeforeConnecting"
+        ],
         "nativeEvidence": []
       }
     },
@@ -165072,11 +165081,18 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Catalog selection can refuse a route before acquisition; identity checks and redirects are separate. Caller-established broker-to-connector trust and origin disclosure filtering were not shown for every service. Open check: Exercise independently authorized intermediary routes, credential isolation and denial of source identity disclosure in mixed results."
+        "note": "A supplied Registry identity does not authorize via. MQTT uses independently approved broker and topic routes, with broker ACLs for connector and response publisher roles. The host controls disclosure for each supplier, including two sources reporting the same Registry URI. Signed provider Sessions and certificate validation are separate from identity assertions."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.UnauthorizedViaAndConflictingIdentityFailBeforeAcquisition",
+          "MqttNavigationAddressTests.NavigationAuthorizesBothExactTopicsOnTheConfiguredBrokerBeforeConnecting",
+          "MqttDeploymentBrokerTests.BrokerEnforcesPublisherRolesAndDeploymentConvergesAfterLostCommitReply",
+          "MqttShortReadSourceTests.BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure",
+          "MqttShortReadSourceTests.MixedProducerMembersRetainTheirOwnSelectedPathsPinsAndDisclosure",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.MatchingCatalogApplicationUriDoesNotTrustAnUnknownServerCertificate"
+        ],
         "nativeEvidence": []
       }
     },
@@ -165106,11 +165122,22 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Budget checks, redirect tracking and anchored filesystem access exist. Bounded hops alone are not proof of detection of repeated discovery contexts or of every Git acquisition path. Open check: Demonstrate repeated-context cycle failure, aggregate limits across nested opens, object-only Git reads and containment on each supported host."
+        "note": "Active catalog ancestry detects the same description and route in the same source view before reacquisition. A discovery cycle, redirect loop or exhausted shared hop, request or byte limit is not a target miss. Git reads executable blobs as data and rejects selected links and submodules. File traversal checks directory links and reparse points. Publisher and provenance policy remain independent of containment."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.RepeatingAnActiveCatalogEdgeStopsBeforeReacquisition",
+          "CatalogSourceSelectionTests.NestedHttpCatalogOpensShareTheExactCombinedByteLimit",
+          "CatalogSourceSelectionTests.SourceAndNestedCatalogHopLimitsAreInclusiveAndCheckedBeforeAcquisition",
+          "CatalogSourceSelectionTests.ActualHttpAcquisitionRetainsCatalogOriginAndUsesTheSharedWireBudget",
+          "CatalogSourceSelectionTests.ImmutablePinDoesNotAuthorizeADisallowedPublisher",
+          "HttpFederationCompletionTests.MetadataRedirectsRequireOptInAndStayWithinTheSelectedRegistry",
+          "GitMappingCompletionTests.SelectedGitIndirectionsFailButUnrelatedIndirectionsDoNotInvalidateOrdinaryBytes",
+          "FileRegistrySourceTests.AuthorizedRootsAndSelectedRootsNeverFollowReparseOrSymbolicLinks",
+          "FileDocumentTreeReaderTests.DirectoryLinksAreRejectedAtTheRootAndAtEveryTraversalComponent",
+          "PublicationReadClientTests.AtomicSourceCaptureRequiresAMandatoryTrustedProvenanceValidator"
+        ],
         "nativeEvidence": []
       }
     },

@@ -706,6 +706,94 @@ public class CatalogSourceSelectionTests
     }
 
     [Test]
+    [Arguments("cycle")]
+    [Arguments("revision")]
+    [Arguments("description")]
+    [Arguments("destination")]
+    [Arguments("credentials")]
+    public async Task RepeatingAnActiveCatalogEdgeStopsBeforeReacquisition(string scenario)
+    {
+        const string first = "https://first.example/catalog";
+        const string second = "https://second.example/catalog";
+        var budget = new FederationReadBudget(new(maxSources: 6, maxHops: 6));
+        var calls = 0;
+        ValueTask<FederationSourceLease> Follow(NativeRegistryContext catalog, string destination, string xid = DescriptionXid) =>
+            CatalogSourceSelection.OpenAsync(DescriptionForEndpoint(destination), catalog, xid, new(["http"]),
+                (ad, shared, _) =>
+                {
+                    if (!ReferenceEquals(shared, budget)) { throw new InvalidOperationException("A nested hop replaced the budget."); }
+                    calls++;
+                    var source = new Source
+                    {
+                        Context = new("http", ad.Endpoint, calls == 2 && scenario == "revision" ? "v2" : "v1")
+                    };
+                    return ValueTask.FromResult(new FederationSourceLease(source, static () => ValueTask.CompletedTask,
+                        calls == 2 && scenario == "credentials" ? "other-view" : ""));
+                }, budget);
+
+        var root = new NativeRegistryContext("http", first, "v1");
+        await using var next = await Follow(root, second);
+        await using var back = await Follow(next.Source.Context, first + "/");
+        if (scenario == "cycle")
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await Follow(back.Source.Context, second + "/"));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+            await Assert.That(failure.Diagnostic).IsEqualTo("discovery_cycle");
+            await Assert.That(calls).IsEqualTo(2);
+            await using var sibling = await Follow(root, second);
+            await Assert.That(calls).IsEqualTo(3);
+            return;
+        }
+        await using var distinct = await Follow(back.Source.Context,
+            scenario == "destination" ? "https://third.example/catalog" : second,
+            scenario == "description" ? "/categories/public/registries/other/versions/catalog-v2" : DescriptionXid);
+        await Assert.That(calls).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments(-1)]
+    [Arguments(0)]
+    public async Task NestedHttpCatalogOpensShareTheExactCombinedByteLimit(int adjustment)
+    {
+        var paths = new List<string>();
+        await using var first = await HttpFederationReadSourceTests.StartAsync(app =>
+            HttpFederationReadSourceTests.Bootstrap(app, paths));
+        await using var second = await HttpFederationReadSourceTests.StartAsync(app =>
+            HttpFederationReadSourceTests.Bootstrap(app, paths));
+        ValueTask<FederationSourceLease> Open(WebApplication app, NativeRegistryContext parent, FederationReadBudget budget) =>
+            CatalogSourceSelection.OpenAsync(DescriptionForEndpoint(app.Urls.Single() + "/mount/"), parent,
+                DescriptionXid, new(["http"]), async (ad, shared, token) =>
+                {
+                    var source = await HttpFederationReadSource.OpenAsync(new Uri(ad.Endpoint),
+                        new() { AllowLoopbackHttp = true }, null, shared, token);
+                    return new(source, () => { source.Dispose(); return ValueTask.CompletedTask; });
+                }, budget);
+
+        var measurement = new FederationReadBudget();
+        await using (await Open(first, Catalog, measurement)) { }
+        await Assert.That(measurement.BytesRead).IsGreaterThan(0L);
+        var total = measurement.BytesRead * 2;
+        var budget = new FederationReadBudget(new(maxTotalBytes: total + adjustment, maxRequests: 8, maxHops: 2));
+        await using var parent = await Open(first, Catalog, budget);
+        if (adjustment < 0)
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            {
+                await using var unexpected = await Open(second, parent.Source.Context, budget);
+            });
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        }
+        else
+        {
+            await using var child = await Open(second, parent.Source.Context, budget);
+            await Assert.That(child.Source.Context.CatalogOrigin!.CatalogContext).IsEqualTo(parent.Source.Context);
+            await Assert.That(budget.BytesRead).IsEqualTo(total);
+        }
+        await Assert.That(budget.Requests).IsEqualTo(8L);
+    }
+
+    [Test]
     public async Task SourceAndNestedCatalogHopLimitsAreInclusiveAndCheckedBeforeAcquisition()
     {
         var opened = 0;

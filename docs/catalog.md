@@ -165,7 +165,11 @@ broker acknowledgment are not application results. `MqttRegistryReader`
 exposes model, capabilities, collection and entity short reads against an
 explicitly configured broker and topic pair. It opens a fresh bounded TLS
 session for each read. Protect its Response Topic with broker ACLs and use
-separate response topics for concurrent exchanges. `AuthorizeRead` can
+separate response topics for concurrent exchanges. Broker authentication
+does not identify the connector. Establish the allowed request subscriber
+and response publisher independently, for example through broker ACLs
+that reserve the exact topics for those principals. Neither `registryuri`
+nor `via` grants access or establishes the identity of a peer. `AuthorizeRead` can
 reject the configured broker, exact request topic or response topic before
 opening the connection. Omitted broker ports select TLS port 8883.
 
@@ -3229,6 +3233,11 @@ its disposal; cancellation or validation failure after acquisition releases the
 new lease. Already returned result content remains independently owned.
 
 Selection work, source acquisition and nested catalog-origin hops are bounded.
+Repeating the same selected description and destination on an active catalog
+path returns `limit_exceeded` with diagnostic `discovery_cycle` before
+reacquisition. This is not a missing Resource. Separate sibling selections
+do not share a visited set. A different revision, access view or native
+root can select the same endpoint without establishing a cycle.
 The shared budget includes both the catalog-selected context and any context
 opened by its binding. The HTTP overload uses those same counters for bootstrap,
 model includes and all subsequent wire reads; callers must not create a new

@@ -9,11 +9,12 @@ namespace XRegistry.Federation;
 public sealed class FederationCatalogOrigin
 {
     internal FederationCatalogOrigin(NativeRegistryContext catalogContext, string descriptionVersionXid,
-        CatalogAdvertisement advertisement)
+        CatalogAdvertisement advertisement, string credentialStamp = "")
     {
         CatalogContext = catalogContext;
         DescriptionVersionXid = descriptionVersionXid;
         Advertisement = advertisement;
+        CredentialStamp = credentialStamp;
     }
 
     /// <summary>The catalog's own selected access context and revision, not the described Registry's revision.</summary>
@@ -22,6 +23,7 @@ public sealed class FederationCatalogOrigin
     public string DescriptionVersionXid { get; }
     /// <summary>The exact chosen advertisement, retaining explicit parameters, original order and implicit-HTTP provenance.</summary>
     public CatalogAdvertisement Advertisement { get; }
+    internal string CredentialStamp { get; }
 }
 
 /// <summary>Opens one explicitly selected catalog-description Version through caller-authorized binding acquisition.</summary>
@@ -159,6 +161,7 @@ public static class CatalogSourceSelection
             budget, cancellationToken);
         var advertisement = description.Select(selection, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+        CheckDiscoveryCycle(catalogContext, descriptionVersionXid, advertisement, budget, cancellationToken);
         budget.ChargeSource();
         var lease = await acquire(advertisement, budget, cancellationToken).ConfigureAwait(false)
             ?? throw FederationJson.Invalid("The selected binding did not return an acquired source.");
@@ -218,7 +221,7 @@ public static class CatalogSourceSelection
                 throw new FederationException(FederationErrorCode.IntegrityError,
                     "The selected Registry conflicts with a previous observation for this description.");
             }
-            var origin = new FederationCatalogOrigin(catalogContext, descriptionVersionXid, advertisement);
+            var origin = new FederationCatalogOrigin(catalogContext, descriptionVersionXid, advertisement, lease.CredentialStamp);
             var wrapped = new SelectedSource(source, context, model, verified with { CatalogOrigin = origin });
             var result = new FederationSourceLease(wrapped, lease.DisposeAsync, lease.CredentialStamp);
             transferred = true;
@@ -230,6 +233,48 @@ public static class CatalogSourceSelection
             {
                 await lease.DisposeAsync().ConfigureAwait(false);
             }
+        }
+    }
+
+    private static void CheckDiscoveryCycle(NativeRegistryContext catalog, string xid, CatalogAdvertisement selected,
+        FederationReadBudget budget, CancellationToken token)
+    {
+        if (catalog.CatalogOrigin is not { } current) { return; }
+        for (var edge = current; edge is not null; edge = edge.CatalogContext.CatalogOrigin)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            var previous = edge.CatalogContext;
+            var route = edge.Advertisement;
+            if (previous.Binding != catalog.Binding || previous.Revision != catalog.Revision ||
+                previous.RootPath != catalog.RootPath || previous.RootSha256 != catalog.RootSha256 ||
+                previous.FileOrigin != catalog.FileOrigin || !FederationSyntax.SameXid(edge.DescriptionVersionXid, xid) ||
+                route.Name != selected.Name || route.Via != selected.Via ||
+                !SameEndpoint(selected, route.Endpoint) ||
+                !FederationJson.EqualBounded(route.Parameters, selected.Parameters, budget, token))
+            {
+                continue;
+            }
+            // One broker or UA endpoint can serve several catalog roots and authorization views.
+            if (!SameEndpoint(current.Advertisement, previous.Source) ||
+                current.CredentialStamp != (previous.CatalogOrigin?.CredentialStamp ?? ""))
+            {
+                continue;
+            }
+            if (previous.CatalogOrigin is { } prior)
+            {
+                if (prior.Advertisement.Via != current.Advertisement.Via ||
+                    !FederationJson.EqualBounded(prior.Advertisement.Parameters, current.Advertisement.Parameters, budget, token))
+                {
+                    continue;
+                }
+            }
+            else if (catalog.Binding is "mqtt" or "opcua" || current.Advertisement.Via is not null)
+            {
+                continue;
+            }
+            throw new FederationException(FederationErrorCode.LimitExceeded,
+                "Catalog discovery repeated a selected description and route in the same source context.", "discovery_cycle");
         }
     }
 
