@@ -166171,11 +166171,12 @@
         "roles": [
           "producer"
         ],
-        "note": "One engine POST / stages both Groups. Precommit validation sees the actual candidate TD while neither version is visible. Bad extension URL, missing target and unresolved selector leave generation unchanged and both reads not_found. Corrected retry exposes both. Checks are profile-specific, not complete extension-schema validation."
+        "note": "A root POST stages both Groups and exposes neither Version during validation. An invalid URL, missing target or unresolved selector rejects both writes. The protected publisher can check the complete candidate and all profile-selected documents before commit; even rejection of the final asset leaves the generation unchanged."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "DescriptorRequiredLinkTests.PublicationWaitsForTheLastRequiredRepresentationBeforeCommit",
           "DescriptorServerPresetTests.RootPostChecksWholeDescriptorAndStagedAffordanceBeforeAtomicPublication"
         ],
         "nativeEvidence": []
@@ -166237,11 +166238,13 @@
         "roles": [
           "producer"
         ],
-        "note": "The protected publisher checks completed metadata, then dependency URL, then selector. A relative manual URL stops at /entries/manual/url before dependency lookup with no commit. The trace covers domain rules and selected profile checks, not every applicable whole-object schema."
+        "note": "The protected publisher supplies completed Version metadata to the verifier. It checks identity and the WoT, OPC UA and OpenUSD extension shapes on the whole object, then calls the host profile for additional schema and stream rules before any required read. Invalid extension values fail before profile selection."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "DescriptorRequiredLinkTests.PublicationWaitsForTheLastRequiredRepresentationBeforeCommit",
+          "DescriptorRequiredLinkTests.RejectsMalformedExtensionsBeforeAnyProfileOrLinkedRead",
           "DescriptorServerPresetTests.RootPostChecksWholeDescriptorAndStagedAffordanceBeforeAtomicPublication"
         ],
         "nativeEvidence": []
@@ -166272,11 +166275,12 @@
         "roles": [
           "producer"
         ],
-        "note": "The publisher resolves the exact staged TD URL. A missing version or a TD containing other instead of reading rejects both writes. After correction /events/reading yields the expected readings href. Candidate context, version, title and selector checks do not establish full TD validity for every required representation."
+        "note": "The precommit hook verifies the staged TD and resolves its selector. The required-link verifier calls the publisher's domain validator for each selected representation. An invalid second document after a valid TD prevents publication; a corrected retry rereads both documents and commits. The publisher supplies the complete selection and domain policy."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "DescriptorRequiredLinkTests.PublicationWaitsForTheLastRequiredRepresentationBeforeCommit",
           "DescriptorServerPresetTests.RootPostChecksWholeDescriptorAndStagedAffordanceBeforeAtomicPublication"
         ],
         "nativeEvidence": []
@@ -166345,13 +166349,15 @@
         "roles": [
           "client"
         ],
-        "note": "Exact trace prefixes and diagnostics stop descriptor retrieval, media, shape and selection failures before linked reads. Unavailable TD, unresolved selector and invalid security references never reach use or retry. Success yields Pressure. These are observable stages, not complete ordered validation of all applicable schemas."
+        "note": "AcquireForUseAsync orders retrieval, application/json and object checks, whole-object extension and host profile checks, then required reads and domain validation. Trace prefixes show that missing selections stop before the first linked read and that no failed stage returns a usable result."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "DescriptorBundleHttpTests.AcquisitionStopsAtFirstFailedStageWithoutRetry",
-          "DescriptorBundleHttpTests.CallerPolicyGatesFetchAndCorrelation"
+          "DescriptorBundleHttpTests.CallerPolicyGatesFetchAndCorrelation",
+          "DescriptorRequiredLinkTests.AllRequiredRepresentationsMustPassInOrderBeforeUse",
+          "DescriptorRequiredLinkTests.RejectsMalformedExtensionsBeforeAnyProfileOrLinkedRead"
         ],
         "nativeEvidence": []
       }
@@ -166381,13 +166387,14 @@
         "roles": [
           "client"
         ],
-        "note": "Only the selected TD is requested. Unavailable, unresolved selector and undefined nosec_sc despite a resolving selector are distinguished with no alternate fetch. The caller checks security references, not complete TD validity or every required representation."
+        "note": "The consumer checks every selected representation through the caller's authorized reader and required domain validator, resolving WoT selectors against the retrieved document. An unavailable or invalid second asset stops use even after a valid TD. Optional plans are not implicitly requested and no alternate is substituted."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "DescriptorBundleHttpTests.AcquisitionStopsAtFirstFailedStageWithoutRetry",
-          "DescriptorBundleHttpTests.CallerPolicyGatesFetchAndCorrelation"
+          "DescriptorBundleHttpTests.CallerPolicyGatesFetchAndCorrelation",
+          "DescriptorRequiredLinkTests.AllRequiredRepresentationsMustPassInOrderBeforeUse"
         ],
         "nativeEvidence": []
       }

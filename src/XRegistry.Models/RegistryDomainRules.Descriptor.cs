@@ -133,7 +133,14 @@ public static partial class RegistryDomainRules
             {
                 throw Invalid("A Descriptor Version property must have a valid Core attribute name.", path);
             }
-            if (property.Value.ValueKind == JsonValueKind.Null) { continue; }
+            if (property.Value.ValueKind == JsonValueKind.Null)
+            {
+                if (!versionAttributes && property.Name is "thingdescription" or "thingmodel" or "opcua" or "usdasset")
+                {
+                    throw Invalid("A present Descriptor extension must be an object.", path);
+                }
+                continue;
+            }
             switch (property.Name)
             {
                 case "endpoint" or "message":
@@ -163,6 +170,10 @@ public static partial class RegistryDomainRules
         if (entries.ValueKind != JsonValueKind.Object)
         {
             throw Invalid("A Descriptor link map must be an object.", "/" + propertyName);
+        }
+        if (propertyName == "thingdescription" && !entries.EnumerateObject().Any())
+        {
+            throw Invalid("A present thingdescription map must contain at least one entry.", "/thingdescription");
         }
         var entryNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in entries.EnumerateObject())
@@ -552,7 +563,7 @@ public static partial class RegistryDomainRules
                     return false;
                 }
             }
-            else if (char.IsWhiteSpace(character) || char.IsControl(character)) { return false; }
+            else if (char.IsWhiteSpace(character) || char.IsControl(character) || character == '\uFEFF') { return false; }
         }
         return true;
     }

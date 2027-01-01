@@ -107,7 +107,7 @@ public readonly record struct DescriptorBundleHttpResult(RegistryJson Bundle, Ur
 /// <summary>Acquires a bundle for one already selected Descriptor Version.</summary>
 /// <remarks>Cancellation stops waiting for incomplete reader and validation callbacks.
 /// Callbacks remain responsible for stopping their own work.</remarks>
-public static class DescriptorBundleAcquirer
+public static partial class DescriptorBundleAcquirer
 {
     private const string NegotiatedMediaType = "application/vnd.xregistry.descriptor-bundle+json";
 

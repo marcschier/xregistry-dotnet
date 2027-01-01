@@ -109,6 +109,19 @@ Resource path. Deleting the alias does not permit retargeting it or replacing
 it with a local Version. The original target can still publish new Versions
 for the same entity.
 
+For event consumption, `DescriptorBundleAcquirer.AcquireForUseAsync` checks
+retrieval, media type and the Descriptor object before calling your profile.
+The profile receives the whole object. Return `null` to reject it, or select
+the required links in processing order. An empty list means the event needs
+only inline information. The reader must authorize each request and redirect.
+The validator checks each representation against its domain rules. A missing
+link, unresolved WoT selector or failed validation prevents use of the entire
+result. Optional projection plans are not fetched unless selected.
+
+For publication, call `VerifyRequiredLinksAsync` with the candidate metadata
+and a reader that can access staged documents. Reject the write on failure.
+These checks establish availability at validation time, not throughout replay.
+
 Call `RegistryDomainRules.MatchesDescriptorEventSource` only when the
 event stream rules identify the CloudEvent `source` with the described
 entity. Pass the Descriptor Version those rules designate. It need not
