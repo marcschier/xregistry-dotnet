@@ -146687,11 +146687,13 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "The Server snapshot layout rejects non-UTC, sentinel and unrepresentable entity and Meta timestamps before attaching a node. It preserves the first positive UA tick and permits reversed creation and modification times. Snapshot admission is not an atomic mutation service. Open check: verify common current-time assignments and rollback across native mutations."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication"
+        ],
         "nativeEvidence": []
       }
     },

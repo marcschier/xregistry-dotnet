@@ -1325,6 +1325,10 @@ For a Server snapshot, construct `OpcUaRegistryLayout` with the compiled
 Model, enabled capabilities, registered concrete ObjectTypes and a server-owned
 String NodeId. The root exposes the effective `Model` and enabled `Capabilities`
 as read-only files even when there are no Groups.
+Supply `OpcUaEntityRevision` timestamps in UTC at 100-nanosecond precision.
+The layout rejects values at or before 1601-01-01T00:00:00Z, `DateTime.MaxValue`
+and any value that cannot round-trip through the SDK's `DateTimeUtc`.
+`CreatedAt` may be later than `ModifiedAt`.
 Reserve the root's `/` and `#` suffixes for the generated hierarchy and
 Properties. `AddGroup` creates all declared Resource folders, even empty
 ones. Pass the default Version's exact path to `AddDocumentResource` and

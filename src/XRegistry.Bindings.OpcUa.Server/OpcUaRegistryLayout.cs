@@ -292,14 +292,18 @@ public sealed class OpcUaRegistryLayout
     private void Counters(BaseObjectState entry, OpcUaEntityRevision revision, string prefix)
     {
         ArgumentNullException.ThrowIfNull(revision);
-        if (revision.CreatedAt.Kind != DateTimeKind.Utc || revision.ModifiedAt.Kind != DateTimeKind.Utc)
+        if (!Representable(revision.CreatedAt) || !Representable(revision.ModifiedAt))
         {
-            throw new ArgumentException("Committed timestamps must be UTC.", nameof(revision));
+            throw new ArgumentException("Committed timestamps must be UTC and within the OPC UA DateTime range, excluding sentinel values.", nameof(revision));
         }
         Property(entry, prefix + "Epoch", new Variant(revision.Epoch), DataTypeIds.UInt32);
         Property(entry, prefix + "CreatedAt", Variant.From(revision.CreatedAt), DataTypeIds.DateTime);
         Property(entry, prefix + "ModifiedAt", Variant.From(revision.ModifiedAt), DataTypeIds.DateTime);
     }
+
+    private static bool Representable(DateTime timestamp) =>
+        timestamp.Kind == DateTimeKind.Utc && timestamp > DateTime.FromFileTimeUtc(0) &&
+        timestamp < DateTime.MaxValue && DateTimeUtc.From(timestamp).ToDateTime() == timestamp;
 
     private void Text(BaseObjectState owner, string name, string value) =>
         Property(owner, name, new Variant(value), DataTypeIds.String);

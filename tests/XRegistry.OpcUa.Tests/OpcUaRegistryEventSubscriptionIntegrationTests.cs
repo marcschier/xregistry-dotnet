@@ -469,10 +469,21 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         type.IsAbstract = true;
         await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("a"), type, revision)).Throws<ArgumentException>();
         type.IsAbstract = false;
-        var group = layout.AddGroup("teams", RegistryId.Parse("a"), type, revision);
+        var epoch = DateTime.FromFileTimeUtc(0);
+        foreach (var invalid in new[] { epoch.AddTicks(-1), epoch, DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc),
+            DateTime.SpecifyKind(now, DateTimeKind.Unspecified) })
+        {
+            await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("a"), type,
+                revision with { CreatedAt = invalid })).Throws<ArgumentException>();
+        }
+        var earliest = epoch.AddTicks(1);
+        var group = layout.AddGroup("teams", RegistryId.Parse("a"), type, revision with { ModifiedAt = earliest });
         await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("A"), type, revision)).Throws<ArgumentException>();
         var path = RegistryPath.Parse("/teams/a/docs/b/versions/v1");
         await Assert.That(() => layout.AddMetadataResource(path, type, revision, "{}"u8.ToArray(), _ => null))
+            .Throws<ArgumentException>();
+        await Assert.That(() => layout.AddDocumentResource(path, Type("Doc"), Type("Versions"), revision,
+            revision with { ModifiedAt = epoch }, false, ReadOnlyMemory<byte>.Empty, _ => null, _ => null))
             .Throws<ArgumentException>();
         var doc = layout.AddDocumentResource(path, Type("Doc"), Type("Versions"), revision, revision, false,
             ReadOnlyMemory<byte>.Empty, _ => null, _ => null);
@@ -496,6 +507,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             node.GetChildren(context, result);
             return result;
         }
+        var modified = (BaseDataVariableState)Children(group).Single(c => c.BrowseName.Name == "ModifiedAt");
+        await Assert.That(modified.Value).IsEqualTo(new Variant(new DateTimeUtc(1L)));
         var folders = Children(layout.Root).Concat(Children(group)).OfType<BaseObjectState>()
             .Where(child => child is not FileState).ToArray();
         await Assert.That(folders.Length).IsEqualTo(4);
