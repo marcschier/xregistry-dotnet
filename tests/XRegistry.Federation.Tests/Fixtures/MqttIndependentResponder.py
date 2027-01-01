@@ -55,8 +55,14 @@ def main():
             "contenttype": "application/octet-stream",
         }}),
     ]
+    root = {"xid": "/", "registryid": "python-registry", "specversion": "1.0-rc4"}
+    root_read = {"operation": "read", "target": "/"}
     native = [
-        ({"operation": "read", "target": "/"}, {"xid": "/", "registryid": "python-registry", "specversion": "1.0-rc4"}),
+        (root_read, {**root, "registryuri": "urn:plant:View"}),
+        (root_read, root),
+        (root_read, {**root, "registryuri": "urn:plant:view"}),
+        (root_read, {**root, "registryuri": "relative"}),
+        (root_read, None),
         ({"operation": "read", "target": "/", "surface": "model"}, model),
         ({"operation": "read", "target": "/", "surface": "capabilities"}, capabilities),
         ({"operation": "read", "target": version, "view": "document"}, {
@@ -78,11 +84,17 @@ def main():
                 *links,
             ]},
             "origin": origin("/sets/upstream/things"),
-            "memberorigins": {identifier: origin("/sets/upstream/things/" + identifier)},
+            "memberorigins": {identifier: member_origin(identifier)},
         }
 
     def origin(xid):
         return {"source": "independent-python", "selectedxid": xid, "revision": "independent-1"}
+
+    def member_origin(identifier):
+        return {"source": "supplier-" + identifier, "selectedxid": "/sets/upstream/things/" + identifier,
+                "revision": identifier + "-pin", "registryuri": "urn:plant:" + identifier,
+                "catalog": {"source": "catalog", "selectedxid": "/categories/public/registries/" + identifier + "/versions/v2",
+                            "advertisement": {"binding": "http", "endpoint": "https://" + identifier + ".example/"}}}
 
     pages = [
         (first_page, page("valve", 0, [{"rel": "next", "cursor": cursor, "offset": 1, "count": 2}])),
@@ -128,12 +140,14 @@ def main():
             result_body = {"value": value, "origin": origin(target)}
             if operation == "collection":
                 result_body["memberorigins"] = {
-                    "pump": origin("/sets/upstream/things/pump"),
-                    "valve": origin("/sets/upstream/things/valve"),
+                    "pump": member_origin("pump"),
+                    "valve": member_origin("valve"),
                 }
         elif native:
             expected_body, value = native.pop(0)
             result_body = {"value": value}
+            if expected_body == root_read:
+                result_body["origin"] = {**origin("/"), "registryuri": "urn:plant:View"}
         elif pages:
             expected_body, result_body = pages.pop(0)
         else:
@@ -153,7 +167,9 @@ def main():
         props.ContentType = "application/json"
         props.PayloadFormatIndicator = 1
         props.UserProperty = [("__protVer", "1.0"), ("__stat", "200")]
-        if result_body is not None:
+        if body == root_read and result_body["value"] is None:
+            payload = {"error": {"code": "forbidden", "message": "Root access denied."}}
+        elif result_body is not None:
             payload = {"result": result_body}
         elif body["operation"] == "upsert":
             version_metadata.update(xid=assigned, versionid="server-chosen", self="#",

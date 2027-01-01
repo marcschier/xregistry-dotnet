@@ -63,14 +63,7 @@ public sealed record NativeRegistryContext
     public string? RegistryUri { get; init; }
     internal bool RootIdentityChecked { get; init; }
 
-    internal void CheckIdentity(string? expected)
-    {
-        if (expected is not null && FederationSyntax.RegistryIdentity(RegistryUri) != expected)
-        {
-            throw new FederationException(FederationErrorCode.IntegrityError,
-                "The selected Registry root did not report the expected identity.");
-        }
-    }
+    internal void CheckIdentity(string? expected) => FederationSyntax.CheckRegistryIdentity(RegistryUri, expected);
     /// <summary>Binding-specific resolved revision evidence, or no pin.</summary>
     public string? Revision { get; }
     /// <summary>Whether the binding guarantees immutable revision reads.</summary>

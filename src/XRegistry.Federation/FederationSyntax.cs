@@ -5,6 +5,15 @@ namespace XRegistry.Federation;
 
 internal static class FederationSyntax
 {
+    internal static void CheckRegistryIdentity(string? reported, string? expected)
+    {
+        if (expected is not null && RegistryIdentity(reported) != expected)
+        {
+            throw new FederationException(FederationErrorCode.IntegrityError,
+                "The selected Registry root did not report the expected identity.");
+        }
+    }
+
     internal static string? RegistryIdentity(string? value)
     {
         if (value is not null && (value.Contains('#') || !UriSyntax.IsReference(value, out var absolute) || !absolute))

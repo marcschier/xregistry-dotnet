@@ -161593,11 +161593,17 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): MQTT validates page origins and can require producer provenance. The generic source writer writes each member from the same read context; heterogeneous producer origins and root identity acquisition need separate evidence. Open check: Exercise an actual mixed-source page, expected root identity and catalog provenance across pages without re-resolution."
+        "note": "ReadRegistryRootAsync checks the selected topic base's root assertion separately from origins and preserves failed reads. The independent producer serves mixed origins and paged results with distinct member identities, revisions and catalog selections. ProducerResolved checks each page without resolving the advertised suppliers. The source-backed host serves complete mixed collections, not paged producer views."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadSourceTests.ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer",
+          "MqttShortReadSourceTests.MixedProducerMembersRetainTheirOwnSelectedPathsPinsAndDisclosure",
+          "MqttShortReadSourceTests.BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure",
+          "MqttShortReadSourceTests.ProducerOwnedShortCollectionTraversesAnAuthenticatedBrokerWithoutReResolution",
+          "MqttNativeCollectionReplyTests.NativePageOriginsDescribeExactlyTheReturnedSubset"
+        ],
         "nativeEvidence": []
       }
     },

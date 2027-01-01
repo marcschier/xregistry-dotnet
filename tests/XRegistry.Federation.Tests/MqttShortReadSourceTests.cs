@@ -224,7 +224,30 @@ public class MqttShortReadSourceTests
             var entity = await Read("""{"operation":"entity","target":"/sets/test/things/pump"}""");
             await Assert.That(entity.GetProperty("value").GetProperty("xid").GetString()).IsEqualTo("/sets/test/things/pump");
             await Assert.That(entity.GetProperty("value").GetProperty("self").GetString()).IsEqualTo("#");
-            var collection = await Read("""{"operation":"collection","target":"/sets/test/things"}""");
+            var suppliers = new Dictionary<string, MqttCatalogOriginExpectation>(StringComparer.Ordinal);
+            foreach (var id in new[] { "pump", "valve" })
+            {
+                var advertisement = CatalogDescription.Parse(Encoding.UTF8.GetBytes($$$"""
+                    {"federationprofiles":[{"binding":"http","endpoint":"https://{{{id}}}.example/"}]}
+                    """)).Select(new(["http"]));
+                suppliers.Add(id, MqttCatalogOriginExpectation.ForCatalog(
+                    "/categories/public/registries/" + id + "/versions/v2", advertisement));
+            }
+            var checkedMembers = new List<string>();
+            var producer = new MqttRegistryReader(new Uri(address), "qualification/deployment/request",
+                "qualification/deployment/reply", credentials: new("xregsender", Encoding.UTF8.GetBytes(Setting("SENDER_PASSWORD"))))
+            {
+                ProducerResolved = true,
+                ExpectedRegistryUri = (_, member) => member is null ? null : "urn:plant:" + member,
+                CatalogOriginExpectation = (_, member) =>
+                {
+                    if (member is null) { return MqttCatalogOriginExpectation.NoCatalog; }
+                    checkedMembers.Add(member);
+                    return suppliers[member];
+                }
+            };
+            var collection = (await producer.ReadAsync(RegistryJson.Parse(
+                """{"operation":"collection","target":"/sets/test/things"}"""), trustRoot, token)).Result;
             await Assert.That(collection.GetProperty("value").EnumerateObject().Select(member => member.Name)
                 .Order(StringComparer.Ordinal).SequenceEqual(["pump", "valve"])).IsTrue();
             foreach (var member in collection.GetProperty("value").EnumerateObject())
@@ -232,7 +255,8 @@ public class MqttShortReadSourceTests
                 await Assert.That(member.Value.GetProperty("xid").GetString()).IsEqualTo("/sets/test/things/" + member.Name);
                 var memberOrigin = collection.GetProperty("memberorigins").GetProperty(member.Name);
                 await Assert.That(memberOrigin.GetProperty("selectedxid").GetString()).IsEqualTo("/sets/upstream/things/" + member.Name);
-                await Assert.That(memberOrigin.GetProperty("revision").GetString()).IsEqualTo("independent-1");
+                await Assert.That(memberOrigin.GetProperty("revision").GetString()).IsEqualTo(member.Name + "-pin");
+                await Assert.That(memberOrigin.GetProperty("source").GetString()).IsEqualTo("supplier-" + member.Name);
             }
             var version = RegistryPath.Parse("/sets/test/things/pump/versions/1");
             var outcome = await client.ReadDocumentAsync(version, (_, reply, _) =>
@@ -246,8 +270,13 @@ public class MqttShortReadSourceTests
             await Assert.That(outcome.Document!.CopyBytes().SequenceEqual(new byte[] { 0, 0xff, 0x0d, 0x0a })).IsTrue();
             await Assert.That(outcome.Document.ContentType).IsEqualTo("application/octet-stream");
 
-            var nativeRoot = await ReadNative("""{"operation":"read","target":"/"}""");
+            ValueTask<MqttRegistryReadOutcome> ReadRoot() => producer.ReadRegistryRootAsync("urn:plant:View", trustRoot, token);
+            var nativeRoot = await ReadRoot();
             await Assert.That(nativeRoot.Result.GetProperty("value").GetProperty("registryid").GetString()).IsEqualTo("python-registry");
+            await Check.Error(async () => await ReadRoot(), FederationErrorCode.IntegrityError);
+            await Check.Error(async () => await ReadRoot(), FederationErrorCode.IntegrityError);
+            await Check.Error(async () => await ReadRoot(), FederationErrorCode.InvalidPackage);
+            await Assert.That((await ReadRoot()).Error.GetProperty("code").GetString()).IsEqualTo("forbidden");
             var nativeModel = await ReadNative("""{"operation":"read","target":"/","surface":"model"}""");
             await Assert.That(nativeModel.Result.GetProperty("value").GetRawText())
                 .IsEqualTo(modelReply.GetProperty("value").GetRawText());
@@ -262,24 +291,22 @@ public class MqttShortReadSourceTests
             var initial = RegistryJson.Parse("""
                 {"operation":"read","target":"/sets/test/things","flags":{"doc":true},"page":{"limit":1}}
                 """);
-            var first = await ReadPage(initial);
+            checkedMembers.Clear();
+            await using var pages = producer.ReadNativePagesAsync(initial, trustRoot, cancellationToken: token).GetAsyncEnumerator();
+            await Assert.That(await pages.MoveNextAsync()).IsTrue();
+            var first = pages.Current.Result;
             await Assert.That(first.GetProperty("order")[0].GetString()).IsEqualTo("valve");
             var nextCursor = first.GetProperty("page").GetProperty("links").EnumerateArray()
                 .Single(link => link.GetProperty("rel").ValueEquals("next")).GetProperty("cursor").GetString()!;
-            var continuation = RegistryJson.Create(writer =>
-            {
-                writer.WriteStartObject();
-                writer.WriteString("operation", "read");
-                writer.WriteString("target", "/sets/test/things");
-                writer.WriteStartObject("flags");
-                writer.WriteBoolean("doc", true);
-                writer.WriteEndObject();
-                writer.WriteStartObject("page");
-                writer.WriteString("cursor", nextCursor);
-                writer.WriteEndObject();
-                writer.WriteEndObject();
-            });
-            var last = await ReadPage(continuation, initial);
+            await Assert.That(nextCursor).IsEqualTo("python+page/2==");
+            await Assert.That(await pages.MoveNextAsync()).IsTrue();
+            var last = pages.Current.Result;
+            await Assert.That(await pages.MoveNextAsync()).IsFalse();
+            await Assert.That(checkedMembers.SequenceEqual(["valve", "pump"], StringComparer.Ordinal)).IsTrue();
+            await Assert.That(first.GetProperty("memberorigins").GetProperty("valve").GetProperty("revision").GetString())
+                .IsEqualTo("valve-pin");
+            await Assert.That(last.GetProperty("memberorigins").GetProperty("pump").GetProperty("revision").GetString())
+                .IsEqualTo("pump-pin");
             await Assert.That(last.GetProperty("order")[0].GetString()).IsEqualTo("pump");
             await Assert.That(last.GetProperty("value").GetProperty("pump").GetProperty("xid").GetString()).IsEqualTo("/sets/test/things/pump");
             await Assert.That(last.GetProperty("memberorigins").GetProperty("pump").GetProperty("selectedxid").GetString())
@@ -384,14 +411,6 @@ public class MqttShortReadSourceTests
                 await Assert.That(reply.Status).IsEqualTo("200");
                 await Assert.That(reply.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
                 return reply;
-            }
-
-            async Task<JsonElement> ReadPage(RegistryJson request, RegistryJson? original = null)
-            {
-                var reply = await client.ReadNativeCollectionAsync(request, original, trustRoot: trustRoot, cancellationToken: token);
-                await Assert.That(reply.Status).IsEqualTo("200");
-                await Assert.That(reply.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
-                return reply.Result;
             }
 
             async Task<MqttVersionMetadataMutationOutcome> Mutate(string request)

@@ -107,6 +107,24 @@ public sealed class MqttRegistryReader
         CancellationToken cancellationToken = default) =>
         ReadCoreAsync(request, null, trustRoot, cancellationToken);
 
+    /// <summary>Reads the selected Registry root and checks its registryuri against an independent expectation.</summary>
+    /// <remarks>Returns failed reads unchanged. A matching assertion does not authenticate the source or pin a revision.</remarks>
+    public async ValueTask<MqttRegistryReadOutcome> ReadRegistryRootAsync(string expectedRegistryUri,
+        X509Certificate2? trustRoot = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedRegistryUri);
+        cancellationToken.ThrowIfCancellationRequested();
+        _ = FederationSyntax.RegistryIdentity(expectedRegistryUri);
+        var result = await ReadNativeAsync(RegistryJson.Parse("""{"operation":"read","target":"/"}"""),
+            trustRoot: trustRoot, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (result.Result.ValueKind == JsonValueKind.Object)
+        {
+            var root = result.Result.GetProperty("value");
+            FederationSyntax.CheckRegistryIdentity(FederationSyntax.RegistryIdentity(root), expectedRegistryUri);
+        }
+        return result;
+    }
+
     /// <summary>Follows one native read URI only when exactly one caller-authorized Registry matches.</summary>
     /// <remarks>Only supply readers, model evidence and a trust root authorized for this operation.
     /// The URI cannot introduce a broker, topic base or credentials. No returned link is followed automatically.</remarks>

@@ -221,9 +221,16 @@ verified serving-side evidence establishes a catalog selection (or its
 absence). The reader checks reported result and member origins against that
 evidence. It does not use opaque labels as identity and still permits
 omitted native origins.
+Use `ReadRegistryRootAsync(expectedRegistryUri)` to check the selected
+Registry at `<topicbase>/read/`. Check the returned status and application
+error before using the result. The reader compares the root's `registryuri`
+exactly, not the origin label, `registryid` or broker address. A malformed
+identity yields `invalid_package`; an absent or different identity yields
+`integrity_error`. A match neither authenticates the peer nor pins later reads.
+
 Set `ProducerResolved` to require result and collection member origins on
-reads. `ExpectedRegistryUri` checks the exact identity for the result or
-member, even when the peer omitted it. The host's `discloseRegistryUri`
+reads. `ExpectedRegistryUri` separately checks the exact identity for the
+result or member origin, even when the peer omitted it. The host's `discloseRegistryUri`
 policy can suppress the identity in source-backed origins for an authorized
 Response Topic. Without a policy the host forwards the identity already
 disclosed by the source. This does not redact Core metadata or change the
@@ -697,6 +704,9 @@ Python responder covers all five short-read forms, the three native root reads,
 and a native exact-Version Document read over the same authenticated TLS
 broker. It also checks native pagination with an unchanged opaque cursor,
 ordered pages, and Collection member origins distinct from their exposed paths.
+The independent producer returns different supplier pins, identities and
+catalog selections for the two members. The reader checks those origins on
+both the complete collection and successive pages without querying suppliers.
 An exact-Version metadata update carries its epoch in the body. The responder
 rejects a second update with the stale epoch, and a read confirms the first
 update's metadata remains in place. Document replacement and readback verify
