@@ -257,6 +257,35 @@ public class OpcUaMetadataWriterTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DomainIgnoreDistinguishesDisabledOptionFromUnsupportedValue(bool enabled)
+    {
+        var fixture = new Fixture(allowCapabilityUpdates: true);
+        await fixture.WriteAsync(Group, """{"name":"original"}""");
+        await fixture.ConfigureAsync(enabled ? """{"flags":["ignore"],"ignores":["id"]}""" : """{"flags":["inline"]}""");
+        await fixture.RejectAsync(Group, """{"epoch":99,"name":"changed"}""",
+            enabled ? StatusCodes.BadInvalidArgument : StatusCodes.BadNotSupported, ignore: true);
+        await Assert.That((await fixture.ReadAsync(Group)).GetProperty("name").GetString()).IsEqualTo("original");
+        await Assert.That(await fixture.EpochAsync(Group)).IsZero();
+    }
+
+    [Test]
+    public async Task StandardChangesCannotSilentlyDropAnIgnoredEpoch()
+    {
+        var fixture = new Fixture();
+        await fixture.WriteAsync(Group, """{"name":"original"}""");
+        var generation = await fixture.GenerationAsync();
+        var result = await fixture.InvokeAsync(new OpcUaMetadataWrite(RegistryPath.Parse(Group), null, 0,
+            IgnoreDocumentEpoch: true, Changes: [new([new("name")], true)]));
+        await Assert.That(result.StatusCode).IsEqualTo(StatusCodes.BadNotSupported);
+        await Assert.That(result.Issues.Single()).IsEqualTo(result.StatusCode);
+        await Assert.That(result.Metadata).IsNull();
+        await Assert.That(await fixture.GenerationAsync()).IsEqualTo(generation);
+        await Assert.That((await fixture.ReadAsync(Group)).GetProperty("name").GetString()).IsEqualTo("original");
+    }
+
+    [Test]
     [Arguments(Group)]
     [Arguments(Note)]
     public async Task WriteChecksMethodAndExactDocumentEpochIndependently(string path)
@@ -362,11 +391,12 @@ public class OpcUaMetadataWriterTests
         internal bool DenyRead { get; set; }
         public override DateTimeOffset GetUtcNow() => Now;
 
-        internal Fixture()
+        internal Fixture(bool allowCapabilityUpdates = false)
         {
             _engine = new RegistryEngine(new()
             {
                 RegistryId = "test",
+                AllowCapabilityUpdates = allowCapabilityUpdates,
                 TimeProvider = this,
                 PublicRoot = new("https://registry.example.test"),
                 ResourceValidator = new BuiltInRegistryResourceValidator(null, null, null, enableAvroIdl: true),
@@ -387,6 +417,9 @@ public class OpcUaMetadataWriterTests
 
         internal async Task<JsonElement> ReadAsync(string path) =>
             (await _engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(path)), new(Caller))).Metadata!.RootElement;
+        internal async Task ConfigureAsync(string capabilities) =>
+            await _engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/capabilities"))
+                { Metadata = RegistryJson.Parse(capabilities) }, new(Caller));
         internal async Task<uint> EpochAsync(string path) => (await ReadAsync(path)).GetProperty("epoch").GetUInt32();
         internal async Task<int> EventsAsync() => (await _engine.ReadEventBatchesAsync(new(Caller))).Count;
         internal async Task<long> GenerationAsync()
@@ -423,7 +456,7 @@ public class OpcUaMetadataWriterTests
         private Task<OpcUaMetadataResult> InvokeAsync(string path, string json, uint expected, bool ignore, bool nested) =>
             InvokeAsync(new OpcUaMetadataWrite(RegistryPath.Parse(path), RegistryJson.Parse(json), expected, ignore, nested));
 
-        private async Task<OpcUaMetadataResult> InvokeAsync(OpcUaMetadataWrite request)
+        internal async Task<OpcUaMetadataResult> InvokeAsync(OpcUaMetadataWrite request)
         {
             OpcUaMetadataResult? observed = null;
             var encoded = await Writer.ExecuteAsync(request, Caller, result =>

@@ -149844,11 +149844,19 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "An unsupported operation option or disabled ignore flag produces Bad_NotSupported. An enabled ignore flag with an unaccepted epoch value produces Bad_InvalidArgument. The structured failure preserves the generation, event count and target. Domain collections-only checks and independent epoch guards run in the same Core transaction."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.DomainIgnoreDistinguishesDisabledOptionFromUnsupportedValue",
+          "OpcUaMetadataWriterTests.StandardChangesCannotSilentlyDropAnIgnoredEpoch",
+          "OpcUaMetadataWriterTests.InitialHierarchyRequiresCompleteMetadataAndPublishesAllRolesTogether",
+          "OpcUaMetadataWriterTests.EmptyVersionsMapInResourceDoesNotMeanEmptyCollectionPost",
+          "OpcUaMetadataWriterTests.NestedWritesTouchTheOwnerOnceOnlyForMembershipAndRejectOwnerEdits",
+          "OpcUaMetadataWriterTests.AnOverflowingSiblingRejectsTheEntireWriteWithoutUndoingEarlierCommits",
+          "OpcUaMetadataWriterTests.WriteChecksMethodAndExactDocumentEpochIndependently"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149953,11 +149961,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Writer issues individual Calls without an arbitrary options map. No Core collection-delete adapter or equivalent ignore mapping located. Open check: Show explicit refusal of atomic collection delete and non-equivalent ignore requests, or implement documented atomic/domain mappings."
+        "note": "Standard Write and Call have no Core ignore argument. The explicit domain metadata operation can request ignore=epoch for replacements, never by dropping a field from ordered changes, and preserves ExpectedEpoch. The generic writer rejects atomic collection deletes before resolving or invoking any child."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.CoreDeleteDispatchesOnlyOneResolvedEntityAndNeverEmulatesACollection",
+          "OpcUaRegistryReaderTests.PropertyWriteUsesTheDeclaredBuiltInType",
+          "OpcUaMetadataWriterTests.WriteChecksMethodAndExactDocumentEpochIndependently",
+          "OpcUaMetadataWriterTests.StandardChangesCannotSilentlyDropAnIgnoredEpoch",
+          "OpcUaMetadataWriterTests.DomainIgnoreDistinguishesDisabledOptionFromUnsupportedValue"
+        ],
         "nativeEvidence": []
       }
     },

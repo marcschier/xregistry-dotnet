@@ -75,13 +75,17 @@ public sealed class OpcUaMetadataWriter
         if (caller is null) { return Encode(encode, Failure(StatusCodes.BadUserAccessDenied)); }
         var path = request.Target;
         var changes = request.Changes;
+        if (changes is not null && request.IgnoreDocumentEpoch)
+        {
+            return Encode(encode, Failure(StatusCodes.BadNotSupported));
+        }
         if (path is null || path.HasView ||
             (request.CollectionsOnly ? path.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group or RegistryPathKind.VersionCollection) :
                 path.Kind is not (RegistryPathKind.Group or RegistryPathKind.Resource or RegistryPathKind.Version or RegistryPathKind.Meta)) ||
             path.Kind == RegistryPathKind.Meta && changes is not { Count: > 0 } ||
             path.Kind == RegistryPathKind.VersionCollection && request.ExpectedEpoch != 0 ||
             (changes is null ? request.Metadata?.RootElement.ValueKind != JsonValueKind.Object :
-                request.Metadata is not null || request.CollectionsOnly || request.IgnoreDocumentEpoch))
+                request.Metadata is not null || request.CollectionsOnly))
         {
             return Encode(encode, Failure(StatusCodes.BadInvalidArgument));
         }
@@ -135,7 +139,7 @@ public sealed class OpcUaMetadataWriter
                 "invalid_state" or "mismatched_epoch" => StatusCodes.BadInvalidState,
                 "not_found" => StatusCodes.BadNodeIdUnknown,
                 "epoch_overflow" or "timestamp_range" => StatusCodes.BadOutOfRange,
-                "unsupported_operation" or "action_not_supported" or "bad_ignore" => StatusCodes.BadNotSupported,
+                "unsupported_operation" or "action_not_supported" => StatusCodes.BadNotSupported,
                 "server_busy" or "operation_limit" => StatusCodes.BadResourceUnavailable,
                 _ => StatusCodes.BadInvalidArgument
             }));

@@ -1186,6 +1186,15 @@ request validates and commits all its changes, counters and events together.
 Separate Calls are independent. The same UTC precision limits apply as for
 `OpcUaRegistryLayout`. The host must refresh its AddressSpace after commit.
 
+Standard Property Writes and Calls do not carry a Core option map.
+Use a domain Method that accepts `IgnoreDocumentEpoch` for a replacement;
+do not drop an attribute when omission would reset its value. A disabled
+`ignore` flag returns `Bad_NotSupported`. If `ignore` is enabled but
+`epoch` is not an allowed value, the result is `Bad_InvalidArgument`.
+Neither failure changes the target. Ordered changes reject the option
+with `Bad_NotSupported`,
+and no `ignore` setting suppresses the Method's `ExpectedEpoch` check.
+
 To enable label changes, bind `OpcUaEntityMethodHandler` to the `Labels`
 or `MetaLabels` container NodeId and its `AddAttribute` and `RemoveAttribute`
 Methods. For delegated labels pass the logical Resource path; for `MetaLabels`
