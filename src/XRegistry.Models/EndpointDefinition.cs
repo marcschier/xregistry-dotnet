@@ -819,7 +819,35 @@ public sealed class EndpointDefinition
     /// Does not fetch SDP.
     /// </remarks>
     public IReadOnlyList<MediaRtpPayloadMapping> ReadPublicRtpSessionDescription(string description,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ReadRtpMappings(description, MediaRtpSessionDescription.Mode.Rtp, cancellationToken);
+
+    /// <summary>Checks a public RTP/2 description for native SRTP and SRTCP setup under an independent key agreement.</summary>
+    /// <remarks>Only RTP/SAVP and RTP/SAVPF are accepted for enabled sections. The caller must authorize
+    /// every media and control destination and confirm out-of-band key provisioning for the entire session.
+    /// No keys are read from the description and no packet protection or network I/O is performed here.</remarks>
+    public IReadOnlyList<MediaRtpPayloadMapping> AuthorizeProtectedRtpSession(string description,
+        Func<IReadOnlyList<MediaRtpPayloadMapping>, bool> authorizeSetup, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(authorizeSetup);
+        var mappings = ReadRtpMappings(description, MediaRtpSessionDescription.Mode.Srtp, cancellationToken);
+        var producer = MediaEndpointSemantics.IsProducer(Resolved.RootElement);
+        var active = mappings.Where(mapping => producer ? mapping.CanReceive : mapping.CanSend).ToArray();
+        if (active.Length == 0)
+        {
+            throw Error("unsupported_operation", "/protocoloptions/sessiondescription",
+                "The protected RTP session has no active mapping for this direction.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var selected = Array.AsReadOnly(active);
+        var authorized = authorizeSetup(selected);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!authorized) { throw new UnauthorizedAccessException("The protected RTP session setup is not authorized."); }
+        return selected;
+    }
+
+    private IReadOnlyList<MediaRtpPayloadMapping> ReadRtpMappings(string description, MediaRtpSessionDescription.Mode mode,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(description);
         RequireRtpDescriptionProtocol();
@@ -828,7 +856,7 @@ public sealed class EndpointDefinition
             producer ? GetProtocolOption("streamformat").GetString() : null,
             producer ? GetProtocolOption("videocodec").GetString() : null,
             producer ? GetProtocolOption("audiocodec").GetString() : null,
-            MediaRtpSessionDescription.Mode.Rtp, cancellationToken);
+            mode, cancellationToken);
     }
 
     /// <summary>Prepares a GET for the advertised public RTP session description.</summary>

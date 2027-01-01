@@ -62908,11 +62908,16 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Public SDP rejects key and inline crypto fields; clear helpers refuse secure mappings and WebRTC requires DTLS-SRTP. Protected transport and key provisioning for native RTP/SRTCP, SRT and RIST are not established by those checks. Open check: Verify authorized key provisioning and no downgrade with independent protected peers for each supported native transport."
+        "note": "RTP/2 secure admission checks every enabled profile and requires an independent host agreement for active media and control destinations. Public descriptions reject keying material. The native pylibsrtp peer provisions separate ephemeral directional keys after admission, protects both media and return RTCP and verifies the recovered bytes. Native SRT and RIST policy is tracked separately in the transport security clause."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.ProtectedRtpChecksEverySectionBeforeKeyProvisioning",
+          "MediaEndpointDefinitionTests.RtpDescriptionRequiresMediaScopedDynamicMappingsAndNoInlineKeying",
+          "MediaEndpointDefinitionTests.MpegTsRtpWritesTheAdvertisedPayloadTypeAndWholePackets",
+          "MediaSignalingHttpTests.NativePeerProtectsMediaAndControlOnlyAfterOutOfBandAdmission"
+        ],
         "nativeEvidence": []
       }
     },
@@ -63443,11 +63448,16 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Public SDP rejects key and inline crypto fields; clear helpers refuse secure mappings and WebRTC requires DTLS-SRTP. Protected transport and key provisioning for native RTP/SRTCP, SRT and RIST are not established by those checks. Open check: Verify authorized key provisioning and no downgrade with independent protected peers for each supported native transport."
+        "note": "WebRTC offer and answer checks reject enabled clear RTP sections. The independent WHIP-to-WHEP fixture verifies protected video and RTCP feedback on both legs. Native SRTP admission refuses clear fallback. Verify native SRT and RIST protection independently before accepting this broader clause."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MediaEndpointDefinitionTests.WhipRejectsAnEnabledClearOfferSectionEvenWhenTheAnswerDropsIt",
+          "MediaEndpointDefinitionTests.WhipAnswerChecksReceivingCodecAndProtectedRtp",
+          "MediaSignalingHttpTests.SignalsAnIndependentWebRtcPeerThatReceivesVideo",
+          "MediaSignalingHttpTests.NativePeerProtectsMediaAndControlOnlyAfterOutOfBandAdmission"
+        ],
         "nativeEvidence": []
       }
     },

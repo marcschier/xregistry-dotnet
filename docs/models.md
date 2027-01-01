@@ -690,7 +690,7 @@ applying wildcard feedback to that payload, and the same media-level
 `ptime`, `maxptime`, and `framerate` attributes.
 The reader does not infer an RTCP endpoint or treat a multiplexing
 advertisement as a negotiated result. It rejects
-SDP key and inline crypto fields and requires
+SDP key, key-management and inline crypto fields and requires
 each dynamic payload type to have a mapping in its own media section.
 For producers, it checks that a receiving media section maps each
 required codec or the MPEG-TS carriage. An unknown elementary RTP codec
@@ -701,6 +701,18 @@ RTP clock rates for H.264, Opus and MPEG-TS, Opus's channel signaling, and
 the syntax of H.264 `packetization-mode` and `profile-level-id`. It does
 not fetch SDP, verify encoder agreement or MPEG-TS elementary streams,
 interpret extension codecs, or negotiate a session.
+
+For a native `RTP/2` session requiring SRTP, use
+`AuthorizeProtectedRtpSession`. Every enabled section must use `RTP/SAVP`
+or `RTP/SAVPF`. A clear alternative or unknown active payload fails before
+the policy runs. The policy must approve the complete set of applicable
+mappings, including RTP and RTCP destinations and an independent key
+management agreement. Provision session keys through that agreement, never
+through public metadata. A denial is terminal; do not retry with clear RTP.
+The native transport owns packet protection. The `pylibsrtp` fixture
+uses separate ephemeral send and return keys to protect media and a compound
+receiver report over a multiplexed loopback socket. It checks the recovered
+bytes for both profiles. WebRTC uses its own DTLS-SRTP negotiation instead.
 
 `WriteAacRtpPacket` sends no network traffic. It writes one raw AAC-LC
 access unit per clear RTP packet using the receiver's dynamic payload type.

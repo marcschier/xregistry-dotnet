@@ -2578,6 +2578,45 @@ public class MediaEndpointDefinitionTests
     }
 
     [Test]
+    [Arguments("m=video 5008 RTP/AVP 96\r\na=rtpmap:96 H264/90000", "SRTP profile")]
+    [Arguments("m=audio 5008 RTP/SAVP 19", "unknown")]
+    [Arguments("a=key-mgmt:mikey fixture", "inline crypto")]
+    [Arguments("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:fixture", "inline crypto")]
+    public async Task ProtectedRtpChecksEverySectionBeforeKeyProvisioning(string extra, string expected)
+    {
+        var endpoint = EndpointDefinition.MaterializeMedia(ValidEndpoint("RTP/2", "consumer"));
+        var description = "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=Studio\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\n" +
+            "m=audio 5004 RTP/SAVP 0\r\na=sendonly\r\na=rtcp:5005 IN IP4 192.0.2.2\r\n";
+        var calls = 0;
+        bool Deny(IReadOnlyList<MediaRtpPayloadMapping> mappings)
+        {
+            calls++;
+            return mappings.Single().Rtcp?.Connection?.Host != "192.0.2.2";
+        }
+        var invalid = await Assert.That(() => endpoint.AuthorizeProtectedRtpSession(description + extra + "\r\n", Deny))
+            .Throws<RegistryException>();
+        await Assert.That(invalid!.Diagnostic.Message).Contains(expected);
+        await Assert.That(calls).IsZero();
+        await Assert.That(() => endpoint.AuthorizeProtectedRtpSession(description, Deny)).Throws<UnauthorizedAccessException>();
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task WhipRejectsAnEnabledClearOfferSectionEvenWhenTheAnswerDropsIt()
+    {
+        var producer = EndpointDefinition.MaterializeMedia(Endpoint("WebRTC", "producer",
+            """{"signaling":"WHIP/RFC9725","audiocodec":"none"}"""));
+        const string header = "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=Studio\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\n" +
+            "m=video 5004 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n";
+        var session = new MediaWhipSession(new("https://media.example/session"),
+            Encoding.ASCII.GetBytes(header + "a=recvonly\r\n"), null);
+        var offer = Encoding.ASCII.GetBytes(header + "a=sendonly\r\nm=audio 5008 RTP/AVP 0\r\na=sendonly\r\n");
+        var invalid = await Assert.That(() => MediaWhipSignaling.ReadReceivingMappings(producer, session, offer))
+            .Throws<RegistryException>();
+        await Assert.That(invalid!.Diagnostic.Message).Contains("DTLS-SRTP");
+    }
+
+    [Test]
     public async Task RtpDescriptionRetainsMediaOrderEvenWhenPayloadNumbersRepeat()
     {
         var endpoint = EndpointDefinition.MaterializeMedia(ValidEndpoint("RTP/2", "consumer"));

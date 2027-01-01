@@ -84,7 +84,7 @@ internal static class MediaRtpSessionDescription
 {
     internal const int MaximumDescriptionLength = 65_536;
 
-    internal enum Mode { Rtp, WhipOffer, WhipAnswer, WhepCounterOffer, WhepAnswer, WhepPlayerOffer, WhepPlayerAnswer }
+    internal enum Mode { Rtp, Srtp, WhipOffer, WhipAnswer, WhepCounterOffer, WhepAnswer, WhepPlayerOffer, WhepPlayerAnswer }
 
     internal static void CheckAnswerMappings(IReadOnlyList<MediaRtpPayloadMapping> offer,
         IReadOnlyList<MediaRtpPayloadMapping> answer, bool offerSends, CancellationToken cancellationToken)
@@ -209,7 +209,8 @@ internal static class MediaRtpSessionDescription
             (MediaRtpPayloadMapping Mapping, HashSet<string>? WildcardFeedback, HashSet<string>? SpecificFeedback,
                 (string? PacketTime, string? MaxPacketTime, string? FrameRate) Timing)>();
         var bundleOnlyIds = new HashSet<string>(StringComparer.Ordinal);
-        var readBundle = mode != Mode.Rtp;
+        var nativeRtp = mode is Mode.Rtp or Mode.Srtp;
+        var readBundle = !nativeRtp;
         var sessionExtensionUris = new Dictionary<int, (string Uri, bool Encrypted)>();
         var mediaExtensionUris = new Dictionary<int, (string Uri, bool Encrypted)>();
         var hasSessionExtensions = false;
@@ -254,6 +255,7 @@ internal static class MediaRtpSessionDescription
             firstLine = false;
 
             if (line.StartsWith("k=", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("a=key-mgmt:", StringComparison.OrdinalIgnoreCase) ||
                 line.StartsWith("a=crypto:", StringComparison.OrdinalIgnoreCase))
             {
                 throw Invalid("A public SDP description must not contain SDP key or inline crypto fields.");
@@ -305,7 +307,7 @@ internal static class MediaRtpSessionDescription
             else if (line.StartsWith("c=", StringComparison.Ordinal))
             {
                 var connection = ParseConnection(line[2..]);
-                if (mode == Mode.Rtp) { allConnections.Add((connection.AddressType, AddressKey(connection.Host))); }
+                if (nativeRtp) { allConnections.Add((connection.AddressType, AddressKey(connection.Host))); }
                 if (hasMedia)
                 {
                     mediaConnections.Add(connection);
@@ -319,7 +321,7 @@ internal static class MediaRtpSessionDescription
                     sessionConnection = connection;
                 }
             }
-            else if (mode == Mode.Rtp && line.StartsWith("a=source-filter:", StringComparison.Ordinal))
+            else if (nativeRtp && line.StartsWith("a=source-filter:", StringComparison.Ordinal))
             {
                 (hasMedia ? mediaFilters : sessionFilters).Add(ParseSourceFilter(line[16..]));
             }
@@ -650,7 +652,7 @@ internal static class MediaRtpSessionDescription
             }
             if (isAnswer && enabled && bundleTag is not null) { requiredBundleMuxTags.Add(bundleTag); }
             if (isAnswer && mediaPort != 0 && mid is not null && rtcpMux) { activeMuxMids.Add(mid); }
-            if (enabled && (bundleTag is not null || rtcpMux && (rtcpMuxOnly || isAnswer || mode == Mode.Rtp)) &&
+            if (enabled && (bundleTag is not null || rtcpMux && (rtcpMuxOnly || isAnswer || nativeRtp)) &&
                 advertised.Any(static payloadType => !MediaRtcp.IsMultiplexableRtpPayloadType(payloadType)))
             {
                 throw Invalid("Multiplexed RTP and RTCP cannot use RTP payload types 64 through 95.");
@@ -685,7 +687,11 @@ internal static class MediaRtpSessionDescription
                         : "The WHEP player offer must use recvonly or sendrecv for enabled RTP media.");
                 }
             }
-            if (enabled && mode is not (Mode.Rtp or Mode.WhipOffer) &&
+            if (enabled && mode == Mode.Srtp && profile is not ("RTP/SAVP" or "RTP/SAVPF"))
+            {
+                throw Invalid("Every enabled media section requires an SRTP profile for this session.");
+            }
+            if (enabled && !nativeRtp &&
                 profile is not ("UDP/TLS/RTP/SAVP" or "UDP/TLS/RTP/SAVPF" or "TCP/DTLS/RTP/SAVP" or "TCP/DTLS/RTP/SAVPF"))
             {
                 throw Invalid("Enabled WebRTC media must use a DTLS-SRTP profile.");
@@ -721,7 +727,11 @@ internal static class MediaRtpSessionDescription
                         ("audio" or "video", 33) => new("MP2T", 90_000, null),
                         _ => null
                     };
-                    if (known is not { } knownMapping) { continue; }
+                    if (known is not { } knownMapping)
+                    {
+                        if (enabled && mode == Mode.Srtp) { throw Invalid("The protected RTP payload mapping is unknown."); }
+                        continue;
+                    }
                     mapping = knownMapping;
                 }
                 var payload = new MediaRtpPayloadMapping(mediaSectionIndex, mediaKind, mediaPort, profile, canReceive, payloadType,

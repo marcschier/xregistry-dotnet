@@ -21,6 +21,91 @@ namespace XRegistry.AspNetCore.Tests;
 public sealed class MediaSignalingHttpTests
 {
     [Test]
+    [Arguments("RTP/SAVP")]
+    [Arguments("RTP/SAVPF")]
+    public async Task NativePeerProtectsMediaAndControlOnlyAfterOutOfBandAdmission(string profile)
+    {
+        var packages = Environment.GetEnvironmentVariable("XREGISTRY_TEST_AIORTC");
+        if (string.IsNullOrEmpty(packages))
+        {
+            throw new TUnit.Core.Exceptions.SkipTestException("Set XREGISTRY_TEST_AIORTC to the directory containing pylibsrtp.");
+        }
+        const string script = """
+            import base64, json, secrets, socket, sys
+            from pylibsrtp import Policy, Session
+
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+                for peer in (sender, receiver):
+                    peer.bind(("127.0.0.1", 0))
+                    peer.settimeout(5)
+                print(receiver.getsockname()[1], flush=True)
+                request = json.loads(sys.stdin.readline())
+                sender.connect(("127.0.0.1", request["port"]))
+                receiver.connect(sender.getsockname())
+                def provision():
+                    key = secrets.token_bytes(30)
+                    def session(direction):
+                        return Session(Policy(key=key, ssrc_type=direction,
+                                              srtp_profile=Policy.SRTP_PROFILE_AES128_CM_SHA1_80))
+                    return session(Policy.SSRC_ANY_OUTBOUND), session(Policy.SSRC_ANY_INBOUND)
+
+                send_media, receive_media = provision()
+                send_control, receive_control = provision()
+                rtp = base64.b64decode(request["media"])
+                rtcp = base64.b64decode(request["control"])
+                sender.send(send_media.protect(rtp))
+                protected_media = receiver.recv(2048)
+                receiver.send(send_control.protect_rtcp(rtcp))
+                protected_control = sender.recv(2048)
+                print(json.dumps(dict(media=base64.b64encode(receive_media.unprotect(protected_media)).decode(),
+                                      control=base64.b64encode(receive_control.unprotect_rtcp(protected_control)).decode(),
+                                      mediaSize=len(protected_media), controlSize=len(protected_control))))
+            """;
+        var start = new ProcessStartInfo("python")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, ArgumentList = { "-c", script }
+        };
+        start.Environment["PYTHONPATH"] = packages;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var peer = Process.Start(start) ?? throw new InvalidOperationException("The native RTP peer did not start.");
+        var errors = peer.StandardError.ReadToEndAsync(deadline.Token);
+        try
+        {
+            var line = await peer.StandardOutput.ReadLineAsync(deadline.Token) ?? throw new InvalidOperationException(await errors);
+            var port = ushort.Parse(line, System.Globalization.CultureInfo.InvariantCulture);
+            var producer = EndpointDefinition.MaterializeMedia(RegistryJson.Parse("""
+                {"protocol":"RTP/2","usage":["producer"],"protocoloptions":{
+                  "videocodec":"none","audiocodec":"PCMU","sessiondescription":"https://example.test/receiver.sdp"}}
+                """));
+            var description = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Studio\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
+                FormattableString.Invariant($"m=audio {port} {profile} 0\r\na=recvonly\r\na=rtcp-mux\r\na=rtcp-mux-only\r\n");
+            var selected = producer.AuthorizeProtectedRtpSession(description, mappings =>
+                mappings.Single() is { PayloadType: 0, Encoding: "PCMU", RequiresRtcpMultiplexing: true } audio &&
+                audio.Profile == profile && audio.Port == port && audio.Connections.Single().Host == "127.0.0.1", deadline.Token).Single();
+            var media = Convert.FromHexString("80000001000000A01122334480808080");
+            var control = MediaRtcp.CreateReceiverReport(0x44332211, "receiver");
+            var input = FormattableString.Invariant(
+                $$$"""{"port":{{{selected.Port}}},"media":"{{{Convert.ToBase64String(media)}}}","control":"{{{Convert.ToBase64String(control)}}}"}""");
+            await peer.StandardInput.WriteLineAsync(input.AsMemory(), deadline.Token);
+            peer.StandardInput.Close();
+            var reply = await peer.StandardOutput.ReadLineAsync(deadline.Token);
+            await peer.WaitForExitAsync(deadline.Token);
+            await Assert.That(peer.ExitCode).IsZero().Because(await errors);
+            using var result = JsonDocument.Parse(reply!);
+            await Assert.That(result.RootElement.GetProperty("mediaSize").GetInt32()).IsEqualTo(media.Length + 10);
+            await Assert.That(result.RootElement.GetProperty("controlSize").GetInt32()).IsEqualTo(control.Length + 14);
+            await Assert.That(result.RootElement.GetProperty("media").GetBytesFromBase64().SequenceEqual(media)).IsTrue();
+            await Assert.That(result.RootElement.GetProperty("control").GetBytesFromBase64().SequenceEqual(control)).IsTrue();
+        }
+        finally
+        {
+            if (!peer.HasExited) { peer.Kill(); }
+            await peer.WaitForExitAsync();
+        }
+    }
+
+    [Test]
     [Arguments("whip", false)]
     [Arguments("whep", false)]
     [Arguments("whep-counter", false)]
