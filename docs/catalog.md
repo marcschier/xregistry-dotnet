@@ -1164,9 +1164,15 @@ get-or-create, delete and attribute Methods; and replaces model-declared
 Resource documents through FileTransfer. It supports both entity `Labels` and
 Resource Meta `MetaLabels`. Document writes are bounded, start at position
 zero, erase the prior contents and always attempt to close an opened handle.
+`DeleteByPathAsync` resolves a Group, logical Resource or exact Version
+through the mapped collection folders and calls `DeleteAsync` once.
+The standard mapping has no atomic collection delete. Collection paths
+fail with `UnsupportedOperation` before Browse or Call; separate child
+deletes are independent commits.
 `DeleteAsync` always sends the required UInt32 `ExpectedEpoch` argument.
-Omitting the optional .NET precondition sends `0`, as does an explicit zero;
-neither form omits the UA Method argument. Nonzero values are sent unchanged.
+Omitting the optional .NET precondition sends `0`. An explicit zero
+requires an exact comparison that the native Method cannot express, so
+the writer rejects it without dispatch. Nonzero values are sent unchanged.
 Projected label keys must be nonempty, fit 512 Unicode scalar values and
 contain no C0 or C1 controls. Empty string values are allowed. Typed
 extensions do not become string labels. Label and Meta label Methods also

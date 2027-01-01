@@ -147,6 +147,56 @@ public sealed class OpcUaRegistryWriter
         }
     }
 
+    /// <summary>Resolves one Core entity path and calls its Delete Method. The standard mapping
+    /// cannot implement an atomic collection delete using independent child Calls.</summary>
+    public async ValueTask DeleteByPathAsync(NodeId registry, OpcUaRegistryTypeMap types, RegistryPath path,
+        uint? expectedEpoch = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(types);
+        ArgumentNullException.ThrowIfNull(path);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (path.HasView || path.Kind is not (RegistryPathKind.Group or RegistryPathKind.Resource or RegistryPathKind.Version))
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "The native Delete Method targets one entity, not a collection, view or administrative path.");
+        }
+        if (!types.GroupTypes.TryGetValue(path.GroupType!, out var groupType))
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "The selected Group collection has no OPC UA mapping.");
+        }
+        var identity = session.SessionIdentity;
+        var group = await reader.ResolveGroupNodeAsync(registry, path.GroupType!, path.GroupId!.Value,
+            groupType, types.GroupCollectionType, cancellationToken).ConfigureAwait(false);
+        var entity = group;
+        if (path.ResourceType is { } collection)
+        {
+            var groupXid = RegistryPath.ForGroup(path.GroupType!, path.GroupId).ToXid();
+            var binding = types.RequireResource(path.GroupType!, collection,
+                reader.RequireResourceDefinition(groupXid, collection));
+            if (binding.IsMetadataOnly && path.VersionId is not null)
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                    "A metadata-only Resource has no independently deletable Version Object.");
+            }
+            var folder = await reader.ResolveResourceCollectionNodeAsync(group, groupXid, collection,
+                types.ResourceCollectionType, cancellationToken).ConfigureAwait(false);
+            entity = binding.IsMetadataOnly
+                ? await reader.ResolveMetadataResourceNodeAsync(folder, groupXid, collection,
+                    path.ResourceId!.Value, binding.ResourceType, cancellationToken).ConfigureAwait(false)
+                : await reader.ResolveResourceNodeAsync(folder, groupXid, collection, path.ResourceId!.Value,
+                    binding.ResourceType, path.VersionId?.Value, binding.ResourceVersionsType, cancellationToken)
+                    .ConfigureAwait(false);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (session.SessionIdentity != identity)
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The OPC UA Session changed while resolving the Delete target.");
+        }
+        await DeleteAsync(entity, expectedEpoch, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Deletes a Group, Resource, or Version. Omit the epoch for an unguarded delete.</summary>
     public ValueTask DeleteAsync(NodeId entity, uint? expectedEpoch = null,
         CancellationToken cancellationToken = default)

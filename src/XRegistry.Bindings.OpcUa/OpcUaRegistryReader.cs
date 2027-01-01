@@ -2986,7 +2986,7 @@ public sealed class OpcUaRegistryReader
                 $"The Registry Model has no group collection '{groupCollection}'.");
     }
 
-    private RegistryResourceDefinition RequireResourceDefinition(string groupXid, string resourceCollection)
+    internal RegistryResourceDefinition RequireResourceDefinition(string groupXid, string resourceCollection)
     {
         var model = registryModel ?? throw new FederationException(FederationErrorCode.UnsupportedOperation,
             "The Registry Model must be read and compiled before collection operations.");

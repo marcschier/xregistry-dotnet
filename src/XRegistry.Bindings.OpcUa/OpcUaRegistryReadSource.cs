@@ -103,6 +103,24 @@ public sealed class OpcUaRegistryTypeMap
     public IReadOnlyDictionary<string, NodeId> GroupTypes { get; }
     /// <summary>The Resource type mapping by Group and Resource collection names.</summary>
     public IReadOnlyDictionary<(string GroupCollection, string ResourceCollection), OpcUaResourceTypeBinding> ResourceTypes { get; }
+
+    internal OpcUaResourceTypeBinding RequireResource(string groupCollection, string resourceCollection,
+        RegistryResourceDefinition definition)
+    {
+        if (!ResourceTypes.TryGetValue((groupCollection, resourceCollection), out var binding))
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                $"No OPC UA ResourceType mapping was supplied for '{groupCollection}/{resourceCollection}'.");
+        }
+        if (binding.IsMetadataOnly != !definition.HasDocument ||
+            binding.IsMetadataOnly && definition.MaxVersions != 1)
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "The OPC UA ResourceType mapping does not match the model's document and Version contract.");
+        }
+        return binding;
+    }
+
     /// <summary>The AttributesType used by Labels and MetaLabels Objects.</summary>
     public NodeId AttributesType { get; }
     /// <summary>The GroupCollectionType used by Registry collection folders.</summary>
@@ -1906,22 +1924,8 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
                 $"The Registry Model has no resource collection '{resourceCollection}' in '{groupCollection}'.");
     }
 
-    private OpcUaResourceTypeBinding ResourceType(string groupCollection, string resourceCollection)
-    {
-        var definition = ResourceDefinition(groupCollection, resourceCollection);
-        if (!_types.ResourceTypes.TryGetValue((groupCollection, resourceCollection), out var binding))
-        {
-            throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                $"No OPC UA ResourceType mapping was supplied for '{groupCollection}/{resourceCollection}'.");
-        }
-        if (binding.IsMetadataOnly != !definition.HasDocument ||
-            binding.IsMetadataOnly && definition.MaxVersions != 1)
-        {
-            throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                "The OPC UA ResourceType mapping does not match the model's document and Version contract.");
-        }
-        return binding;
-    }
+    private OpcUaResourceTypeBinding ResourceType(string groupCollection, string resourceCollection) =>
+        _types.RequireResource(groupCollection, resourceCollection, ResourceDefinition(groupCollection, resourceCollection));
 
     private static void ValidateEntityPath(string[] parts)
     {

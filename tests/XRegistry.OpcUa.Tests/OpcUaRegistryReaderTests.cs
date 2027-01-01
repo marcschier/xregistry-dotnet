@@ -12431,6 +12431,69 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments("/teams")]
+    [Arguments("/teams/team-a/schemas")]
+    [Arguments("/teams/team-a/schemas/schema-a/versions")]
+    [Arguments("/teams/team-a/schemas/schema-a/meta")]
+    [Arguments("/teams/team-a/schemas/schema-a$doc")]
+    [Arguments("/teams/team-a")]
+    [Arguments("/teams/team-a/schemas/schema-a")]
+    [Arguments("/teams/team-a/schemas/schema-a/versions/v2")]
+    [Arguments("/teams/team-a/schemas/schema-a/versions/v2", true)]
+    public async Task CoreDeleteDispatchesOnlyOneResolvedEntityAndNeverEmulatesACollection(string target,
+        bool replaceSession = false)
+    {
+        var session = new FakeSession();
+        var writer = new OpcUaRegistryWriter(await ModelReader(session));
+        var types = new OpcUaRegistryTypeMap(
+            new Dictionary<string, NodeId>(StringComparer.Ordinal) { ["teams"] = GroupType },
+            new Dictionary<(string, string), OpcUaResourceTypeBinding>
+            {
+                [("teams", "schemas")] = new(ResourceType, ResourceVersionsType)
+            }, AttributesType, GroupCollectionType, ResourceCollectionType);
+        session.CollectionTypes = types;
+        session.BrowsePages[File] = new([new([TypedObjectRef("team-a", GroupNode, GroupType)])]);
+        ConfigureResourceAddressSpace(session);
+        AddSecondVersion(session);
+        var before = session.BrowsedNodes.Count;
+        var path = RegistryPath.Parse(target);
+        var expected = target switch
+        {
+            "/teams/team-a" => GroupNode,
+            "/teams/team-a/schemas/schema-a" => LogicalResourceNode,
+            "/teams/team-a/schemas/schema-a/versions/v2" => new NodeId("version-v2", 1),
+            _ => NodeId.Null
+        };
+        if (expected.IsNull)
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await writer.DeleteByPathAsync(File, types, path, 7));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+            await Assert.That(session.BrowsedNodes.Count).IsEqualTo(before);
+            await Assert.That(session.MethodCalls).IsEmpty();
+            return;
+        }
+        if (replaceSession)
+        {
+            session.SessionIdentity = new NodeId("initial", 1);
+            session.BeforeBrowse = node =>
+            {
+                if (node == expected) { session.SessionIdentity = new NodeId("replacement", 1); }
+            };
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await writer.DeleteByPathAsync(File, types, path, 7));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            await Assert.That(session.MethodCalls).IsEmpty();
+            return;
+        }
+        await writer.DeleteByPathAsync(File, types, path, 7);
+        var call = session.MethodCalls.Single();
+        await Assert.That(call.Target).IsEqualTo(expected);
+        await Assert.That(call.Method).IsEqualTo("Delete");
+        await Assert.That(call.Arguments.Single()).IsEqualTo(new Variant(7u));
+    }
+
+    [Test]
     public async Task ExactZeroDeleteIsNotSentAsAnUnguardedNativeCall()
     {
         var (session, writer) = await WriterForResource();

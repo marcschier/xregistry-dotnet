@@ -146596,11 +146596,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Writer issues individual Calls without an arbitrary options map. No Core collection-delete adapter or equivalent ignore mapping located. Open check: Show explicit refusal of atomic collection delete and non-equivalent ignore requests, or implement documented atomic/domain mappings."
+        "note": "No atomic collection delete mapping is advertised. DeleteByPathAsync rejects Group, Resource and Version collections before Browse or Call. A mapped single entity dispatches one Delete with the requested precondition, and a changed Session prevents dispatch. Separate native Calls are independent."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.CoreDeleteDispatchesOnlyOneResolvedEntityAndNeverEmulatesACollection",
+          "OpcUaRegistryReaderTests.ExactZeroDeleteIsNotSentAsAnUnguardedNativeCall",
+          "OpcUaRegistryReaderTests.WriterDeleteRetainsNativeEpochFailureWithoutRetry",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.WriterWritesPropertiesDeleteAndFileDocumentsOnARealServer"
+        ],
         "nativeEvidence": []
       }
     },
