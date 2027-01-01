@@ -203,6 +203,12 @@ public sealed partial class RegistryEngine
                     {
                         validate(ServerJson.Text(entity.Attributes, "createdat")!);
                         validate(ServerJson.Text(entity.Attributes, "modifiedat")!);
+                        if (_operation.IsProjectedLabelKey is { } valid && entity.Attributes["labels"] is JsonObject labels &&
+                            labels.Any(pair => !valid(pair.Key)))
+                        {
+                            throw ServerErrors.Create("invalid_attribute", entity.Key,
+                                "The label key cannot be projected as an OPC UA QualifiedName.");
+                        }
                     }
                     if ((entity.Deleted || entity.DocumentAction != RegistryDocumentAction.Preserve) &&
                         RegistryDeploymentProtection.IsRetainedDocument(_snapshot, entity.Key))

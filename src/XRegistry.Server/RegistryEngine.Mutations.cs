@@ -348,8 +348,14 @@ public sealed partial class RegistryEngine
             {
                 target = Find(key);
             }
+            else if (_operation.OpcUaLabelUpdate && path.Kind is (RegistryPathKind.Meta or RegistryPathKind.Version) &&
+                ResourceDefinition(path).HasDocument)
+            {
+                target = Find(path.Kind == RegistryPathKind.Meta ? ResourceKey(path) : key);
+            }
             else if (path.Kind == RegistryPathKind.Resource &&
-                ResourceDefinition(path) is { HasDocument: false } definition && definition.MaxVersions == 1)
+                (_operation.OpcUaLabelUpdate && ResourceDefinition(path).HasDocument ||
+                 ResourceDefinition(path) is { HasDocument: false } definition && definition.MaxVersions == 1))
             {
                 target = RetainedVersion(path);
             }
@@ -371,9 +377,13 @@ public sealed partial class RegistryEngine
                 _decodedMetadata = apply(ServerJson.Own(target!.Original, _engine.Limits.Json));
                 foreach (var field in _decodedMetadata.RootElement.EnumerateObject())
                 {
-                    if (path.Kind == RegistryPathKind.Group
-                        ? _model.Groups[path.GroupType!].Resources.ContainsKey(field.Name)
-                        : field.Name is "meta" or "versions")
+                    var invalid = path.Kind switch
+                    {
+                        _ when _operation.OpcUaLabelUpdate => field.Name != "labels",
+                        RegistryPathKind.Group => _model.Groups[path.GroupType!].Resources.ContainsKey(field.Name),
+                        _ => field.Name is "meta" or "versions"
+                    };
+                    if (invalid)
                     {
                         throw ServerErrors.Create("bad_request", key, "A change cannot address a nested entity.");
                     }

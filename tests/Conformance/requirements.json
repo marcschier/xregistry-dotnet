@@ -146794,11 +146794,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client distinguishes UInt32, DateTime, String labels, typed extensions, ExpandedNodeId and ByteString. This does not establish a typed native-document codec or preserving unknown extensions on writes. Open check: Test admitted extension round trips, exact NumberValue encoding, rejects and no string coercion on the serving side."
+        "note": "The snapshot projects String label Properties separately from typed metadata. The domain writer retains unknown structured values. Native document encoding and the full fixed Property type crosswalk still require verification."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaMetadataWriterTests.MetadataImportRejectsUnprojectableLabelsAndKeepsTypedExtensionsSeparate"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147420,14 +147423,18 @@
           "client",
           "server"
         ],
-        "note": "Both label containers enforce the 512-scalar QualifiedName boundary, C0/C1 and invalid Unicode rejection. Empty strings round-trip. Writes target the correct container with the applicable epoch. Server-side import rollback, Bad_InvalidArgument and deletion with owner still require serving evidence."
+        "note": "Client and Server check QualifiedName length, Unicode controls and key presence. Core writes also enforce Core map syntax. Invalid Methods and nested imports leave generation unchanged, while empty String values round-trip over an encrypted Session."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "OpcUaRegistryReaderTests.ProjectedLabelsUseQualifiedNameLimitsAndPreserveAnEmptyValue",
           "OpcUaRegistryReaderTests.WriterAlwaysSuppliesRequiredUInt32EpochOnDeleteAndLabelCalls",
-          "OpcUaRegistryReaderTests.PropertyWriteMapsEverySupportedScalarBuiltInType"
+          "OpcUaRegistryReaderTests.PropertyWriteMapsEverySupportedScalarBuiltInType",
+          "OpcUaDeleteMethodHandlerTests.InvalidNativeLabelKeysAndTypedValuesFailWithoutCommitting",
+          "OpcUaMetadataWriterTests.MetadataImportRejectsUnprojectableLabelsAndKeepsTypedExtensionsSeparate",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit"
         ],
         "nativeEvidence": []
       }
@@ -147458,14 +147465,18 @@
           "client",
           "server"
         ],
-        "note": "Both label containers enforce the 512-scalar QualifiedName boundary, C0/C1 and invalid Unicode rejection. Empty strings round-trip. Writes target the correct container with the applicable epoch. Server-side import rollback, Bad_InvalidArgument and deletion with owner still require serving evidence."
+        "note": "Bound AddAttribute and RemoveAttribute Methods check the owning counter before updating a String label. Failed removals cannot advance state. Deleted labels and MetaLabels do not reappear on recreation. Typed data stays outside those maps."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "OpcUaRegistryReaderTests.ProjectedLabelsUseQualifiedNameLimitsAndPreserveAnEmptyValue",
           "OpcUaRegistryReaderTests.WriterAlwaysSuppliesRequiredUInt32EpochOnDeleteAndLabelCalls",
-          "OpcUaRegistryReaderTests.PropertyWriteMapsEverySupportedScalarBuiltInType"
+          "OpcUaRegistryReaderTests.PropertyWriteMapsEverySupportedScalarBuiltInType",
+          "OpcUaDeleteMethodHandlerTests.LabelMethodsUseTheCurrentOwnerAndRejectMissingKeysAfterCheckingEpoch",
+          "OpcUaDeleteMethodHandlerTests.DelegatedLabelsFollowDefaultChangesWithoutRetargetingExactLabels",
+          "OpcUaMetadataWriterTests.MetadataImportRejectsUnprojectableLabelsAndKeepsTypedExtensionsSeparate",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit"
         ],
         "nativeEvidence": []
       }
@@ -148176,11 +148187,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Entry names supply IDs, metadata-only ResourceId must match, and reported XIDs are checked against constructed paths. A missing entity Xid can be synthesized in projection. Open check: Verify mandatory server Xid, DisplayName fallback, namespace URI and inverse traversal from an exact Version without relying on projection."
+        "note": "The Server uses the Group identifier as the qualified BrowseName, projects standard identity, UTC counters, descriptive Properties and an AttributesType Labels container. The live reader verifies namespace-one label Properties and domain values."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryReaderTests.GroupPropertiesIncludeModelledTypedExtensionAttributes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148651,11 +148666,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Meta and delegated values have separate projections, structured deprecation and label targets. The scalar writer accepts a caller-selected node and does not establish administrative policy or committed counters. Open check: Verify read-only guards, Meta deletion refusal, exact versus delegated changes, omitted mutable reset, default switch stability and correct Meta versus Version timestamp and epoch updates."
+        "note": "A logical Resource label update resolves the current default inside its transaction. An exact Version label update uses that Version directly. MetaLabels apply to the logical Meta counter and timestamp, preserving both exact Versions."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaDeleteMethodHandlerTests.LabelMethodsUseTheCurrentOwnerAndRejectMissingKeysAfterCheckingEpoch",
+          "OpcUaDeleteMethodHandlerTests.DelegatedLabelsFollowDefaultChangesWithoutRetargetingExactLabels",
+          "OpcUaRegistryReaderTests.WriterMetaAttributesTargetLogicalResource"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149128,11 +149147,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Meta and delegated values have separate projections, structured deprecation and label targets. The scalar writer accepts a caller-selected node and does not establish administrative policy or committed counters. Open check: Verify read-only guards, Meta deletion refusal, exact versus delegated changes, omitted mutable reset, default switch stability and correct Meta versus Version timestamp and epoch updates."
+        "note": "A native Delete targeting Meta returns Bad_NotSupported without deleting the Resource or its labels. MetaLabels.RemoveAttribute can still reset one entry under its own guard."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaDeleteMethodHandlerTests.DeletingMetaCannotDeleteTheLogicalResourceOrItsLabels",
+          "OpcUaDeleteMethodHandlerTests.LabelMethodsUseTheCurrentOwnerAndRejectMissingKeysAfterCheckingEpoch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149850,11 +149872,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client distinguishes UInt32, DateTime, String labels, typed extensions, ExpandedNodeId and ByteString. This does not establish a typed native-document codec or preserving unknown extensions on writes. Open check: Test admitted extension round trips, exact NumberValue encoding, rejects and no string coercion on the serving side."
+        "note": "Typed Property and label reads, import rejection, and decoded epoch checks are covered. NumberValueDataType encoding and the full declared native ABI still require independent verification."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaDeleteMethodHandlerTests.InvalidNativeLabelKeysAndTypedValuesFailWithoutCommitting",
+          "OpcUaMetadataWriterTests.WriteChecksMethodAndExactDocumentEpochIndependently"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149884,11 +149910,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client distinguishes UInt32, DateTime, String labels, typed extensions, ExpandedNodeId and ByteString. This does not establish a typed native-document codec or preserving unknown extensions on writes. Open check: Test admitted extension round trips, exact NumberValue encoding, rejects and no string coercion on the serving side."
+        "note": "Unknown wildcard object members, arrays, explicit nulls, Boolean values and exact decimals survive a label update. Neither typed label values nor unrepresentable imported keys are accepted. The host supplies the domain record codec."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.MetadataImportRejectsUnprojectableLabelsAndKeepsTypedExtensionsSeparate",
+          "OpcUaDeleteMethodHandlerTests.InvalidNativeLabelKeysAndTypedValuesFailWithoutCommitting",
+          "OpcUaMetadataWriterTests.OrderedChangesKeepExactNumbersNullsAndArrayPositionsAndAdvanceOnce"
+        ],
         "nativeEvidence": []
       }
     },

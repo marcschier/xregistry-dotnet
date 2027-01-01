@@ -113,6 +113,8 @@ public sealed record RegistryOperation
     internal RegistryDeploymentCommit? DeploymentCommit { get; init; }
     internal uint? OpcUaDeleteEpoch { get; init; }
     internal uint? OpcUaWriteEpoch { get; init; }
+    internal bool OpcUaLabelUpdate { get; init; }
+    internal Func<string, bool>? IsProjectedLabelKey { get; init; }
     internal Func<RegistryJson, RegistryJson>? ApplyNativeChanges { get; init; }
     internal Action<string>? ValidateNativeTimestamp { get; init; }
 }

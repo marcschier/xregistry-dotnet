@@ -2161,23 +2161,6 @@ public sealed class OpcUaRegistryReader
             .ConfigureAwait(false);
     }
 
-    internal static bool IsLabelKey(string? key)
-    {
-        if (string.IsNullOrEmpty(key)) { return false; }
-        var remaining = key.AsSpan();
-        var count = 0;
-        while (!remaining.IsEmpty)
-        {
-            if (++count > 512 || System.Text.Rune.DecodeFromUtf16(remaining, out var scalar, out var consumed) !=
-                System.Buffers.OperationStatus.Done || System.Text.Rune.IsControl(scalar))
-            {
-                return false;
-            }
-            remaining = remaining[consumed..];
-        }
-        return true;
-    }
-
     private async ValueTask<JsonElement?> ReadAttributeContainerAsync(NodeId entity, string containerName,
         NodeId attributesType, CancellationToken cancellationToken)
     {
@@ -2213,7 +2196,7 @@ public sealed class OpcUaRegistryReader
         foreach (var variable in variables)
         {
             var name = variable.BrowseName.Name!;
-            if (!IsLabelKey(name))
+            if (variable.BrowseName.NamespaceIndex != 1 || !OpcUaLabelKey.IsValid(name))
             {
                 throw new FederationException(FederationErrorCode.InvalidPackage,
                     $"A {containerName} Property has an invalid BrowseName.");

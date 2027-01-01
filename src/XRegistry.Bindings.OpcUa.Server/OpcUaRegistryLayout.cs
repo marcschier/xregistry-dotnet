@@ -4,11 +4,20 @@
 using System.Text;
 using System.Text.Json;
 using Opc.Ua;
+using XRegistry.Federation;
 
 namespace XRegistry.Bindings.OpcUa.Server;
 
 /// <summary>Committed values for the common read-only entity Properties.</summary>
-public sealed record OpcUaEntityRevision(uint Epoch, DateTime CreatedAt, DateTime ModifiedAt, string? Name = null);
+public sealed record OpcUaEntityRevision(uint Epoch, DateTime CreatedAt, DateTime ModifiedAt, string? Name = null)
+{
+    /// <summary>Optional Core description.</summary>
+    public string? Description { get; init; }
+    /// <summary>Optional Core documentation URI.</summary>
+    public string? Documentation { get; init; }
+    /// <summary>String labels only. An empty map projects an empty container; null omits it.</summary>
+    public IReadOnlyDictionary<string, string>? Labels { get; init; }
+}
 
 /// <summary>Builds a detached, collection-qualified AddressSpace from one effective Registry model.</summary>
 /// <remarks>Supply registered concrete subtypes of the corresponding companion types. The host binds
@@ -25,6 +34,7 @@ public sealed class OpcUaRegistryLayout
     private readonly NodeId _resourceCollectionType;
     private readonly NodeId _groupBaseType;
     private readonly NodeId _versionsBaseType;
+    private readonly NodeId _attributesType;
     private readonly Dictionary<string, BaseObjectState> _folders = new(StringComparer.Ordinal);
     private readonly HashSet<string> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (BaseObjectState Versions, NodeId Type, int Count)> _documents =
@@ -34,7 +44,7 @@ public sealed class OpcUaRegistryLayout
     public OpcUaRegistryLayout(ISystemContext context, RegistryModel model, NodeId rootId, RegistryId registryId,
         string specVersion, OpcUaEntityRevision revision, BaseObjectTypeState registryType,
         BaseObjectTypeState groupCollectionType, BaseObjectTypeState resourceCollectionType,
-        NodeId groupBaseType, NodeId versionsBaseType,
+        NodeId groupBaseType, NodeId versionsBaseType, BaseObjectTypeState attributesType,
         RegistryJson enabledCapabilities, Func<ISystemContext, string?> authorizeModel,
         Func<ISystemContext, string?> authorizeCapabilities)
     {
@@ -62,6 +72,7 @@ public sealed class OpcUaRegistryLayout
         }
         _groupBaseType = groupBaseType;
         _versionsBaseType = versionsBaseType;
+        _attributesType = Concrete(attributesType);
         _domain = rootId.NamespaceIndex;
         if (_domain == 0 || string.IsNullOrEmpty(namespaces.GetString(_domain)) ||
             !rootId.TryGetValue(out string? prefix) || string.IsNullOrEmpty(prefix) || prefix.Length > 1024)
@@ -132,7 +143,7 @@ public sealed class OpcUaRegistryLayout
         var resource = new FileState(folder);
         Entry(resource, owner, version.ResourceId!.Value, type, revision);
         Text(resource, "VersionId", version.VersionId!.Value);
-        Counters(resource, meta, "Meta");
+        RevisionProperties(resource, owner, meta, "Meta");
         Property(resource, "MetaReadonly", new Variant(readOnly), DataTypeIds.Boolean);
         var versions = Child(resource, owner + "/versions", new QualifiedName("Versions", _companion),
             ConcreteSubtype(versionsType, _versionsBaseType), ReferenceTypeIds.HasComponent);
@@ -293,13 +304,12 @@ public sealed class OpcUaRegistryLayout
 
     private void Entity(BaseObjectState entry, string xid, string id, OpcUaEntityRevision revision)
     {
-        Counters(entry, revision, "");
+        RevisionProperties(entry, xid == "/" ? "" : xid, revision, "");
         entry.DisplayName = new LocalizedText(revision.Name ?? id);
         Text(entry, "Xid", xid);
-        if (revision.Name is not null) { Text(entry, "Name", revision.Name); }
     }
 
-    private void Counters(BaseObjectState entry, OpcUaEntityRevision revision, string prefix)
+    private void RevisionProperties(BaseObjectState entry, string path, OpcUaEntityRevision revision, string prefix)
     {
         ArgumentNullException.ThrowIfNull(revision);
         if (!Representable(revision.CreatedAt) || !Representable(revision.ModifiedAt))
@@ -309,6 +319,24 @@ public sealed class OpcUaRegistryLayout
         Property(entry, prefix + "Epoch", new Variant(revision.Epoch), DataTypeIds.UInt32);
         Property(entry, prefix + "CreatedAt", Variant.From(revision.CreatedAt), DataTypeIds.DateTime);
         Property(entry, prefix + "ModifiedAt", Variant.From(revision.ModifiedAt), DataTypeIds.DateTime);
+        if (revision.Name is not null) { Text(entry, prefix + "Name", revision.Name); }
+        if (revision.Description is not null) { Text(entry, prefix + "Description", revision.Description); }
+        if (revision.Documentation is not null) { Text(entry, prefix + "Documentation", revision.Documentation); }
+        if (revision.Labels is not null)
+        {
+            var name = prefix + "Labels";
+            var container = Child(entry, path + "#" + name,
+                new QualifiedName(name, _companion), _attributesType, ReferenceTypeIds.HasComponent);
+            var index = 0;
+            foreach (var (key, value) in revision.Labels.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                if (!OpcUaLabelKey.IsValid(key) || value is null)
+                {
+                    throw new ArgumentException("Projected labels require a valid QualifiedName key and String value.", nameof(revision));
+                }
+                Property(container, key, new Variant(value), DataTypeIds.String, index++);
+            }
+        }
     }
 
     internal static bool Representable(DateTime timestamp) =>
@@ -318,11 +346,12 @@ public sealed class OpcUaRegistryLayout
     private void Text(BaseObjectState owner, string name, string value) =>
         Property(owner, name, new Variant(value), DataTypeIds.String);
 
-    private void Property(BaseObjectState owner, string name, Variant value, NodeId dataType) =>
+    private void Property(BaseObjectState owner, string name, Variant value, NodeId dataType, int? labelIndex = null) =>
         owner.AddChild(new BaseDataVariableState(owner)
         {
-            NodeId = new NodeId(owner.NodeId.IdentifierAsString + "#" + name, _domain),
-            BrowseName = new QualifiedName(name, _companion),
+            NodeId = new NodeId(owner.NodeId.IdentifierAsString + "#" +
+                (labelIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? name), _domain),
+            BrowseName = new QualifiedName(name, labelIndex.HasValue ? (ushort)1 : _companion),
             DisplayName = new LocalizedText(name),
             ReferenceTypeId = ReferenceTypeIds.HasProperty,
             TypeDefinitionId = VariableTypeIds.PropertyType,

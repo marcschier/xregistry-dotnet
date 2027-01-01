@@ -17,6 +17,36 @@ public class OpcUaMetadataWriterTests
     private const string Note = Group + "/notes/a";
 
     [Test]
+    public async Task MetadataImportRejectsUnprojectableLabelsAndKeepsTypedExtensionsSeparate()
+    {
+        var fixture = new Fixture();
+        await fixture.WriteAsync(Group, """
+            {"labels":{"k":""},"payload":{"count":1,"enabled":false},
+             "vendor":{"sequence":[null,false,12345678901234567890.123456789],"empty":{}}}
+            """);
+        var changed = await fixture.ChangeAsync(Group,
+            [new([new("labels"), new("other")], false, RegistryJson.Parse("\"text\""))]);
+        await Assert.That(changed.StatusCode).IsEqualTo(StatusCodes.Good);
+        foreach (var key in new[] { "", "control\u0080", new string('x', 513) })
+        {
+            var labels = new System.Text.Json.Nodes.JsonObject { [key] = "value" };
+            await fixture.RejectAsync(Group, """{"notes":{"a":{"labels":""" + labels.ToJsonString() + "}}}",
+                StatusCodes.BadInvalidArgument);
+        }
+        await fixture.RejectAsync(Group, """{"labels":{"k":1}}""", StatusCodes.BadInvalidArgument);
+        var stored = await fixture.ReadAsync(Group);
+        var labelsAfter = stored.GetProperty("labels");
+        await Assert.That(labelsAfter.EnumerateObject().Count()).IsEqualTo(2);
+        await Assert.That(labelsAfter.GetProperty("k").GetString()).IsEqualTo("");
+        await Assert.That(labelsAfter.GetProperty("other").GetString()).IsEqualTo("text");
+        var vendor = stored.GetProperty("vendor");
+        await Assert.That(vendor.GetProperty("sequence").GetRawText()).IsEqualTo("[null,false,12345678901234567890.123456789]");
+        await Assert.That(vendor.GetProperty("empty").EnumerateObject()).IsEmpty();
+        await Assert.That(stored.GetProperty("payload").GetProperty("enabled").GetBoolean()).IsFalse();
+        await Assert.That(stored.GetProperty("payload").GetProperty("count").GetInt32()).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task ChangesCannotCreateAnAbsentTargetOrReplaceMetadataSubtrees()
     {
         var fixture = new Fixture();
@@ -263,7 +293,7 @@ public class OpcUaMetadataWriterTests
                 PublicRoot = new("https://registry.example.test"),
                 ResourceValidator = new BuiltInRegistryResourceValidator(null, null, null, enableAvroIdl: true),
                 Model = RegistryModel.Compile(RegistryJson.Parse("""
-                    {"groups":{"teams":{"singular":"team","attributes":{"payload":{"type":"any"}},"resources":{
+                    {"groups":{"teams":{"singular":"team","attributes":{"payload":{"type":"any"},"*":{"type":"any"}},"resources":{
                         "notes":{"singular":"note","hasdocument":false,"maxversions":1,"attributes":{"payload":{"type":"any"}}},
                         "docs":{"singular":"doc","validateformat":true,"strictvalidation":true,
                             "attributes":{"title":{"type":"string","required":true}}}

@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Opc.Ua;
 using Opc.Ua.Server;
+using XRegistry.Federation;
 using XRegistry.Server;
 
 namespace XRegistry.Bindings.OpcUa.Server;
@@ -100,6 +101,7 @@ public sealed class OpcUaMetadataWriter
                 ApplyNativeChanges = changes is null ? null : original => Apply(original, changes, cancellationToken),
                 OpcUaWriteEpoch = request.ExpectedEpoch,
                 ValidateNativeTimestamp = ValidateTimestamp,
+                IsProjectedLabelKey = OpcUaLabelKey.IsValid,
                 RequireEnabledFlags = true,
                 Parameters = request.IgnoreDocumentEpoch ? [new("ignore", "epoch")] : []
             }, context, cancellationToken).ConfigureAwait(false);
@@ -201,7 +203,7 @@ public sealed class OpcUaMetadataWriter
             ServerErrors.Create("bad_request", "", "The native change path or value is invalid.");
     }
 
-    private static void ValidateTimestamp(string text)
+    internal static void ValidateTimestamp(string text)
     {
         if (!DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var timestamp) ||
             !OpcUaRegistryLayout.Representable(timestamp) ||

@@ -256,7 +256,7 @@ public sealed class OpcUaRegistryWriter
     private static void ValidateLabelKey(string key)
     {
         ArgumentException.ThrowIfNullOrEmpty(key);
-        if (!OpcUaRegistryReader.IsLabelKey(key))
+        if (!OpcUaLabelKey.IsValid(key))
         {
             throw new ArgumentException("A label key must fit an OPC UA QualifiedName.", nameof(key));
         }

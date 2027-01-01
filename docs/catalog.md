@@ -1116,6 +1116,15 @@ request validates and commits all its changes, counters and events together.
 Separate Calls are independent. The same UTC precision limits apply as for
 `OpcUaRegistryLayout`. The host must refresh its AddressSpace after commit.
 
+To enable label changes, bind `OpcUaEntityMethodHandler` to the `Labels`
+or `MetaLabels` container NodeId and its `AddAttribute` and `RemoveAttribute`
+Methods. For delegated labels pass the logical Resource path; for `MetaLabels`
+pass its `/meta` path. The engine resolves the current default Version and
+checks the owning counter in the transaction. Enable metadata-only label
+Methods only if the domain supports them and exposes `Epoch`. A missing
+label returns `Bad_InvalidArgument` after the epoch check. An empty String
+is a value, not a request to remove the key.
+
 This adapter does not supply the optional `NativeRegistryAccessType` NodeSet,
 typed read and snapshot Methods or a generic wire codec. FileType reads and
 collection snapshots do not provide those native document views.
@@ -1204,7 +1213,7 @@ Metadata Resources, or `MetaEpoch` for document-backed logical Resource
 deletion and Meta labels. Sending the argument does not establish that the
 Server enforces comparison or performs deletion atomically.
 
-For an engine-backed Server, bind `OpcUaDeleteMethodHandler` to the owning
+For an engine-backed Server, bind `OpcUaEntityMethodHandler` to the owning
 Object, its exact Core path and a host-declared `Delete(ExpectedEpoch: UInt32)`
 Method with no outputs. The NodeManager must support asynchronous Calls.
 The handler requires `SignAndEncrypt`, an authenticated Session identity,
@@ -1367,7 +1376,8 @@ mappings or a document/metadata-only mapping that contradicts the Model report
 `unsupported_operation`; the source does not defer these checks until an entity
 is requested. An empty Model requires no collection mappings.
 For a Server snapshot, construct `OpcUaRegistryLayout` with the compiled
-Model, enabled capabilities, registered concrete ObjectTypes and a server-owned
+Model, enabled capabilities, registered concrete ObjectTypes including
+`AttributesType`, and a server-owned
 String NodeId. Pass the `GroupType` and `ResourceVersionsType` NodeIds from
 the host's xRegistry namespace. Register their domain subtypes in the
 Server's type table before building the layout. `AddGroup` and
@@ -1379,6 +1389,11 @@ Supply `OpcUaEntityRevision` timestamps in UTC at 100-nanosecond precision.
 The layout rejects values at or before 1601-01-01T00:00:00Z, `DateTime.MaxValue`
 and any value that cannot round-trip through the SDK's `DateTimeUtc`.
 `CreatedAt` may be later than `ModifiedAt`.
+Supply `Description`, `Documentation` and `Labels` on the revision when
+present. A null label map omits the container; an empty map retains the
+empty container. The snapshot uses the exact key in namespace index 1 for
+each String Property. Core-backed writes must satisfy both Core map-key
+syntax and the UA QualifiedName limits. Typed extensions do not become labels.
 Reserve the root's `/` and `#` suffixes for the generated hierarchy and
 Properties. `AddGroup` creates all declared Resource folders, even empty
 ones. Pass the default Version's exact path to `AddDocumentResource` and

@@ -20,6 +20,104 @@ public class OpcUaDeleteMethodHandlerTests
     private const string Note = Group + "/notes/n";
 
     [Test]
+    [Arguments("/")]
+    [Arguments(Group)]
+    [Arguments(Note)]
+    [Arguments(Resource)]
+    [Arguments(Resource + "/meta")]
+    [Arguments(Version)]
+    public async Task LabelMethodsUseTheCurrentOwnerAndRejectMissingKeysAfterCheckingEpoch(string path)
+    {
+        var clock = new TestClock();
+        var fixture = new Fixture(clock);
+        await fixture.PutAsync(Version);
+        await fixture.PutAsync(Second);
+        await fixture.PutAsync(Note);
+        var owner = path == Resource ? Second : path;
+        var before = await fixture.EpochAsync(owner);
+        var meta = await fixture.EpochAsync(Resource + "/meta");
+        var exact = await fixture.EpochAsync(Version);
+        var current = await fixture.EpochAsync(Second);
+        clock.Now = clock.Now.AddMinutes(1);
+        await Assert.That(await fixture.LabelAsync(path, "key", "", before)).IsEqualTo(StatusCodes.Good);
+        var updated = await fixture.ReadAsync(owner);
+        await Assert.That(updated.GetProperty("labels").GetProperty("key").GetString()).IsEqualTo("");
+        await Assert.That(updated.GetProperty("epoch").GetUInt32()).IsEqualTo(before + 1);
+        await Assert.That(updated.GetProperty("modifiedat").GetDateTimeOffset()).IsEqualTo(clock.Now);
+        if (owner != Resource + "/meta") { await Assert.That(await fixture.EpochAsync(Resource + "/meta")).IsEqualTo(meta); }
+        if (owner != Version) { await Assert.That(await fixture.EpochAsync(Version)).IsEqualTo(exact); }
+        if (owner != Second) { await Assert.That(await fixture.EpochAsync(Second)).IsEqualTo(current); }
+        var generation = await fixture.GenerationAsync();
+        await Assert.That(await fixture.LabelAsync(path, "missing", null, before + 2)).IsEqualTo(StatusCodes.BadInvalidState);
+        await Assert.That(await fixture.LabelAsync(path, "missing", null, before + 1)).IsEqualTo(StatusCodes.BadInvalidArgument);
+        await Assert.That(await fixture.LabelAsync(path, "key", "lost", before + 2)).IsEqualTo(StatusCodes.BadInvalidState);
+        await Assert.That(await fixture.GenerationAsync()).IsEqualTo(generation);
+        await Assert.That(await fixture.LabelAsync(path, "key", "", before + 1)).IsEqualTo(StatusCodes.Good);
+        await Assert.That(await fixture.LabelAsync(path, "key", null, before + 2)).IsEqualTo(StatusCodes.Good);
+        var removed = await fixture.ReadAsync(owner);
+        await Assert.That(removed.GetProperty("epoch").GetUInt32()).IsEqualTo(before + 3);
+        await Assert.That(removed.GetProperty("labels").TryGetProperty("key", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task DelegatedLabelsFollowDefaultChangesWithoutRetargetingExactLabels()
+    {
+        var fixture = new Fixture();
+        await fixture.PutAsync(Version);
+        await fixture.PutAsync(Second);
+        await Assert.That(await fixture.LabelAsync(Resource, "label", "two", 0)).IsEqualTo(StatusCodes.Good);
+        await fixture.PatchAsync(Resource + "/meta", """{"defaultversionid":"v1","defaultversionsticky":true}""");
+        await Assert.That(await fixture.LabelAsync(Resource, "label", "stale", 1)).IsEqualTo(StatusCodes.BadInvalidState);
+        await Assert.That(await fixture.LabelAsync(Resource, "label", "one", 0)).IsEqualTo(StatusCodes.Good);
+        await Assert.That(await fixture.LabelAsync(Resource + "/meta", "label", "meta", 0)).IsEqualTo(StatusCodes.Good);
+        foreach (var (target, value) in new[] { (Version, "one"), (Second, "two"), (Resource + "/meta", "meta") })
+        {
+            await Assert.That((await fixture.ReadAsync(target)).GetProperty("labels").GetProperty("label").GetString())
+                .IsEqualTo(value);
+        }
+        await Assert.That(await fixture.DeleteAsync(Resource, 0)).IsEqualTo(StatusCodes.Good);
+        await fixture.AssertNoStoredVersionsAsync();
+        await fixture.PutAsync(Version);
+        foreach (var target in new[] { Version, Resource + "/meta" })
+        {
+            await Assert.That((await fixture.ReadAsync(target)).TryGetProperty("labels", out _)).IsFalse();
+        }
+    }
+
+    [Test]
+    public async Task DeletingMetaCannotDeleteTheLogicalResourceOrItsLabels()
+    {
+        var fixture = new Fixture();
+        await fixture.PutAsync(Version);
+        await Assert.That(await fixture.LabelAsync(Resource + "/meta", "owner", "lab", 0)).IsEqualTo(StatusCodes.Good);
+        var generation = await fixture.GenerationAsync();
+        await Assert.That(await fixture.DeleteAsync(Resource + "/meta", 1)).IsEqualTo(StatusCodes.BadNotSupported);
+        await Assert.That(await fixture.GenerationAsync()).IsEqualTo(generation);
+        await Assert.That((await fixture.ReadAsync(Resource + "/meta")).GetProperty("labels").GetProperty("owner").GetString())
+            .IsEqualTo("lab");
+        await Assert.That(await fixture.EpochAsync(Version)).IsZero();
+    }
+
+    [Test]
+    public async Task InvalidNativeLabelKeysAndTypedValuesFailWithoutCommitting()
+    {
+        var fixture = new Fixture();
+        await fixture.PutAsync(Version);
+        var key = new string('a', 63);
+        await Assert.That(await fixture.LabelAsync(Group, key, "", 0)).IsEqualTo(StatusCodes.Good);
+        var generation = await fixture.GenerationAsync();
+        foreach (var invalid in new[] { "", "Key", key + "a", new string('a', 513), "c\u001f", "x\u0080", "x\u009f" })
+        {
+            await Assert.That(await fixture.LabelAsync(Group, invalid, "no", 0)).IsEqualTo(StatusCodes.BadInvalidArgument);
+        }
+        var typed = await fixture.Handler.ExecuteAsync(RegistryPath.Parse(Group),
+            [new Variant("typed"), new Variant(1u), new Variant(0u)], fixture.Caller, default, "AddAttribute");
+        await Assert.That(typed.StatusCode).IsEqualTo(StatusCodes.BadInvalidArgument);
+        await Assert.That(await fixture.GenerationAsync()).IsEqualTo(generation);
+        await Assert.That((await fixture.ReadAsync(Group)).GetProperty("labels").GetProperty(key).GetString()).IsEqualTo("");
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task VersionRemovalUpdatesMetaTimeOnceWithOrWithoutDefaultSwitch(bool removeDefault)
@@ -214,7 +312,7 @@ public class OpcUaDeleteMethodHandlerTests
         private readonly InMemoryRegistryPersistence _store = new();
         private readonly RegistryEngine _engine;
         internal ClaimsPrincipal Caller { get; } = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "writer")], "test"));
-        internal OpcUaDeleteMethodHandler Handler { get; }
+        internal OpcUaEntityMethodHandler Handler { get; }
 
         internal Fixture(TimeProvider? timeProvider = null)
         {
@@ -256,6 +354,17 @@ public class OpcUaDeleteMethodHandlerTests
 
         internal async Task<StatusCode> DeleteAsync(string path, uint epoch) =>
             (await Handler.ExecuteAsync(RegistryPath.Parse(path), [new Variant(epoch)], Caller, default)).StatusCode;
+
+        internal async Task<long> GenerationAsync()
+        {
+            using var snapshot = await _store.ReadSnapshotAsync();
+            return snapshot.Generation;
+        }
+
+        internal async Task<StatusCode> LabelAsync(string path, string key, string? value, uint epoch) =>
+            (await Handler.ExecuteAsync(RegistryPath.Parse(path), value is null
+                ? [new Variant(key), new Variant(epoch)] : [new Variant(key), new Variant(value), new Variant(epoch)],
+                Caller, default, value is null ? "RemoveAttribute" : "AddAttribute")).StatusCode;
 
         internal Task SetEpochAsync(string key, uint value) => OpcUaTestEpoch.SetAsync(_store, key, value);
 

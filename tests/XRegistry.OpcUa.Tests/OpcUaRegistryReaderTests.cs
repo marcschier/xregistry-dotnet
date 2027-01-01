@@ -12413,6 +12413,10 @@ public partial class OpcUaRegistryReaderTests
         session.BrowsePages[container] = new([new([VariableRef(maximum, "label")])]);
         session.StringValues["label:" + maximum] = "";
         await Assert.That((await Read()).GetProperty(maximum).GetString()).IsEqualTo("");
+        session.BrowsePages[container] = new([new([VariableRef(maximum, "label") with
+            { BrowseName = new QualifiedName(maximum, 2) }])]);
+        var foreign = await Assert.ThrowsAsync<FederationException>(async () => await Read());
+        await Assert.That(foreign!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         foreach (var invalid in new[] { "", maximum + "x", "x\0", "\u001f", "\u007f", "\u0080", "\u009f", "\uD800" })
         {
             _ = await Assert.ThrowsAsync<ArgumentException>(async () => await Add(invalid));
