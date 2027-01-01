@@ -240,6 +240,7 @@ public static class RegistryEndpointRouteBuilderExtensions
                     ? options.DeploymentPrincipalMapper!(caller) : null;
                 if (deploymentRead) { http.Response.Headers.CacheControl = "private, no-store"; }
                 string? descriptorBundlePin = null;
+                RegistryResult? preparedMutation = null;
                 var context = new RegistryOperationContext(caller)
                 {
                     RequestScope = requestScope,
@@ -268,6 +269,10 @@ public static class RegistryEndpointRouteBuilderExtensions
                                 action is (RegistryAction.Read or RegistryAction.Head) ? http.Request : null).ConfigureAwait(false);
                         EnsurePublicRoot();
                         prepared = candidate;
+                        if (action is RegistryAction.Replace or RegistryAction.Patch or RegistryAction.Post or RegistryAction.Delete)
+                        {
+                            preparedMutation = result;
+                        }
                     }
                 };
                 EnsurePublicRoot();
@@ -498,7 +503,7 @@ public static class RegistryEndpointRouteBuilderExtensions
                 }
 
                 EnsurePublicRoot();
-                var result = await backend.ExecuteAsync(new(action, path)
+                var operation = new RegistryOperation(action, path)
                 {
                     Metadata = metadata,
                     MetadataHeaders = metadataHeaders,
@@ -507,7 +512,19 @@ public static class RegistryEndpointRouteBuilderExtensions
                     Parameters = filterGroups.Count == 0 ? parameters : parameters.Where(static pair => pair.Key != "filter").ToArray(),
                     FilterGroups = filterGroups,
                     ExpectedModelRevision = route.ModelRevision
-                }, context, cancellationToken).ConfigureAwait(false);
+                };
+                RegistryResult result;
+                try
+                {
+                    result = await backend.ExecuteAsync(operation, context, cancellationToken).ConfigureAwait(false);
+                }
+                catch (RegistryCommittedCleanupException exception) when (preparedMutation is not null)
+                {
+                    // The persistence receipt confirms publication. Cleanup cannot invalidate the prepared response.
+                    executed = true;
+                    LogFailure(http, exception);
+                    result = preparedMutation;
+                }
                 executed = true;
                 if (result.Notices.Count != 0)
                 {

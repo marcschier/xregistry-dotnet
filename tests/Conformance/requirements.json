@@ -135374,7 +135374,7 @@
         "roles": [
           "server"
         ],
-        "note": "The response correlation equals the stored batch ID and every event's xregtxid and data.txid. Even a post-commit cleanup error returns the same ID in header, problem and committed event contexts."
+        "note": "The response correlation equals the stored batch ID and every event's xregtxid and data.txid. Post-commit cleanup failure preserves the original prepared response header and committed event correlation."
       },
       "implementation": {
         "status": "implemented",
@@ -135410,13 +135410,15 @@
         "roles": [
           "server"
         ],
-        "note": "Rendering and response preparation precede atomic publication. A header failure leaves no nested entity, event batch or correlation reservation. Bodyless paths now validate inline and filter before commit. A confirmed publication followed by cleanup failure still returns a qualified HTTP 500 identifying the committed result, not a rollback. Review that post-publication response separately before accepting the entire error contract."
+        "note": "Validation, rendering and response preparation precede atomic publication. Failures leave no nested entity, event batch or correlation reservation, including on bodyless paths. After confirmed publication HTTP logs cleanup failures and sends the prepared success response. A failed transmission aborts rather than reporting rollback; an uncertain receipt never asserts an outcome."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "LifecycleTests.ResponsePreparationFailureDoesNotCommit",
           "LifecycleTests.InvalidProjectionFlagsCannotBypassValidationWithoutAResponseBody",
+          "RegistryMutationCleanupHttpTests.InlineDocumentReadFailureDuringWriteResponseDoesNotPublishThePatch",
+          "RegistryMutationCleanupHttpTests.ResponseWriteFailureAfterCommitAbortsInsteadOfReclassifyingTheMutation",
           "RegistryMutationCleanupHttpTests.CommittedMutationCleanupFailureDoesNotReturnAFalseConflict",
           "RegistryMutationCleanupHttpTests.HttpPreservesPersistenceCommitOutcomeWhenCleanupAlsoFails"
         ],
@@ -135633,12 +135635,12 @@
         "roles": [
           "server"
         ],
-        "note": "A committed cleanup failure includes a separate detail identifying persistence cleanup and warning against retry. Private policy diagnostics instead stay out of the client response."
+        "note": "A generation conflict with cleanup failure includes separate detail explaining non-publication and warning against retry. Private policy diagnostics stay out of the client response."
       },
       "implementation": {
         "status": "implemented",
         "testIds": [
-          "RegistryMutationCleanupHttpTests.CommittedMutationCleanupFailureDoesNotReturnAFalseConflict",
+          "RegistryMutationCleanupHttpTests.HttpReportsKnownConflictCleanupFailureWithoutInvitingRetry",
           "RegistryErrorContractHttpTests.HostPolicyErrorsCannotDiscloseExceptionUrlsOrCredentials"
         ],
         "nativeEvidence": []
@@ -135747,13 +135749,13 @@
         "roles": [
           "server"
         ],
-        "note": "With reservations enabled the 404 JSON problem includes a txid equal to its response header. A committed cleanup problem identifies the associated event batch."
+        "note": "With reservations enabled the 404 JSON problem includes a txid equal to its response header. Unknown commit outcomes omit the transaction ID from both the header and the problem."
       },
       "implementation": {
         "status": "implemented",
         "testIds": [
           "RegistryEventHttpTests.ReadHeadAndNotFoundCarryDistinctIdsWithoutCreatingOutboxRecords",
-          "RegistryMutationCleanupHttpTests.CommittedMutationCleanupFailureDoesNotReturnAFalseConflict"
+          "RegistryMutationCleanupHttpTests.HttpPreservesPersistenceCommitOutcomeWhenCleanupAlsoFails"
         ],
         "nativeEvidence": []
       }

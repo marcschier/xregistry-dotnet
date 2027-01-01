@@ -1953,7 +1953,7 @@ The following distinctions are intentional corrections:
 | Read infrastructure failure or corrupt stored data | `data_retrieval_error`, 500, without storage details |
 | Requested inline Document unavailable during write-response rendering | `data_retrieval_error`, 500; the staged write is not published |
 | Unknown commit outcome | qualified `commit_outcome_unknown`, 503 and `xRegistry-commit-outcome: unknown` |
-| Confirmed commit followed by cleanup failure | qualified `commit_cleanup_failed`, 500 and `xRegistry-commit-outcome: committed` |
+| Confirmed commit followed by cleanup failure | Original prepared success response; the host logs the cleanup failure |
 | Uncommitted generation conflict followed by cleanup failure | qualified `conflict_cleanup_failed`, 500 and `xRegistry-commit-outcome: not-committed` |
 
 Policy/authentication/cursor/request-limit/source-contract errors are explicitly
@@ -2056,9 +2056,12 @@ those conditions when no cleanup failure is attached.
 
 Unknown commit outcomes are explicit 503 problems with
 `xRegistry-commit-outcome: unknown`.
-When cleanup fails after a confirmed commit, the adapter reports a qualified
-500 problem with `xRegistry-commit-outcome: committed` and tells the caller not
-to automatically retry. If response transmission fails after execution, the
+When cleanup fails after a confirmed mutation, the adapter logs the failure
+and sends the prepared status, headers, transaction ID and body. Cleanup
+does not undo a commit. If a backend reports a confirmed commit without
+preparing a mutation response, the adapter reports `commit_cleanup_failed`
+with `xRegistry-commit-outcome: committed` instead of inventing a result.
+If response transmission fails after execution, the
 adapter aborts the response rather than reporting an uncommitted mutation.
 Problem details are written explicitly, independently of the metadata codec,
 using the standardized contract and qualification boundaries above.

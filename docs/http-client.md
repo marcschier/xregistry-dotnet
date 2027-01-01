@@ -276,10 +276,11 @@ model can also cause that attribute or a `count` attribute to be omitted during
 header decoding. Read these attributes from `$details` instead. The binding
 does not yet define how to distinguish the correlation and attribute values.
 
-When the bundled ASP.NET Core server reports an unknown commit outcome, or a
-generation conflict or confirmed commit followed by a cleanup failure,
-`xRegistry-commit-outcome` reports `unknown`, `not-committed` or `committed`,
-respectively. Those responses instruct the caller not to retry automatically.
+The bundled ASP.NET Core server returns the prepared success response when
+cleanup fails after a confirmed mutation. If the backend did not prepare a
+response, `xRegistry-commit-outcome: committed` identifies that outcome.
+An unknown outcome or a generation conflict with cleanup failure uses
+`unknown` or `not-committed`, respectively. Do not retry these errors automatically.
 Other errors with attached cleanup failures retain their original HTTP or
 disconnect behavior and may not include this header. Other servers can define
 different response contracts.
