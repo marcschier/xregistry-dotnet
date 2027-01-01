@@ -130,6 +130,11 @@ public sealed class OpcUaRegistryWriter
                     $"{method} returned an empty or contradictory assigned Version identifier.");
             }
             var fileHandle = ReadUInt32Output(outputs, 2, method);
+            if (!requestFileOpen && fileHandle != 0)
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    $"{method} returned a nonzero FileHandle without a write-open request.");
+            }
             var result = new OpcUaResourceResolution(resource, version, fileHandle,
                 !getOrCreate || ReadBooleanOutput(outputs, 3, method))
             {

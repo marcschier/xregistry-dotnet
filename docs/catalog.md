@@ -1131,6 +1131,15 @@ Independent reads do not establish that two observations share a revision.
 
 `OpcUaMetadataWriter.WriteAsync` processes decoded `WriteMetadata` and
 `ApplyChanges` requests for Groups and sole-Version metadata Resources.
+Domain mappings can also address an existing document-backed Version by
+its exact XID. An ordered change updates only the named attributes. A full
+representation uses Core replacement rules. For a Version map, set
+`CollectionsOnly` on the Versions collection with zero `ExpectedEpoch`;
+each Version carries its own optional epoch. The owning Group must exist.
+An empty map cannot create a Resource.
+For default selection, use ordered changes on the logical Resource's Meta
+path. Only `defaultversionid` and `defaultversionsticky` are accepted there.
+The guard checks `MetaEpoch`, not the selected Version's `Epoch`.
 For a transaction-returning Method, encode `OpcUaMetadataResult.TransactionId`
 in the declared result. It matches `TxId` on the committed notifications.
 Do not add outputs to Methods that do not declare a transaction ID.
@@ -1325,7 +1334,9 @@ transfer proceeds to an uncancelled Close. If positioning or writing fails,
 or cancellation interrupts the transfer, discard the owning Session to
 release the abandoned handle. Closing it could commit a truncated document.
 Never use a handle on a replacement Session, even with the same user.
-When requesting a file from `CreateResourceAsync` or `GetOrCreateResourceAsync`,
+Without a write-open request, a nonzero returned handle is invalid. The
+client does not close an unsolicited handle. When requesting a file from
+`CreateResourceAsync` or `GetOrCreateResourceAsync`,
 pass the result's `OpenedFile` to `CompleteCreatedResourceDocumentAsync`.
 It binds the Object, handle and opening Session together. A second attempt,
 even after a failed Close, cannot consume the same handle again.

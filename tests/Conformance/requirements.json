@@ -148594,11 +148594,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client checks typed outputs and composed replacement resolves the assigned exact Version before opening. Output parser accepts a UInt32 without enforcing zero when no handle was requested. Open check: Check the zero placeholder and demonstrate requested handles remain pinned through a concurrent default change."
+        "note": "Both client creation Calls require a zero placeholder unless a write handle was requested. Unsolicited handles are neither consumed nor closed. Verify server-side creation-time handle pinning through a concurrent default change."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.UnrequestedNonzeroCreationHandleIsRejectedWithoutClosingIt"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149073,11 +149075,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Meta and delegated values have separate projections, structured deprecation and label targets. The scalar writer accepts a caller-selected node and does not establish administrative policy or committed counters. Open check: Verify read-only guards, Meta deletion refusal, exact versus delegated changes, omitted mutable reset, default switch stability and correct Meta versus Version timestamp and epoch updates."
+        "note": "A Meta label call increments the logical Resource Meta counter and changes its timestamp under a controlled clock. Both retained exact Version epochs and modification timestamps stay unchanged. A stale guard or missing removal key publishes nothing."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaDeleteMethodHandlerTests.LabelMethodsUseTheCurrentOwnerAndRejectMissingKeysAfterCheckingEpoch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149107,11 +149111,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Meta and delegated values have separate projections, structured deprecation and label targets. The scalar writer accepts a caller-selected node and does not establish administrative policy or committed counters. Open check: Verify read-only guards, Meta deletion refusal, exact versus delegated changes, omitted mutable reset, default switch stability and correct Meta versus Version timestamp and epoch updates."
+        "note": "The layout exposes the server-managed epochs and timestamps as read-only Properties. Direct typed Write attempts over an encrypted Session return Bad_NotWritable on Registry, Group, logical Resource, Meta and exact Version fields; subsequent reads retain their original values."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.NativeManagedPropertiesRejectDirectWritesOnLogicalAndExactObjects"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149142,11 +149148,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Meta and delegated values have separate projections, structured deprecation and label targets. The scalar writer accepts a caller-selected node and does not establish administrative policy or committed counters. Open check: Verify read-only guards, Meta deletion refusal, exact versus delegated changes, omitted mutable reset, default switch stability and correct Meta versus Version timestamp and epoch updates."
+        "note": "The domain Meta change targets defaultversionid and checks MetaEpoch. The new default drives delegated reads while the Resource XID and both Version counters remain unchanged. Verify stable native NodeIds and future logical file Opens after a switch."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaMetadataWriterTests.VersionsCollectionAndExactUpdatesMaintainIndependentCounters"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149400,11 +149408,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client checks typed outputs and composed replacement resolves the assigned exact Version before opening. Output parser accepts a UInt32 without enforcing zero when no handle was requested. Open check: Check the zero placeholder and demonstrate requested handles remain pinned through a concurrent default change."
+        "note": "Client validates the assigned identifier and zero handle placeholder. The layout uses the VersionId for the companion-qualified BrowseName and the adapter verifies exact ownership. Complete server-side creation and lookup with a pinned write handle."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryReaderTests.UnrequestedNonzeroCreationHandleIsRejectedWithoutClosingIt"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149434,11 +149445,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Meta and delegated values have separate projections, structured deprecation and label targets. The scalar writer accepts a caller-selected node and does not establish administrative policy or committed counters. Open check: Verify read-only guards, Meta deletion refusal, exact versus delegated changes, omitted mutable reset, default switch stability and correct Meta versus Version timestamp and epoch updates."
+        "note": "Domain Version changes patch named attributes under the exact Version guard. A title-only update retains name; full replacement removes the omitted name. Stale writes fail without commit. Exact and delegated label Methods keep distinct ownership."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaDeleteMethodHandlerTests.DelegatedLabelsFollowDefaultChangesWithoutRetargetingExactLabels",
+          "OpcUaMetadataWriterTests.VersionsCollectionAndExactUpdatesMaintainIndependentCounters"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149469,11 +149483,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Meta and delegated values have separate projections, structured deprecation and label targets. The scalar writer accepts a caller-selected node and does not establish administrative policy or committed counters. Open check: Verify read-only guards, Meta deletion refusal, exact versus delegated changes, omitted mutable reset, default switch stability and correct Meta versus Version timestamp and epoch updates."
+        "note": "Collection addition increments MetaEpoch once and assigns MetaModifiedAt whether a sticky default remains selected or the new Version becomes default. Exact edits advance only their own epoch and time. A separate default switch changes Meta without changing either Version counter."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.VersionsCollectionAndExactUpdatesMaintainIndependentCounters"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149502,11 +149518,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "The native Versions collection mapping uses Core POST. An empty map for a missing owner returns Bad_InvalidArgument without creating a Resource. A Resource representation with its own first Version and an empty nested versions map succeeds."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.EmptyVersionsMapInResourceDoesNotMeanEmptyCollectionPost",
+          "OpcUaMetadataWriterTests.VersionsCollectionAndExactUpdatesMaintainIndependentCounters"
+        ],
         "nativeEvidence": []
       }
     },

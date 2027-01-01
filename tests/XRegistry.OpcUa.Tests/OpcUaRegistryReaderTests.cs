@@ -12334,6 +12334,27 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnrequestedNonzeroCreationHandleIsRejectedWithoutClosingIt(bool getOrCreate)
+    {
+        var (session, writer) = await WriterForResource();
+        var method = getOrCreate ? "GetOrCreateResource" : "CreateResource";
+        session.MethodOutputs[method] = getOrCreate
+            ? [new Variant(VersionTwoNode), new Variant("v1"), new Variant(42u), new Variant(false)]
+            : [new Variant(VersionTwoNode), new Variant("v1"), new Variant(42u)];
+        var before = session.Closed;
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+        {
+            if (getOrCreate) { await writer.GetOrCreateResourceAsync(GroupNode, "schema-a", "v1"); }
+            else { await writer.CreateResourceAsync(GroupNode, "schema-a", "v1"); }
+        });
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(session.Closed).IsEqualTo(before);
+        await Assert.That(session.WrittenChunks.Count).IsZero();
+    }
+
+    [Test]
     public async Task GroupCreationRejectsMalformedMethodOutput()
     {
         var (session, writer) = await WriterForResource();

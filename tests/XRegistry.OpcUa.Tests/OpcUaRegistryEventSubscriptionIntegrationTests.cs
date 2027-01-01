@@ -628,6 +628,43 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    public async Task NativeManagedPropertiesRejectDirectWritesOnLogicalAndExactObjects()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var client = await OpenEventClientAsync(server, token, requireEncryption: true);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var ns = server.GroupType.NamespaceIndex;
+        var companion = server.GroupCreatedEventType.NamespaceIndex;
+        const string logical = "Layout/teams/A%3AB/schemas/same";
+        foreach (var owner in new[] { "Layout", "Layout/teams/A%3AB", logical, logical + "/versions/current" })
+        {
+            var fields = await connection.Reader.BrowseAllAsync(new NodeId(owner, ns), token);
+            string[] managed = owner == logical
+                ? ["Epoch", "CreatedAt", "ModifiedAt", "MetaEpoch", "MetaCreatedAt", "MetaModifiedAt", "MetaReadonly"]
+                : ["Epoch", "CreatedAt", "ModifiedAt"];
+            foreach (var name in managed)
+            {
+                var node = fields.Single(field => field.BrowseName == new QualifiedName(name, companion)).Target;
+                var before = await connection.Adapter.ReadJsonValueAsync(node, token);
+                var replacement = name switch
+                {
+                    "Epoch" or "MetaEpoch" => new Variant(999u),
+                    "MetaReadonly" => new Variant(true),
+                    _ => Variant.From(DateTime.UnixEpoch)
+                };
+                var error = await Assert.ThrowsAsync<FederationException>(async () =>
+                    await connection.Adapter.WriteValueAsync(node, replacement, token));
+                await Assert.That(((ServiceResultException)error!.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadNotWritable);
+                var after = await connection.Adapter.ReadJsonValueAsync(node, token);
+                await Assert.That(after.Value.GetRawText()).IsEqualTo(before.Value.GetRawText());
+            }
+        }
+    }
+
+    [Test]
     public async Task ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions()
     {
         await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);

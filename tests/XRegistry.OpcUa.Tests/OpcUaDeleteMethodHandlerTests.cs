@@ -38,6 +38,8 @@ public class OpcUaDeleteMethodHandlerTests
         var meta = await fixture.EpochAsync(Resource + "/meta");
         var exact = await fixture.EpochAsync(Version);
         var current = await fixture.EpochAsync(Second);
+        var firstModified = (await fixture.ReadAsync(Version)).GetProperty("modifiedat").GetDateTimeOffset();
+        var secondModified = (await fixture.ReadAsync(Second)).GetProperty("modifiedat").GetDateTimeOffset();
         clock.Now = clock.Now.AddMinutes(1);
         await Assert.That(await fixture.LabelAsync(path, "key", "", before)).IsEqualTo(StatusCodes.Good);
         var updated = await fixture.ReadAsync(owner);
@@ -47,6 +49,11 @@ public class OpcUaDeleteMethodHandlerTests
         if (owner != Resource + "/meta") { await Assert.That(await fixture.EpochAsync(Resource + "/meta")).IsEqualTo(meta); }
         if (owner != Version) { await Assert.That(await fixture.EpochAsync(Version)).IsEqualTo(exact); }
         if (owner != Second) { await Assert.That(await fixture.EpochAsync(Second)).IsEqualTo(current); }
+        if (owner == Resource + "/meta")
+        {
+            await Assert.That((await fixture.ReadAsync(Version)).GetProperty("modifiedat").GetDateTimeOffset()).IsEqualTo(firstModified);
+            await Assert.That((await fixture.ReadAsync(Second)).GetProperty("modifiedat").GetDateTimeOffset()).IsEqualTo(secondModified);
+        }
         var generation = await fixture.GenerationAsync();
         await Assert.That(await fixture.LabelAsync(path, "missing", null, before + 2)).IsEqualTo(StatusCodes.BadInvalidState);
         await Assert.That(await fixture.LabelAsync(path, "missing", null, before + 1)).IsEqualTo(StatusCodes.BadInvalidArgument);

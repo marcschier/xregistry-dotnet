@@ -163,6 +163,84 @@ public class OpcUaMetadataWriterTests
     }
 
     [Test]
+    public async Task EmptyVersionsMapInResourceDoesNotMeanEmptyCollectionPost()
+    {
+        var fixture = new Fixture();
+        await fixture.WriteAsync(Group, """{"docs":{"item":{"versionid":"first","title":"title","versions":{}}}}""");
+        var created = await fixture.ReadAsync(Group + "/docs/item/versions/first$details");
+        await Assert.That(created.GetProperty("title").GetString()).IsEqualTo("title");
+        await Assert.That(created.GetProperty("epoch").GetUInt32()).IsZero();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task VersionsCollectionAndExactUpdatesMaintainIndependentCounters(bool sticky)
+    {
+        const string resource = Group + "/docs/item";
+        const string versions = resource + "/versions";
+        const string first = versions + "/first";
+        const string second = versions + "/second";
+        const string meta = resource + "/meta";
+        var fixture = new Fixture();
+        await fixture.WriteAsync(Group, "{}");
+        await fixture.RejectAsync(versions, "{}", StatusCodes.BadInvalidArgument, nested: true);
+        await fixture.RejectAsync(versions, """{"first":{"title":"one"},"second":{}}""",
+            StatusCodes.BadInvalidArgument, nested: true);
+        await Assert.That((await fixture.ReadAsync(Group)).GetProperty("docscount").GetInt32()).IsZero();
+        await fixture.WriteAsync(versions, """{"first":{"title":"one","name":"retained","doc":"first"}}""", nested: true);
+        if (sticky)
+        {
+            var selected = await fixture.ChangeAsync(meta, [new([new("defaultversionid")], false, RegistryJson.Parse("\"first\""))]);
+            await Assert.That(selected.StatusCode).IsEqualTo(StatusCodes.Good);
+        }
+        var initial = await fixture.ReadAsync(meta);
+        var original = await fixture.ReadAsync(first + "$details");
+        fixture.Now = fixture.Now.AddMinutes(1);
+        await fixture.WriteAsync(versions, """{"second":{"title":"two","doc":"second"}}""", nested: true);
+        var added = await fixture.ReadAsync(meta);
+        await Assert.That(added.GetProperty("epoch").GetUInt32()).IsEqualTo(initial.GetProperty("epoch").GetUInt32() + 1);
+        await Assert.That(added.GetProperty("modifiedat").GetDateTimeOffset()).IsEqualTo(fixture.Now);
+        await Assert.That(added.GetProperty("defaultversionid").GetString()).IsEqualTo(sticky ? "first" : "second");
+        await Assert.That((await fixture.ReadAsync(first + "$details")).GetProperty("epoch").GetUInt32())
+            .IsEqualTo(original.GetProperty("epoch").GetUInt32());
+        fixture.Now = fixture.Now.AddMinutes(1);
+        var change = await fixture.ChangeAsync(first, [new([new("title")], false, RegistryJson.Parse("\"changed\""))]);
+        await Assert.That(change.StatusCode).IsEqualTo(StatusCodes.Good);
+        var updated = await fixture.ReadAsync(first + "$details");
+        await Assert.That(updated.GetProperty("name").GetString()).IsEqualTo("retained");
+        await Assert.That(updated.GetProperty("title").GetString()).IsEqualTo("changed");
+        await Assert.That(updated.GetProperty("epoch").GetUInt32()).IsEqualTo(original.GetProperty("epoch").GetUInt32() + 1);
+        await Assert.That(updated.GetProperty("modifiedat").GetDateTimeOffset()).IsEqualTo(fixture.Now);
+        await fixture.RejectAsync(first, """{"title":"stale"}""", StatusCodes.BadInvalidState, expected: 99);
+        await fixture.WriteAsync(first, """{"title":"replaced"}""", expected: updated.GetProperty("epoch").GetUInt32());
+        var replaced = await fixture.ReadAsync(first + "$details");
+        await Assert.That(replaced.TryGetProperty("name", out _)).IsFalse();
+        await Assert.That(replaced.GetProperty("title").GetString()).IsEqualTo("replaced");
+        var final = await fixture.ReadAsync(meta);
+        await Assert.That(final.GetProperty("epoch").GetUInt32()).IsEqualTo(added.GetProperty("epoch").GetUInt32());
+        await Assert.That(final.GetProperty("modifiedat").GetDateTimeOffset()).IsEqualTo(added.GetProperty("modifiedat").GetDateTimeOffset());
+        await Assert.That((await fixture.ReadAsync(second + "$details")).GetProperty("epoch").GetUInt32()).IsZero();
+        var forbidden = await fixture.ChangeAsync(meta, [new([new("readonly")], false, RegistryJson.Parse("true"))]);
+        await Assert.That(forbidden.StatusCode).IsEqualTo(StatusCodes.BadInvalidArgument);
+        fixture.Now = fixture.Now.AddMinutes(1);
+        var next = sticky ? "second" : "first";
+        var switched = await fixture.ChangeAsync(meta, [new([new("defaultversionid")], false, RegistryJson.Parse($"\"{next}\""))],
+            final.GetProperty("epoch").GetUInt32());
+        await Assert.That(switched.StatusCode).IsEqualTo(StatusCodes.Good);
+        var after = await fixture.ReadAsync(meta);
+        await Assert.That(after.GetProperty("epoch").GetUInt32()).IsEqualTo(final.GetProperty("epoch").GetUInt32() + 1);
+        await Assert.That(after.GetProperty("modifiedat").GetDateTimeOffset()).IsEqualTo(fixture.Now);
+        await Assert.That(after.GetProperty("defaultversionsticky").GetBoolean()).IsTrue();
+        var delegated = await fixture.ReadAsync(resource + "$details");
+        await Assert.That(delegated.GetProperty("versionid").GetString()).IsEqualTo(next);
+        await Assert.That(delegated.GetProperty("xid").GetString()).IsEqualTo(resource);
+        await Assert.That((await fixture.ReadAsync(first + "$details")).GetProperty("epoch").GetUInt32())
+            .IsEqualTo(replaced.GetProperty("epoch").GetUInt32());
+        await Assert.That((await fixture.ReadAsync(second + "$details")).GetProperty("epoch").GetUInt32()).IsZero();
+    }
+
+    [Test]
     public async Task AnOverflowingSiblingRejectsTheEntireWriteWithoutUndoingEarlierCommits()
     {
         var fixture = new Fixture();

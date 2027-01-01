@@ -348,10 +348,16 @@ public sealed partial class RegistryEngine
             {
                 target = Find(key);
             }
-            else if (_operation.OpcUaLabelUpdate && path.Kind is (RegistryPathKind.Meta or RegistryPathKind.Version) &&
-                ResourceDefinition(path).HasDocument)
+            else if (path.Kind == RegistryPathKind.VersionCollection && ResourceDefinition(path).HasDocument &&
+                _operation.Action == RegistryAction.Post && expected == 0)
             {
-                target = Find(path.Kind == RegistryPathKind.Meta ? ResourceKey(path) : key);
+                Require(ServerJson.Key(RegistryPath.ForGroup(path.GroupType!, path.GroupId!)));
+                return;
+            }
+            else if (path.Kind is RegistryPathKind.Meta or RegistryPathKind.Version && ResourceDefinition(path).HasDocument)
+            {
+                var entityKey = path.Kind == RegistryPathKind.Meta ? ResourceKey(path) : key;
+                target = _operation.OpcUaLabelUpdate ? Find(entityKey) : Require(entityKey);
             }
             else if (path.Kind == RegistryPathKind.Resource &&
                 (_operation.OpcUaLabelUpdate && ResourceDefinition(path).HasDocument ||
@@ -380,12 +386,13 @@ public sealed partial class RegistryEngine
                     var invalid = path.Kind switch
                     {
                         _ when _operation.OpcUaLabelUpdate => field.Name != "labels",
+                        RegistryPathKind.Meta => field.Name is not ("defaultversionid" or "defaultversionsticky"),
                         RegistryPathKind.Group => _model.Groups[path.GroupType!].Resources.ContainsKey(field.Name),
                         _ => field.Name is "meta" or "versions"
                     };
                     if (invalid)
                     {
-                        throw ServerErrors.Create("bad_request", key, "A change cannot address a nested entity.");
+                        throw ServerErrors.Create("bad_request", key, "The native change cannot address this field.");
                     }
                 }
             }

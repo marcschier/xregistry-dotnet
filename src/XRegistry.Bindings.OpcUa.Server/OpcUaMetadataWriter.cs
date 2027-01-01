@@ -20,7 +20,7 @@ public readonly record struct OpcUaChangeStep(string? Member = null, int? Index 
 public sealed record OpcUaMetadataChange(IReadOnlyList<OpcUaChangeStep> Path, bool Remove, RegistryJson? Value = null);
 
 /// <summary>Supply either replacement Metadata or ordered Changes. CollectionsOnly is a domain operation
-/// on a Registry or Group's nested collections, not a base ApplyChanges option.</summary>
+/// on a Registry or Group's nested collections or an explicit Versions collection, not a base ApplyChanges option.</summary>
 public sealed record OpcUaMetadataWrite(RegistryPath Target, RegistryJson? Metadata, uint ExpectedEpoch,
     bool IgnoreDocumentEpoch = false, bool CollectionsOnly = false, IReadOnlyList<OpcUaMetadataChange>? Changes = null);
 
@@ -32,7 +32,7 @@ public sealed record OpcUaMetadataResult(StatusCode StatusCode, IReadOnlyList<St
     public string? TransactionId { get; internal init; }
 }
 
-/// <summary>Executes decoded Group and sole-Version metadata Resource writes in a Core transaction.</summary>
+/// <summary>Executes decoded Group, sole-Version metadata Resource and domain Version writes in a Core transaction.</summary>
 /// <remarks>The host owns the companion codecs and binds the operation to its authorized Registry.
 /// A domain operation is required for collections-only processing and explicit ignore options.
 /// The encoder must prepare, not send, the result. Only transmit the returned value after completion.</remarks>
@@ -76,8 +76,10 @@ public sealed class OpcUaMetadataWriter
         var path = request.Target;
         var changes = request.Changes;
         if (path is null || path.HasView ||
-            (request.CollectionsOnly ? path.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group) :
-                path.Kind is not (RegistryPathKind.Group or RegistryPathKind.Resource)) ||
+            (request.CollectionsOnly ? path.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group or RegistryPathKind.VersionCollection) :
+                path.Kind is not (RegistryPathKind.Group or RegistryPathKind.Resource or RegistryPathKind.Version or RegistryPathKind.Meta)) ||
+            path.Kind == RegistryPathKind.Meta && changes is not { Count: > 0 } ||
+            path.Kind == RegistryPathKind.VersionCollection && request.ExpectedEpoch != 0 ||
             (changes is null ? request.Metadata?.RootElement.ValueKind != JsonValueKind.Object :
                 request.Metadata is not null || request.CollectionsOnly || request.IgnoreDocumentEpoch))
         {
@@ -101,6 +103,11 @@ public sealed class OpcUaMetadataWriter
         };
         try
         {
+            if (path.Kind == RegistryPathKind.Version)
+            {
+                path = RegistryPath.ForVersion(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!,
+                    path.VersionId!, details: true);
+            }
             await _engine.AuthorizeRequestAsync(RegistryAction.Read, path, context, cancellationToken).ConfigureAwait(false);
             var action = changes is not null ? RegistryAction.Patch :
                 request.CollectionsOnly ? RegistryAction.Post : RegistryAction.Replace;
