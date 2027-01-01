@@ -1149,6 +1149,32 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    public async Task DomainCollectionReferencePreservesAnAuthorizedPathWithoutShortcuts()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var root = new NodeId("DomainLayout", server.GroupType.NamespaceIndex);
+        var client = await OpenEventClientAsync(server, token, collectionReference: (owner, key) =>
+            owner == root && key == "teams" ? ReferenceTypeIds.HasComponent : null);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var reader = connection.Reader;
+        _ = await reader.ReadModelDefinitionAsync(root, cancellationToken: token);
+        var companion = server.GroupCreatedEventType.NamespaceIndex;
+        var group = await reader.ResolveGroupNodeAsync(root, "teams", "visible", server.GroupType,
+            new NodeId("GroupCollectionType", companion), token);
+        var children = await reader.BrowseAllAsync(root, token);
+        await Assert.That(children.Any(child => child.Target == group)).IsFalse();
+        var folder = children.Single(child => child.BrowseName.Name == "collection-teams");
+        await Assert.That(folder.ReferenceType).IsEqualTo(ReferenceTypeIds.HasComponent);
+        var entries = await reader.BrowseAllAsync(folder.Target, token);
+        await Assert.That(entries.Single(child => child.Target == group).ReferenceType).IsEqualTo(ReferenceTypeIds.Organizes);
+        var name = entries.Single(child => child.BrowseName == new QualifiedName("CollectionName", companion));
+        await Assert.That(await connection.Adapter.ReadStringAsync(name.Target, token)).IsEqualTo("teams");
+    }
+
+    [Test]
     public async Task LocatorOnlyLayoutReportsTheUrlInMetadataButNeverOpensAnEmptyFile()
     {
         await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
@@ -1308,10 +1334,17 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         types.AddSubtype(Type("Department").NodeId, groupBase);
         types.AddSubtype(Type("Team").NodeId, Type("Department").NodeId);
         types.AddSubtype(Type("Versions").NodeId, versionsBase);
-        OpcUaRegistryLayout CreateLayout(string capabilities) => new(context, model, new NodeId("root", 1), RegistryId.Parse("catalog"),
+        OpcUaRegistryLayout CreateLayout(string capabilities, Func<NodeId, string, NodeId?>? relation = null) =>
+            new(context, model, new NodeId("root", 1), RegistryId.Parse("catalog"),
             "1.0", revision, Type("Registry"), Type("Groups"), Type("Resources"),
             groupBase, versionsBase, Type("AttributesType"),
-            RegistryJson.Parse(capabilities), _ => null, _ => null);
+            RegistryJson.Parse(capabilities), _ => null, _ => null, collectionReference: relation);
+        var reject = true;
+        var hierarchy = CreateLayout("{}", (_, key) => reject && key == "notes" ? ReferenceTypeIds.HasTypeDefinition : null);
+        await Assert.That(() => hierarchy.AddGroup("teams", RegistryId.Parse("a"), Type("Team"), revision))
+            .Throws<ArgumentException>();
+        reject = false;
+        hierarchy.AddGroup("teams", RegistryId.Parse("a"), Type("Team"), revision);
         var layout = CreateLayout("{}");
         foreach (var wrong in new[] { Type("Versions"), Type("GroupType"), Type("Unregistered") })
         {
@@ -4362,7 +4395,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping = null,
             Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping = null,
             IUserIdentity? deploymentIdentity = null, bool requireEncryption = false, string? modelSourceProperty = null,
-            Action<StatusCode>? onRejected = null)
+            Action<StatusCode>? onRejected = null, Func<NodeId, string, NodeId?>? collectionReference = null)
     {
         var telemetry = DefaultTelemetry.Create(static _ => { });
         var application = new ApplicationInstance(telemetry)
@@ -4405,7 +4438,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                     : endpoint.SecurityMode == MessageSecurityMode.None && endpoint.SecurityPolicyUri == SecurityPolicies.None,
                 static profile => profile == Profiles.UaTcpTransport,
                 static version => version == "1.0", maxRememberedIds, resourceUrlMapping, wildcardPropertyMapping,
-                bindingNameDomainMapping, modelSourceProperty,
+                bindingNameDomainMapping, modelSourceProperty, collectionReference,
                 cancellationToken);
             return (application, connection);
         }
@@ -6511,10 +6544,16 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                     groupType.SuperTypeId, resourceVersionsType.SuperTypeId, attributesType,
                     RegistryJson.Parse(id == "Layout"
                         ? """{"flags":["inline"],"xregistrydotnetexternaldocuments":"locator-only"}"""
-                        : """{"flags":["inline"]}"""), _ => "model", _ => "capabilities");
+                        : """{"flags":["inline"]}"""), _ => "model", _ => "capabilities",
+                    collectionReference: (owner, key) => id == "DomainLayout" && key == "teams"
+                        ? ReferenceTypeIds.HasComponent : null);
                 var empty = Layout("EmptyLayout", "{}");
                 _layouts.Add(empty);
                 AddPredefinedNode(SystemContext, empty.Root);
+                var domain = Layout("DomainLayout", """{"groups":{"teams":{"singular":"team"}}}""");
+                domain.AddGroup("teams", RegistryId.Parse("visible"), groupType, revision);
+                _layouts.Add(domain);
+                AddPredefinedNode(SystemContext, domain.Root);
                 var layout = Layout("Layout", ModelJson);
                 _layouts.Add(layout);
                 static Dictionary<string, string> Labels(string value) => new(StringComparer.Ordinal) { ["scope"] = value };

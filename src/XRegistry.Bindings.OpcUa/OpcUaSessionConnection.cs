@@ -130,7 +130,7 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
         OpenAsync(target, configuration, telemetry, userIdentity, registryType, isPermitted,
             isSupportedTransportProfile, isSupportedSpecVersion, maxRememberedEventSubscriptionIds,
             resourceUrlMapping, wildcardPropertyMapping, bindingNameDomainMapping,
-            modelSourceProperty: null, cancellationToken);
+            modelSourceProperty: null, cancellationToken: cancellationToken);
 
     /// <summary>Opens a Session with explicit domain mappings, including the optional authored ModelSource Property.</summary>
     public static async ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
@@ -142,6 +142,7 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
         Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping,
         Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping,
         string? modelSourceProperty,
+        Func<NodeId, string, NodeId?>? collectionReference = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -199,7 +200,7 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
             }
             var reader = new OpcUaRegistryReader(adapter, resourceUrlMapping: resourceUrlMapping,
                 wildcardPropertyMapping: wildcardPropertyMapping, bindingNameDomainMapping: bindingNameDomainMapping,
-                modelSourceProperty: modelSourceProperty);
+                modelSourceProperty: modelSourceProperty, collectionReference: collectionReference);
             var root = await reader.VerifyRootAsync(target, cancellationToken).ConfigureAwait(false);
             var specVersion = await reader.ReadSpecVersionAsync(root, isSupportedSpecVersion, cancellationToken)
                 .ConfigureAwait(false);

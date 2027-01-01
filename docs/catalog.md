@@ -1530,6 +1530,19 @@ in the compiled Model, including collections with no observed instances. Missing
 mappings or a document/metadata-only mapping that contradicts the Model report
 `unsupported_operation`; the source does not defer these checks until an entity
 is requested. An empty Model requires no collection mappings.
+The snapshot layout exposes these members of the draft units. It does not
+advertise a companion profile URI or certify a host's NodeSet.
+
+| Unit | What to verify on the deployed Server |
+|---|---|
+| `XREG-Registry`, `XREG-Group`, `XREG-Identity` | The root has the effective `Model` and raw `Capabilities` files, `SpecVersion`, identity and revision Properties. Groups have collection-scoped identities. `Name`, `Description`, `Documentation` and `Labels` are optional. |
+| `XREG-Collections` | The owning path uses typed folders with exact `CollectionName` values, even for single and empty collections. |
+| `XREG-Resource` | `AddDocumentResource` builds the local logical file and exact Versions. Check delegated default and Meta fields separately. This does not establish alias support. |
+| `XREG-MetadataResource` | `AddMetadataResource` builds a sole-Version Object with `ResourceId` and a read-only `Metadata` file. It has no domain file, `Versions` folder or model-constant Properties. Do not count it as `XREG-Resource`. |
+| `XREG-Capabilities` | The raw file alone is insufficient. Supply the companion codec and verify the canonical typed `CapabilitiesSnapshot` for the same revision. |
+| `XREG-Registration`, `XREG-Attributes`, `XREG-Events`, `XREG-Federation` | Check each bound Method, permitted operation, declaration and provider mapping independently. Writable and Full are not inferred from a successful read or a single writable file. |
+| `XREG-GroupFederation`, `XREG-StructuredDocuments`, `XREG-NativeSnapshots`, `XREG-NativeWrite` | Separate optional units. The layout does not claim them. Neither a raw file handle nor a decoded domain write implements bounded native snapshot access. |
+
 For a Server snapshot, construct `OpcUaRegistryLayout` with the compiled
 Model, enabled capabilities, registered concrete ObjectTypes including
 `AttributesType`, and a server-owned
@@ -1616,16 +1629,22 @@ the root, the host supplies domain Properties, access rules and any event
 links. The layout checks that supplied types are concrete;
 the host verifies their companion ancestry. Rebuild for a new snapshot.
 
-For `XREG-Collections`, supply the Session-local `GroupCollectionType` NodeId
-in `OpcUaRegistryTypeMap`. Direct `OpcUaRegistryReader` calls accept the same
-NodeId. The reader selects a view by its ObjectType or subtype and exact String
-`CollectionName`, not by the view's BrowseName. It requires
-each Group's `CollectionName` to match that view and keeps equal Group IDs in
-different collections distinct. The direct layout remains the default. When a
-direct Group declares `CollectionName`, the reader checks it against the
-requested collection. A named view or its Groups without valid matching
-`CollectionName` values are rejected. Duplicate views and duplicate Group IDs
-are reported rather than merged.
+Supply the Session-local `GroupCollectionType` and `ResourceCollectionType`
+NodeIds in `OpcUaRegistryTypeMap`. Direct Group reads also require the
+Group collection type. The reader selects a typed folder by its exact
+String `CollectionName`, not by its BrowseName or a Property on an entry.
+It never substitutes an entry directly beneath the Registry. Resolve the
+Resource collection folder before reading its entries.
+
+The owner normally uses `Organizes`. For a domain-specific forward
+hierarchical Reference, supply `collectionReference` on the layout and
+reader or Session connection. The callback receives the owner NodeId and
+exact model key. Return the declared ReferenceType NodeId or null for the
+default. Folder entries always use `Organizes`. The host must let a caller
+who can read an entry's identity browse its owning path and read the folder's
+`CollectionName`. The layout retains empty folders. Duplicate views or
+duplicate IDs in one folder are errors; equal IDs in different folders
+remain distinct.
 Group, logical Resource and exact Version reads accept an absent `Name`
 Property, but a present `Name` must be a String.
 The compiled Model supplies the singular names for Group, Resource, Version

@@ -46,6 +46,7 @@ public sealed class OpcUaRegistryLayout
     private readonly ushort _companion;
     private readonly string _prefix;
     private readonly NodeId _resourceCollectionType;
+    private readonly Func<NodeId, string, NodeId?>? _collectionReference;
     private readonly NodeId _groupBaseType;
     private readonly NodeId _versionsBaseType;
     private readonly NodeId _attributesType;
@@ -61,10 +62,11 @@ public sealed class OpcUaRegistryLayout
         NodeId groupBaseType, NodeId versionsBaseType, BaseObjectTypeState attributesType,
         RegistryJson enabledCapabilities, Func<ISystemContext, string?> authorizeModel,
         Func<ISystemContext, string?> authorizeCapabilities, OpcUaCapabilitiesBinding? capabilitiesBinding = null,
-        OpcUaCapabilitiesWriter? capabilitiesWriter = null)
+        OpcUaCapabilitiesWriter? capabilitiesWriter = null, Func<NodeId, string, NodeId?>? collectionReference = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context;
+        _collectionReference = collectionReference;
         ArgumentNullException.ThrowIfNull(registryId);
         ArgumentException.ThrowIfNullOrEmpty(specVersion);
         ArgumentNullException.ThrowIfNull(enabledCapabilities);
@@ -136,7 +138,7 @@ public sealed class OpcUaRegistryLayout
                 return () => _typedCapabilities = prepared;
             }, () => _typedCapabilities = null);
         }
-        foreach (var key in model.Groups.Keys) { Folder(Root, "", key, groupFolderType); }
+        AddFolders(Root, "", model.Groups.Keys, groupFolderType);
     }
 
     /// <summary>Gets the root to register after binding the host's services and domain data.</summary>
@@ -246,10 +248,7 @@ public sealed class OpcUaRegistryLayout
         CheckDuplicate(xid);
         var group = new BaseObjectState(folder);
         Entry(group, xid, id.Value, ConcreteSubtype(type, _groupBaseType), revision);
-        foreach (var key in _model.Groups[collection].Resources.Keys)
-        {
-            Folder(group, xid, key, _resourceCollectionType);
-        }
+        AddFolders(group, xid, _model.Groups[collection].Resources.Keys, _resourceCollectionType);
         folder.AddChild(group);
         _entries.Add(xid);
         return group;
@@ -474,13 +473,23 @@ public sealed class OpcUaRegistryLayout
         if (_entries.Contains(xid)) { throw new ArgumentException("Duplicate or case-colliding entity.", nameof(xid)); }
     }
 
-    private void Folder(BaseObjectState owner, string path, string key, NodeId type)
+    private void AddFolders(BaseObjectState owner, string path, IEnumerable<string> keys, NodeId type)
     {
-        var collection = path + "/" + key;
-        var folder = Child(owner, collection, new QualifiedName("collection-" + key, _domain),
-            type, ReferenceTypeIds.Organizes);
-        Text(folder, "CollectionName", key);
-        _folders.Add(collection, folder);
+        var pending = new List<(string Path, BaseObjectState Folder)>();
+        foreach (var key in keys)
+        {
+            var collection = path + "/" + key;
+            var relation = _collectionReference?.Invoke(owner.NodeId, key) ?? ReferenceTypeIds.Organizes;
+            if (relation != ReferenceTypeIds.Organizes &&
+                (relation.IsNull || _context.TypeTable?.IsTypeOf(relation, ReferenceTypeIds.HierarchicalReferences) != true))
+            {
+                throw new ArgumentException("A collection requires a forward hierarchical ReferenceType.");
+            }
+            var folder = Child(owner, collection, new QualifiedName("collection-" + key, _domain), type, relation);
+            Text(folder, "CollectionName", key);
+            pending.Add((collection, folder));
+        }
+        foreach (var item in pending) { _folders.Add(item.Path, item.Folder); }
     }
 
     private BaseObjectState Child(BaseObjectState owner, string path, QualifiedName name, NodeId type, NodeId reference)

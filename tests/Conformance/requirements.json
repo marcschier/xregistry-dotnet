@@ -146259,11 +146259,18 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Federation traverses typed folders using exact CollectionName and Organizes entries. Direct reader permits an unqualified root fallback if no folder mapping supplied. Open check: Require the mapped path for this profile. Verify empty folders, absence of shortcuts, domain References and visibility for callers authorized to read an entry."
+        "note": "Group reads require a mapped collection type. Both folder kinds require Organizes or a declared hierarchical owner Reference and exact CollectionName. Only Organizes selects entries. An authorized Session browses the domain path without a shortcut; empty model folders remain present. Hosts must preserve path visibility when restricting identity reads."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.CollectionOwnershipRequiresTheDeclaredHierarchyBeforeReadingEntries",
+          "OpcUaRegistryReaderTests.ResourceCollectionSelectionUsesTheModelKeyQualifiedEntryAndOrganizes",
+          "OpcUaRegistryReaderTests.NamedGroupCollectionsSelectByCollectionNameAndKeepEqualIdsDistinct",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.DomainCollectionReferencePreservesAnAuthorizedPathWithoutShortcuts",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -153739,11 +153746,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Informative profile summary matches separate document and metadata readers. Typed capabilities and native document units are not established by the FileType fixtures. Open check: Inventory actual server units and declarations rather than inferring membership from a profile name."
+        "note": "The static layout exposes the local document hierarchy with qualified identities and separate Meta and Version attributes. Accessible local aliases and dangling views under MetaXref still require server evidence."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -153775,11 +153785,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Informative profile summary matches separate document and metadata readers. Typed capabilities and native document units are not established by the FileType fixtures. Open check: Inventory actual server units and declarations rather than inferring membership from a profile name."
+        "note": "The layout distinguishes document-backed Resources from sole-Version metadata Objects, rejects the wrong model shape and preserves the read-only Metadata file. Optional names do not replace scoped BrowseName identity. The unit inventory in docs/catalog.md makes no document-backed claim for metadata-only entries."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SnapshotMetadataPinsRawBytesSessionAndWholeDocumentAccess",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryReaderTests.EntityNameMayBeAbsentButRejectsAnInvalidValue"
+        ],
         "nativeEvidence": []
       }
     },
@@ -153809,11 +153823,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Informative profile summary matches separate document and metadata readers. Typed capabilities and native document units are not established by the FileType fixtures. Open check: Inventory actual server units and declarations rather than inferring membership from a profile name."
+        "note": "The effective Model and raw Capabilities files are readable even on an empty layout. Typed Capabilities require an explicit host codec. Discovery checks actual permissions and available operations, not a profile name. The unit inventory in docs/catalog.md distinguishes optional structured, metadata and federation surfaces and does not assert an RC2 ABI."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EmptySnapshotExposesEffectiveModelAndEnabledCapabilitiesWithCompleteFileServices",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.TypedCapabilitiesUseTheAuthorizedRevisionOrReadTheCompleteRawFile",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.WriteDiscoveryUsesEnabledCapabilitiesAndCallerAccessWithoutMutation"
+        ],
         "nativeEvidence": []
       }
     },

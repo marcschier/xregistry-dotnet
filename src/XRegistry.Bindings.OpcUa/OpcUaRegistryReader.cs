@@ -105,6 +105,7 @@ public sealed class OpcUaRegistryReader
     private readonly Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping;
     private readonly Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping;
     private readonly string? modelSourceProperty;
+    private readonly Func<NodeId, string, NodeId?>? collectionReference;
     private RegistryModel? registryModel;
     private bool specVersionValidated;
     private string? acceptedSpecVersion;
@@ -115,13 +116,15 @@ public sealed class OpcUaRegistryReader
     /// The binding-name mapping selects domain Variables that reuse a binding Property BrowseName;
     /// a false result leaves the Variable in its binding role.
     /// An optional ModelSource Property mapping names a domain String Property carrying JSON object text.
+    /// The collection reference mapping can declare one additional forward hierarchical ReferenceType
+    /// for an owner and exact collection key. Entries always require Organizes.
     /// </summary>
     public OpcUaRegistryReader(IOpcUaRegistrySession session, int maxBytes = 64 * 1024 * 1024,
         int chunkSize = 64 * 1024, int maxReferences = 1_000_000, int maxBrowsePages = 10_000,
         Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping = null,
         Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping = null,
         Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping = null,
-        string? modelSourceProperty = null)
+        string? modelSourceProperty = null, Func<NodeId, string, NodeId?>? collectionReference = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
@@ -141,6 +144,7 @@ public sealed class OpcUaRegistryReader
         this.wildcardPropertyMapping = wildcardPropertyMapping;
         this.bindingNameDomainMapping = bindingNameDomainMapping;
         this.modelSourceProperty = modelSourceProperty;
+        this.collectionReference = collectionReference;
     }
 
     /// <summary>Maps the advertised root and confirms it is a Registry; never selects another Registry.</summary>
@@ -696,14 +700,9 @@ public sealed class OpcUaRegistryReader
         return RegistryJson.Parse(entity.ToJsonString()).RootElement;
     }
 
-    /// <summary>Reads one model-typed Group and maps its required Core Properties.</summary>
-    public ValueTask<JsonElement> ReadGroupPropertiesAsync(NodeId registryRoot, string groupCollection,
-        string groupId, NodeId groupType, CancellationToken cancellationToken = default)
-        => ReadGroupPropertiesAsync(registryRoot, groupCollection, groupId, groupType, null, cancellationToken);
-
-    /// <summary>Reads one Group from a mapped GroupCollectionType folder, or a supplied collection node.</summary>
+    /// <summary>Reads one Group from the mapped GroupCollectionType folder.</summary>
     public async ValueTask<JsonElement> ReadGroupPropertiesAsync(NodeId registryRoot, string groupCollection,
-        string groupId, NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken = default)
+        string groupId, NodeId groupType, NodeId groupCollectionType, CancellationToken cancellationToken = default)
     {
         EnsureSpecVersionValidated();
         _ = RequireGroupDefinition(groupCollection);
@@ -717,14 +716,9 @@ public sealed class OpcUaRegistryReader
             cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Resolves and validates one model-typed Group and returns its Session-local NodeId.</summary>
-    public ValueTask<NodeId> ResolveGroupNodeAsync(NodeId registryRoot, string groupCollection,
-        string groupId, NodeId groupType, CancellationToken cancellationToken = default)
-        => ResolveGroupNodeAsync(registryRoot, groupCollection, groupId, groupType, null, cancellationToken);
-
-    /// <summary>Resolves one Group from a mapped GroupCollectionType folder, or a supplied collection node.</summary>
+    /// <summary>Resolves one Group from the mapped GroupCollectionType folder.</summary>
     public async ValueTask<NodeId> ResolveGroupNodeAsync(NodeId registryRoot, string groupCollection,
-        string groupId, NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken = default)
+        string groupId, NodeId groupType, NodeId groupCollectionType, CancellationToken cancellationToken = default)
     {
         EnsureSpecVersionValidated();
         _ = RequireGroupDefinition(groupCollection);
@@ -740,14 +734,9 @@ public sealed class OpcUaRegistryReader
         return group.Target;
     }
 
-    /// <summary>Reads the Group instances of one model-declared GroupType in a selected collection.</summary>
-    public ValueTask<JsonElement> ReadGroupCollectionAsync(NodeId registryRoot, string groupCollection,
-        NodeId groupType, CancellationToken cancellationToken = default)
-        => ReadGroupCollectionAsync(registryRoot, groupCollection, groupType, null, cancellationToken);
-
-    /// <summary>Reads Groups from a mapped GroupCollectionType folder, or a supplied collection node.</summary>
+    /// <summary>Reads Groups from the mapped GroupCollectionType folder.</summary>
     public async ValueTask<JsonElement> ReadGroupCollectionAsync(NodeId registryRoot, string groupCollection,
-        NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken = default)
+        NodeId groupType, NodeId groupCollectionType, CancellationToken cancellationToken = default)
     {
         EnsureSpecVersionValidated();
         _ = RequireGroupDefinition(groupCollection);
@@ -1984,18 +1973,16 @@ public sealed class OpcUaRegistryReader
     }
 
     private async ValueTask<IReadOnlyList<OpcUaReference>> FindGroupsAsync(NodeId registryRoot,
-        string groupCollection, NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken)
+        string groupCollection, NodeId groupType, NodeId groupCollectionType, CancellationToken cancellationToken)
     {
-        if (groupCollectionType is { } mappedType && mappedType.IsNull)
+        if (groupCollectionType.IsNull)
         {
             throw new ArgumentException("GroupCollectionType NodeId must be non-null.",
                 nameof(groupCollectionType));
         }
-        var candidates = groupCollectionType is { } collectionType
-            ? (await FindCollectionAsync(registryRoot, groupCollection, collectionType, cancellationToken)
-                .ConfigureAwait(false)).Children
-            : await BrowseAllAsync(registryRoot, cancellationToken).ConfigureAwait(false);
-        return await SelectEntriesAsync(candidates, groupType, cancellationToken, groupCollectionType?.NamespaceIndex)
+        var folder = await FindCollectionAsync(registryRoot, groupCollection, groupCollectionType, cancellationToken)
+            .ConfigureAwait(false);
+        return await SelectEntriesAsync(folder.Children, groupType, cancellationToken, groupCollectionType.NamespaceIndex)
             .ConfigureAwait(false);
     }
 
@@ -2021,8 +2008,18 @@ public sealed class OpcUaRegistryReader
         var namespaces = await session.ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
         var collections = new List<OpcUaReference>();
         IReadOnlyList<OpcUaReference>? collectionChildren = null;
+        var declared = collectionReference?.Invoke(owner, collection);
+        if (declared is { } relation && relation != ReferenceTypeIds.Organizes &&
+            (relation.IsNull || !await session.IsReferenceTypeOrSubtypeAsync(relation,
+                ReferenceTypeIds.HierarchicalReferences, cancellationToken).ConfigureAwait(false)))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "A domain collection ReferenceType must be hierarchical.");
+        }
         foreach (var candidate in candidates.Where(reference => reference.NodeClass == NodeClass.Object))
         {
+            if (candidate.ReferenceType != ReferenceTypeIds.Organizes &&
+                (declared is null || candidate.ReferenceType != declared)) { continue; }
             if (candidate.TypeDefinition is not { } actualType ||
                 !await session.IsTypeOrSubtypeAsync(actualType, collectionType, cancellationToken)
                     .ConfigureAwait(false))
