@@ -321,6 +321,72 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    [Arguments("SnapshotLayout", true)]
+    [Arguments("OversizeLayout", false)]
+    [Arguments("UnavailableLayout", false)]
+    public async Task TypedCapabilitiesUseTheAuthorizedRevisionOrReadTheCompleteRawFile(string id, bool typed)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var client = await OpenEventClientAsync(server, token);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var reader = connection.Reader;
+        var root = new NodeId(id, server.GroupType.NamespaceIndex);
+        var namespaces = await connection.Adapter.ReadNamespaceArrayAsync(token);
+        var ns = (ushort)namespaces.GetIndex(CompanionNamespaceUri);
+        var dataType = new NodeId("CapabilitiesSnapshotDataType", ns);
+        var decoded = 0;
+        RegistryJson Decode(ExtensionObject value)
+        {
+            decoded++;
+            var context = ServiceMessageContext.CreateEmpty(DefaultTelemetry.Create(static _ => { }));
+            if (!value.TryGetAsBinary(out var bytes, context)) { throw new InvalidOperationException(); }
+            return RegistryJson.Parse(bytes.ToArray());
+        }
+        var flag = await reader.ReadCapabilityAsync(root, "pagination", dataType, Decode, token);
+        await Assert.That(flag.FromSnapshot).IsEqualTo(typed);
+        await Assert.That(flag.Value!.Value.GetBoolean()).IsFalse();
+        var absent = await reader.ReadCapabilityAsync(root, "shortself", dataType, Decode, token);
+        await Assert.That(absent.FromSnapshot).IsFalse();
+        await Assert.That(absent.Value.HasValue).IsFalse();
+        var extension = await reader.ReadCapabilityAsync(root, "federation", dataType, Decode, token);
+        await Assert.That(extension.FromSnapshot).IsFalse();
+        await Assert.That(extension.Value!.Value.GetProperty("resolution").GetString()).IsEqualTo("producer");
+        await Assert.That(decoded).IsEqualTo(typed ? 2 : 0);
+        if (typed)
+        {
+            var invalid = await Assert.ThrowsAsync<FederationException>(async () =>
+                await reader.ReadCapabilityAsync(root, "pagination", dataType,
+                    _ => RegistryJson.Parse("""{"pagination":"false"}"""), token));
+            await Assert.That(invalid!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+            var wrong = await Assert.ThrowsAsync<FederationException>(async () =>
+                await reader.ReadCapabilityAsync(root, "pagination", new NodeId("CapabilitiesDataType", ns), Decode, token));
+            await Assert.That(wrong!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () =>
+                await connection.Adapter.ReadJsonValueAsync(new NodeId(id + "#CapabilitiesSnapshot", root.NamespaceIndex), token));
+            await Assert.That(error!.Code).IsEqualTo(id == "OversizeLayout"
+                ? FederationErrorCode.LimitExceeded : FederationErrorCode.Unavailable);
+        }
+        var file = new NodeId(id + "#Capabilities", root.NamespaceIndex);
+        var handle = await connection.Adapter.OpenAsync(file, 1, token);
+        server.SetMetadataView("other");
+        var changed = await Assert.ThrowsAsync<FederationException>(async () =>
+            await connection.Adapter.ReadAsync(file, handle, 1, token));
+        await Assert.That(changed!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await connection.Adapter.CloseAsync(file, handle, token);
+        server.SetMetadataView(null);
+        var denied = await Assert.ThrowsAsync<FederationException>(async () =>
+            await reader.ReadCapabilityAsync(root, "pagination", dataType, Decode, token));
+        await Assert.That(denied!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(decoded).IsEqualTo(typed ? 2 : 0);
+    }
+
+    [Test]
     public async Task EmptySnapshotExposesEffectiveModelAndEnabledCapabilitiesWithCompleteFileServices()
     {
         await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
@@ -5390,6 +5456,37 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 var groupsType = CollectionType("GroupCollectionType");
                 var resourcesType = CollectionType("ResourceCollectionType");
                 var attributesType = CollectionType("AttributesType");
+                var snapshotType = new DataTypeState
+                {
+                    NodeId = new NodeId("CapabilitiesSnapshotDataType", EventNamespaceIndex),
+                    BrowseName = new QualifiedName("CapabilitiesSnapshotDataType", EventNamespaceIndex),
+                    DisplayName = new LocalizedText("CapabilitiesSnapshotDataType"),
+                    SuperTypeId = DataTypeIds.Structure
+                };
+                var encoding = new BaseObjectState(null)
+                {
+                    NodeId = new NodeId("SnapshotEncoding", EventNamespaceIndex),
+                    BrowseName = new QualifiedName("Default Binary"),
+                    DisplayName = new LocalizedText("Default Binary"),
+                    TypeDefinitionId = ObjectTypeIds.DataTypeEncodingType
+                };
+                encoding.AddReference(ReferenceTypeIds.HasEncoding, true, snapshotType.NodeId);
+                snapshotType.AddReference(ReferenceTypeIds.HasEncoding, false, encoding.NodeId);
+                AddPredefinedNode(SystemContext, snapshotType);
+                AddPredefinedNode(SystemContext, encoding);
+                foreach (var key in new[] { "SnapshotLayout", "OversizeLayout", "UnavailableLayout" })
+                {
+                    var capabilities = RegistryJson.Parse("""{"pagination":false,"federation":{"resolution":"producer"}}""");
+                    var snapshot = new OpcUaRegistryLayout(SystemContext, RegistryModel.Compile(RegistryJson.Parse("{}")),
+                        new NodeId(key, NamespaceIndex), RegistryId.Parse("catalog"), "1.0", revision,
+                        registryType, groupsType, resourcesType, groupType.SuperTypeId, resourceVersionsType.SuperTypeId,
+                        attributesType, capabilities, _ => "model", _ => MetadataView,
+                        new(snapshotType.NodeId, encoding.NodeId, key == "OversizeLayout" ? 19 : 20,
+                            fields => key == "UnavailableLayout" ? (ReadOnlyMemory<byte>?)null :
+                                Encoding.UTF8.GetBytes("""{"pagination":""" + fields.Single().Value.GetRawText() + "}")));
+                    _layouts.Add(snapshot);
+                    AddPredefinedNode(SystemContext, snapshot.Root);
+                }
                 OpcUaRegistryLayout Layout(string id, string model) => new(SystemContext,
                     RegistryModel.Compile(RegistryJson.Parse(model)), new NodeId(id, NamespaceIndex),
                     RegistryId.Parse("catalog"), "1.0", revision, registryType, groupsType, resourcesType,

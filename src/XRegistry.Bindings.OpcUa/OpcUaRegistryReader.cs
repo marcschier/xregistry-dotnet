@@ -17,6 +17,9 @@ public sealed record OpcUaReference(NodeId Target, QualifiedName BrowseName,
 /// <summary>A JSON value and its OPC UA type identity, retained for exact attribute type checks.</summary>
 public sealed record OpcUaJsonValue(JsonElement Value, BuiltInType BuiltInType, string? DataTypeName = null);
 
+/// <summary>One enabled capability. A missing field is distinct from an explicit JSON null.</summary>
+public sealed record OpcUaCapabilityObservation(bool FromSnapshot, JsonElement? Value);
+
 /// <summary>One Browse or BrowseNext page; a continuation point means more results remain.</summary>
 public sealed record OpcUaBrowsePage(IReadOnlyList<OpcUaReference> References, byte[]? ContinuationPoint = null);
 
@@ -71,6 +74,10 @@ public interface IOpcUaRegistrySession
     ValueTask<string> ReadStringAsync(NodeId variable, CancellationToken cancellationToken);
     /// <summary>Reads a Variable Value and converts supported OPC UA scalar values to JSON.</summary>
     ValueTask<OpcUaJsonValue> ReadJsonValueAsync(NodeId variable, CancellationToken cancellationToken);
+    /// <summary>Reads one scalar CapabilitiesSnapshotDataType, verifying its declaration and encoding.
+    /// Returns null when the Session has no typed reader or the value is unavailable.</summary>
+    ValueTask<ExtensionObject?> ReadCapabilitiesSnapshotAsync(NodeId variable, NodeId dataType,
+        CancellationToken cancellationToken) => ValueTask.FromResult<ExtensionObject?>(null);
     /// <summary>Reads a Variable Value as an OPC UA ExpandedNodeId.</summary>
     ValueTask<ExpandedNodeId> ReadExpandedNodeIdAsync(NodeId variable, CancellationToken cancellationToken);
     /// <summary>Reads the exact declared RegistryOriginDataType without a JSON conversion.</summary>
@@ -2275,6 +2282,72 @@ public sealed class OpcUaRegistryReader
     /// <summary>Reads the authoritative <c>Capabilities</c> JSON document through its FileType Object.</summary>
     public ValueTask<System.Text.Json.JsonDocument> ReadCapabilitiesAsync(NodeId root,
         CancellationToken cancellationToken = default) => ReadJsonAsync(root, "Capabilities", cancellationToken);
+
+    /// <summary>Reads an enabled standard field from a canonical snapshot when represented, otherwise
+    /// reads the authoritative FileType. Extension fields always use the raw file.</summary>
+    /// <remarks>Supply the registered companion DataType and a trusted codec for this Session.
+    /// The codec must preserve field presence and native values, returning null for unsupported encodings.
+    /// CapabilitiesInfo is never consulted. Separate calls are not a revision-matched pair.</remarks>
+    public async ValueTask<OpcUaCapabilityObservation> ReadCapabilityAsync(NodeId root, string name,
+        NodeId snapshotDataType, Func<ExtensionObject, RegistryJson?> decode,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(decode);
+        EnsureSpecVersionValidated();
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = session.SessionIdentity;
+        if (!snapshotDataType.IsNull && FederationCapabilities.IsStandardField(name))
+        {
+            var namespaces = await session.ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+            RequireFileSession(identity);
+            var ns = namespaces.GetIndex("http://opcfoundation.org/UA/xRegistry/");
+            if (ns <= 0 || snapshotDataType.NamespaceIndex != ns)
+            {
+                throw new ArgumentException("Use the Session's xRegistry CapabilitiesSnapshotDataType.", nameof(snapshotDataType));
+            }
+            var matches = (await BrowseAllCoreAsync(root, cancellationToken).ConfigureAwait(false))
+                .Where(child => child.BrowseName == new QualifiedName("CapabilitiesSnapshot", (ushort)ns) &&
+                    child.NodeClass == NodeClass.Variable).ToArray();
+            var properties = await FilterPropertyVariablesAsync(matches, cancellationToken).ConfigureAwait(false);
+            RequireFileSession(identity);
+            if (properties.Count != 0)
+            {
+                var node = Unique(properties, "CapabilitiesSnapshot").Target;
+                var snapshot = await session.ReadCapabilitiesSnapshotAsync(node, snapshotDataType, cancellationToken)
+                    .ConfigureAwait(false);
+                RequireFileSession(identity);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (snapshot is { } encoded && decode(encoded) is { } decoded)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    RequireFileSession(identity);
+                    var fields = ParseMappedJsonObject(decoded.RootElement.GetRawText(), "CapabilitiesSnapshot");
+                    if (fields.TryGetProperty(name, out var value))
+                    {
+                        var valid = name switch
+                        {
+                            "pagination" or "shortself" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+                            "available" or "compatibilities" or "events" => value.ValueKind == JsonValueKind.Object,
+                            _ => value.ValueKind == JsonValueKind.Array &&
+                                value.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String)
+                        };
+                        if (!valid)
+                        {
+                            throw new FederationException(FederationErrorCode.InvalidPackage,
+                                "The typed capability has the wrong value kind.");
+                        }
+                        return new(true, value);
+                    }
+                }
+            }
+        }
+        RequireFileSession(identity);
+        using var document = await ReadCapabilitiesAsync(root, cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
+        var raw = ParseMappedJsonObject(document.RootElement.GetRawText(), "Capabilities FileType");
+        return new(false, raw.TryGetProperty(name, out var member) ? member : null);
+    }
 
     /// <summary>Reads offered capabilities from an explicitly mapped domain String Property or Capabilities member.</summary>
     /// <remarks>The mapping names a JSON object. The enabled Capabilities document is never used as a fallback.</remarks>

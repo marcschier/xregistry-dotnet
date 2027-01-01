@@ -168,6 +168,10 @@ public enum FederationResolutionOwner
 /// <summary>Interpretation of the enabled (not offered) federation capability.</summary>
 public static class FederationCapabilities
 {
+    internal static bool IsStandardField(string name) =>
+        name is "available" or "compatibilities" or "events" or "flags" or "formats" or "ignores" or
+            "mutable" or "pagination" or "shortself" or "specversions" or "versionmodes";
+
     /// <summary>Absent means consumer; malformed or unsupported signals are never defaulted.</summary>
     public static FederationResolutionOwner GetResolutionOwner(JsonElement enabledCapabilities)
     {

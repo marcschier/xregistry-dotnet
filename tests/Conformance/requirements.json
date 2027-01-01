@@ -147662,11 +147662,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Required base metadata and raw Model and Capabilities are read even with empty model. CapabilitiesInfo and Snapshot are not treated as ordinary projected attributes. Typed pairing and writable capability Server behavior are not demonstrated. Open check: Verify mandatory file children, canonical typed view, pinned revision and authorization, typed oversize failure with readable raw file, staging and pre-request settings."
+        "note": "The layout exposes the common Registry Properties and both raw files even for an empty Model. A configured host binding adds the canonical snapshot Property, separate from the optional convenience view. The host supplies the registered companion declarations and codec; these tests do not qualify an RC2 NodeSet."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EmptySnapshotExposesEffectiveModelAndEnabledCapabilitiesWithCompleteFileServices",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.TypedCapabilitiesUseTheAuthorizedRevisionOrReadTheCompleteRawFile",
+          "OpcUaRegistryReaderTests.RegistryPropertyMappingRequiresCoreFieldsAndPreservesTypedValues"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147915,11 +147919,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Required base metadata and raw Model and Capabilities are read even with empty model. CapabilitiesInfo and Snapshot are not treated as ordinary projected attributes. Typed pairing and writable capability Server behavior are not demonstrated. Open check: Verify mandatory file children, canonical typed view, pinned revision and authorization, typed oversize failure with readable raw file, staging and pre-request settings."
+        "note": "The Client checks the companion-qualified Property, declared DataType and encoding owner. It distinguishes false, absent and explicit null. Unsupported, unavailable, oversized and unrepresented observations use the raw file without reading CapabilitiesInfo. Extension fields bypass the typed view; invalid values and access denial do not trigger fallback."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.TypedCapabilitiesUseTheAuthorizedRevisionOrReadTheCompleteRawFile",
+          "OpcUaRegistryReaderTests.MissingCanonicalSnapshotIgnoresConvenienceAndForeignNamesAndUsesRawPresence"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147950,11 +147957,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Required base metadata and raw Model and Capabilities are read even with empty model. CapabilitiesInfo and Snapshot are not treated as ordinary projected attributes. Typed pairing and writable capability Server behavior are not demonstrated. Open check: Verify mandatory file children, canonical typed view, pinned revision and authorization, typed oversize failure with readable raw file, staging and pre-request settings."
+        "note": "A detached immutable layout derives the raw file and host-encoded typed body from the same committed capabilities under the same authorization callback. A changed view invalidates an open raw handle. Unavailable and oversized snapshots fail Value reads while raw remains readable. Independent Client reads carry distinct provenance and are not presented as a pair. The fixture codec exercises the transport, not the unpublished companion ABI."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.TypedCapabilitiesUseTheAuthorizedRevisionOrReadTheCompleteRawFile"
+        ],
         "nativeEvidence": []
       }
     },

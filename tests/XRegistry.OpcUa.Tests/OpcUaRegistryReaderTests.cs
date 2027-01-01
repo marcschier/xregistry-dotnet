@@ -8805,6 +8805,29 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    public async Task MissingCanonicalSnapshotIgnoresConvenienceAndForeignNamesAndUsesRawPresence()
+    {
+        var session = SourceSession();
+        session.NamespaceArray = ["http://opcfoundation.org/UA/", "urn:domain", "http://opcfoundation.org/UA/xRegistry/"];
+        session.BrowsePages[File] = new([new([SpecVersionRef(), FileRef("Capabilities"),
+            VariableRef("CapabilitiesSnapshot"),
+            VariableRef("CapabilitiesInfo") with { BrowseName = new QualifiedName("CapabilitiesInfo", 2) }])]);
+        session.Chunks.Clear();
+        session.Chunks.AddRange(["""{"pagination":false,"federation":null}"""u8.ToArray(), [],
+            """{"pagination":false,"federation":null}"""u8.ToArray(), []]);
+        var reader = new OpcUaRegistryReader(session);
+        await reader.ReadSpecVersionAsync(File, _ => true);
+        var type = new NodeId("CapabilitiesSnapshotDataType", 2);
+        var raw = await reader.ReadCapabilityAsync(File, "pagination", type, _ => throw new InvalidOperationException());
+        await Assert.That(raw.FromSnapshot).IsFalse();
+        await Assert.That(raw.Value!.Value.GetBoolean()).IsFalse();
+        var extension = await reader.ReadCapabilityAsync(File, "federation", type, _ => throw new InvalidOperationException());
+        await Assert.That(extension.Value!.Value.ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(session.JsonValueReads.Count).IsZero();
+        await Assert.That(session.ClosedFiles.Count).IsEqualTo(2);
+    }
+
+    [Test]
     [Arguments(false, """{"flags":["inline"]}""", null)]
     [Arguments(false, "[]", FederationErrorCode.InvalidPackage)]
     [Arguments(false, null, FederationErrorCode.NotFound)]

@@ -753,6 +753,47 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
     }
 
     /// <inheritdoc />
+    public async ValueTask<ExtensionObject?> ReadCapabilitiesSnapshotAsync(NodeId variable, NodeId dataType,
+        CancellationToken cancellationToken)
+    {
+        var identity = session.SessionId;
+        var declared = await ReadAttributeAsync(variable, Attributes.DataType, identity, cancellationToken)
+            .ConfigureAwait(false);
+        if (declared.AsBoxedObject() is not NodeId actual || actual != dataType)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "CapabilitiesSnapshot does not declare the selected DataType.");
+        }
+        Variant result;
+        try
+        {
+            result = await ReadAttributeAsync(variable, Attributes.Value, identity, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FederationException error) when (error.InnerException is ServiceResultException status &&
+            (status.StatusCode == StatusCodes.BadEncodingLimitsExceeded || status.StatusCode == StatusCodes.BadNotSupported ||
+             status.StatusCode == StatusCodes.BadNoData || status.StatusCode == StatusCodes.BadWaitingForInitialData ||
+             status.StatusCode == StatusCodes.BadNotReadable))
+        {
+            return null;
+        }
+        if (result.AsBoxedObject() is not ExtensionObject value)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "CapabilitiesSnapshot requires a scalar ExtensionObject.");
+        }
+        var types = await BrowseOnce(Local(value.TypeId), BrowseDirection.Inverse, ReferenceTypeIds.HasEncoding,
+            cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
+        if (types.Count != 1 || types[0].NodeClass != NodeClass.DataType || Local(types[0].NodeId) != dataType ||
+            types[0].BrowseName != new QualifiedName("CapabilitiesSnapshotDataType", dataType.NamespaceIndex))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The snapshot encoding does not identify the selected CapabilitiesSnapshotDataType.");
+        }
+        return value;
+    }
+
+    /// <inheritdoc />
     public async ValueTask<OpcUaRegistryOriginValue> ReadRegistryOriginAsync(NodeId variable,
         NodeId expectedDataType, CancellationToken cancellationToken)
     {

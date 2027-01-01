@@ -1119,6 +1119,16 @@ Use `ReadCapabilitiesOfferedAsync` with the name of a documented domain String
 Property or a member of the raw `Capabilities` file. The selected value must
 be a JSON object; a missing mapping target does not return enabled capabilities.
 
+For a single enabled capability, `ReadCapabilityAsync` accepts the Session's
+`CapabilitiesSnapshotDataType` NodeId and a trusted decoder. It checks the
+declared type and the encoding's inverse `HasEncoding` reference before
+decoding. `FromSnapshot` distinguishes typed values from raw observations.
+Missing typed fields and unavailable or oversized snapshots use the raw
+`Capabilities` file. Extension fields such as `federation` always use the
+file. Neither `CapabilitiesInfo` nor a default supplies a missing field.
+Access denial and malformed typed values are errors, not fallback signals.
+Independent reads do not establish that two observations share a revision.
+
 `OpcUaMetadataWriter.WriteAsync` processes decoded `WriteMetadata` and
 `ApplyChanges` requests for Groups and sole-Version metadata Resources.
 The host supplies the companion decoder, Method declarations, identity mapper
@@ -1409,6 +1419,15 @@ Server's type table before building the layout. `AddGroup` and
 and Versions types before attaching the entry.
 The root exposes the effective `Model` and enabled `Capabilities`
 as read-only files even when there are no Groups.
+To expose `CapabilitiesSnapshot`, pass `OpcUaCapabilitiesBinding` with
+the registered companion DataType and binary encoding IDs, a body size
+limit and a host codec. The codec receives only the standard fields present
+in the same committed capabilities as the raw file. Encode them without coercion.
+The layout copies the result and checks the same access policy on each
+read. A null encoding reports `Bad_NoData`; an oversized body reports
+`Bad_EncodingLimitsExceeded` without truncation. Neither disables raw reads.
+Retain the layout while handles are open. Publish a new layout when the
+revision or its authorized representation changes.
 Supply `OpcUaEntityRevision` timestamps in UTC at 100-nanosecond precision.
 The layout rejects values at or before 1601-01-01T00:00:00Z, `DateTime.MaxValue`
 and any value that cannot round-trip through the SDK's `DateTimeUtc`.

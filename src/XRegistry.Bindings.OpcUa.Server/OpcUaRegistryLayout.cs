@@ -8,6 +8,11 @@ using XRegistry.Federation;
 
 namespace XRegistry.Bindings.OpcUa.Server;
 
+/// <summary>Host-registered CapabilitiesSnapshotDataType and its binary encoding. The codec must
+/// encode only represented standard fields, without supplying defaults. Return null if unavailable.</summary>
+public sealed record OpcUaCapabilitiesBinding(NodeId DataType, NodeId BinaryEncoding, int MaxBodyBytes,
+    Func<IReadOnlyDictionary<string, JsonElement>, ReadOnlyMemory<byte>?> Encode);
+
 /// <summary>Committed values for the common read-only entity Properties.</summary>
 public sealed record OpcUaEntityRevision(uint Epoch, DateTime CreatedAt, DateTime ModifiedAt, string? Name = null)
 {
@@ -46,7 +51,7 @@ public sealed class OpcUaRegistryLayout
         BaseObjectTypeState groupCollectionType, BaseObjectTypeState resourceCollectionType,
         NodeId groupBaseType, NodeId versionsBaseType, BaseObjectTypeState attributesType,
         RegistryJson enabledCapabilities, Func<ISystemContext, string?> authorizeModel,
-        Func<ISystemContext, string?> authorizeCapabilities)
+        Func<ISystemContext, string?> authorizeCapabilities, OpcUaCapabilitiesBinding? capabilitiesBinding = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context;
@@ -95,11 +100,57 @@ public sealed class OpcUaRegistryLayout
         Snapshot(Root, "Model", Encoding.UTF8.GetBytes(model.EffectiveModel.RootElement.GetRawText()), authorizeModel);
         Snapshot(Root, "Capabilities", Encoding.UTF8.GetBytes(enabledCapabilities.RootElement.GetRawText()),
             authorizeCapabilities);
+        if (capabilitiesBinding is not null)
+        {
+            AddCapabilitiesSnapshot(enabledCapabilities, authorizeCapabilities, capabilitiesBinding);
+        }
         foreach (var key in model.Groups.Keys) { Folder(Root, "", key, groupFolderType); }
     }
 
     /// <summary>Gets the root to register after binding the host's services and domain data.</summary>
     public BaseObjectState Root { get; }
+
+    private void AddCapabilitiesSnapshot(RegistryJson capabilities, Func<ISystemContext, string?> authorize,
+        OpcUaCapabilitiesBinding binding)
+    {
+        if (binding.DataType.NamespaceIndex != _companion || binding.BinaryEncoding.NamespaceIndex != _companion ||
+            binding.DataType == binding.BinaryEncoding || binding.MaxBodyBytes <= 0 || binding.Encode is null)
+        {
+            throw new ArgumentException("Supply distinct companion DataType and encoding identifiers, a positive limit and a codec.",
+                nameof(binding));
+        }
+        var fields = capabilities.RootElement.EnumerateObject()
+            .Where(property => FederationCapabilities.IsStandardField(property.Name))
+            .ToDictionary(property => property.Name, property => property.Value, StringComparer.Ordinal);
+        var encoded = binding.Encode(fields);
+        var status = encoded is null ? StatusCodes.BadNoData :
+            encoded.Value.Length > binding.MaxBodyBytes ? StatusCodes.BadEncodingLimitsExceeded : StatusCodes.Good;
+        var snapshot = encoded is { } bytes && status == StatusCodes.Good
+            ? Variant.From(new ExtensionObject(new ExpandedNodeId(binding.BinaryEncoding), ByteString.From(bytes.ToArray())))
+            : default;
+        const string name = "CapabilitiesSnapshot";
+        Root.AddChild(new BaseDataVariableState(Root)
+        {
+            NodeId = Id("#" + name),
+            BrowseName = new QualifiedName(name, _companion),
+            DisplayName = new LocalizedText(name),
+            ReferenceTypeId = ReferenceTypeIds.HasProperty,
+            TypeDefinitionId = VariableTypeIds.PropertyType,
+            DataType = binding.DataType,
+            ValueRank = ValueRanks.Scalar,
+            StatusCode = StatusCodes.Good,
+            AccessLevel = AccessLevels.CurrentRead,
+            UserAccessLevel = AccessLevels.CurrentRead,
+            OnSimpleReadValue = (ISystemContext context, NodeState _, ref Variant value) =>
+            {
+                value = default;
+                if (string.IsNullOrEmpty(authorize(context))) { return StatusCodes.BadUserAccessDenied; }
+                if (status != StatusCodes.Good) { return new ServiceResult(status); }
+                value = snapshot;
+                return ServiceResult.Good;
+            }
+        });
+    }
 
     /// <summary>Forward Session closure to all files in this snapshot.</summary>
     public void CloseSession(NodeId sessionId)
