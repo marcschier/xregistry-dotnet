@@ -977,6 +977,10 @@ public sealed partial class RegistryEngine
             {
                 var entity = Require(key);
                 var input = body ?? new JsonObject();
+                if (_operation.OpcUaDeleteEpoch is { } expected)
+                {
+                    CheckOpcUaDelete(path, entity, expected);
+                }
                 if (_flags.Epoch is { } epoch && !_flags.Ignore.Contains("epoch"))
                 {
                     if (path.Kind == RegistryPathKind.Resource)
@@ -990,6 +994,33 @@ public sealed partial class RegistryEngine
                 }
 
                 DeleteEntity(entity, input);
+            }
+        }
+
+        private void CheckOpcUaDelete(RegistryPath path, Entity entity, uint expected)
+        {
+            var counter = entity;
+            if (path.Kind == RegistryPathKind.Version)
+            {
+                if (!ResourceDefinition(path).HasDocument ||
+                    ChildCount(ResourceKey(path) + "/versions") <= 1)
+                {
+                    throw ServerErrors.Create("invalid_state", entity.Key, "The only Version cannot be deleted independently.");
+                }
+            }
+            else if (path.Kind == RegistryPathKind.Resource && !ResourceDefinition(path).HasDocument)
+            {
+                var versions = Children(entity.Key + "/versions");
+                if (ResourceDefinition(path).MaxVersions != 1 || versions.Count != 1)
+                {
+                    throw ServerErrors.Create("unsupported_operation", entity.Key, "A native metadata Resource requires a sole Version.");
+                }
+                counter = versions[0];
+            }
+            if (expected != 0 && (counter.Original["epoch"] is not { } epoch ||
+                ServerJson.Unsigned(epoch, counter.Key) != expected))
+            {
+                throw ServerErrors.Create("mismatched_epoch", entity.Key, "The native Delete precondition failed.");
             }
         }
 
@@ -1043,6 +1074,7 @@ public sealed partial class RegistryEngine
                     CheckId(input, ResourceDefinition(path).Singular + "id", path.ResourceId!.Value, entity.Key);
                 }
                 Guard(entity, input, "versionid", path.VersionId!.Value);
+                if (_operation.OpcUaDeleteEpoch is not null) { CheckRemovalPromise(entity); }
                 var resource = Require(ResourceKey(path));
                 if (ServerJson.Boolean(resource.Attributes, "readonly"))
                 {

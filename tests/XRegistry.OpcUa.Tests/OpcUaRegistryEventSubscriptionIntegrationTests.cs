@@ -3158,6 +3158,47 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That((await rejected.Task).CodeBits).IsEqualTo(StatusCodes.BadCertificateUntrusted.CodeBits);
     }
 
+    [Test]
+    public async Task EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "deployer")], "test"));
+        var context = new RegistryOperationContext(caller);
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "registry",
+            PublicRoot = new("https://registry.example.test"),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""{"groups":{"teams":{"singular":"team"}}}"""))
+        }, store, new PermitAllPolicy());
+        var path = RegistryPath.Parse("/teams/team-a");
+        await engine.ExecuteAsync(new(RegistryAction.Replace, path) { Metadata = RegistryJson.Parse("{}") }, context, token);
+        await engine.ExecuteAsync(new(RegistryAction.Patch, path) { Metadata = RegistryJson.Parse("{}") }, context, token);
+        var handler = new OpcUaDeleteMethodHandler(engine, (identity, _) =>
+            ValueTask.FromResult(identity.DisplayName == "deployer" ? caller : null));
+        var password = RandomNumberGenerator.GetBytes(24);
+        await using var server = await InProcessRegistryServer.StartAsync(deployment:
+            new(null, password, RandomNumberGenerator.GetBytes(24), new(false), handler));
+        var client = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var writer = new OpcUaRegistryWriter(connection.Reader);
+        using var before = await store.ReadSnapshotAsync(token);
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await writer.DeleteAsync(server.GroupNode, 2, token));
+        await Assert.That(((ServiceResultException)failure!.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadInvalidState);
+        using var rejected = await store.ReadSnapshotAsync(token);
+        await Assert.That(rejected.Generation).IsEqualTo(before.Generation);
+        await writer.DeleteAsync(server.GroupNode, 1, token);
+        using var after = await store.ReadSnapshotAsync(token);
+        await Assert.That(after.Generation).IsEqualTo(before.Generation + 1);
+        await Assert.That(after.Find(path.ToXid())).IsNull();
+        var batches = await engine.ReadEventBatchesAsync(context, cancellationToken: token);
+        await Assert.That(batches.SelectMany(batch => batch.Events.RootElement.EnumerateArray())
+            .Count(item => item.GetProperty("type").GetString() == "io.xregistry.group.deleted")).IsEqualTo(1);
+    }
+
     private static async ValueTask<(ApplicationInstance Application, OpcUaSessionConnection Connection)>
         OpenEventClientAsync(InProcessRegistryServer server, CancellationToken cancellationToken,
             int maxRememberedIds = OpcUaSessionConnection.DefaultMaxRememberedEventSubscriptionIds,
@@ -3793,8 +3834,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             server.ResourceCollectionType);
     }
 
-    private sealed record DeploymentFixture(OpcUaDeploymentMethodHandler Handler, byte[] Password, byte[] OtherPassword,
-        DeploymentCommitReplyGate CommitReply);
+    private sealed record DeploymentFixture(OpcUaDeploymentMethodHandler? Handler, byte[] Password, byte[] OtherPassword,
+        DeploymentCommitReplyGate CommitReply, OpcUaDeleteMethodHandler? Delete = null);
 
     private sealed class DeploymentCommitReplyGate(bool holdReply)
     {
@@ -5257,7 +5298,23 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             AddPredefinedNode(SystemContext, registryUpdatedEventType);
             AddPredefinedNode(SystemContext, groupCreatedEventType);
             AddPredefinedNode(SystemContext, foreignGroupCreatedEventType);
-            if (deployment is not null)
+            if (deployment?.Delete is { } delete)
+            {
+                var method = new MethodState(group)
+                {
+                    NodeId = new NodeId("Registry.Group.Delete", NamespaceIndex),
+                    BrowseName = new QualifiedName("Delete", EventNamespaceIndex),
+                    DisplayName = new LocalizedText("Delete"),
+                    ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                    Executable = true,
+                    UserExecutable = true
+                };
+                method.CreateOrReplaceInputArguments(SystemContext, null).Value =
+                    [CreateArgument("ExpectedEpoch", DataTypeIds.UInt32)];
+                delete.Bind(group.NodeId, RegistryPath.Parse("/teams/team-a"), method);
+                group.AddChild(method);
+            }
+            if (deployment?.Handler is not null)
             {
                 var deploymentType = OpcUaDeploymentAddressSpace.CreateType(SystemContext, "FederationDeploymentType");
                 _ = OpcUaDeploymentAddressSpace.Attach(SystemContext, root, deploymentType, "Registry.Deployment", deployment.Handler);

@@ -1181,6 +1181,23 @@ caller selects the applicable counter: `Epoch` for Groups, exact Versions and
 Metadata Resources, or `MetaEpoch` for document-backed logical Resource
 deletion and Meta labels. Sending the argument does not establish that the
 Server enforces comparison or performs deletion atomically.
+
+For an engine-backed Server, bind `OpcUaDeleteMethodHandler` to the owning
+Object, its exact Core path and a host-declared `Delete(ExpectedEpoch: UInt32)`
+Method with no outputs. The NodeManager must support asynchronous Calls.
+The handler requires `SignAndEncrypt`, an authenticated Session identity,
+a host-supplied principal and Core authorization. The host must keep the
+Object-to-path mapping current and retire deleted nodes. The handler does
+not update a detached `OpcUaRegistryLayout` in place.
+
+The engine checks the counter and removal promises in the deleting
+transaction. A metadata-only mapping exposes the sole metadata Version's
+epoch, not the Resource Meta counter. A stale guard, future removal date or
+attempt to delete the last Version returns `Bad_InvalidState`. Counter
+overflow returns `Bad_OutOfRange`. Deleting a sticky default clears stickiness
+and selects the newest remaining Version. If the reply is lost or the commit
+outcome is uncertain, reconcile the Registry before retrying.
+
 Resource creation results retain the exact Version NodeId and assigned Version
 identifier. Both creation Methods reject an empty assigned identifier or one
 that differs from an explicit requested Version, including case differences.

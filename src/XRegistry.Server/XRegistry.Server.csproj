@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="XRegistry.AspNetCore" />
+    <InternalsVisibleTo Include="XRegistry.Bindings.OpcUa.Server" />
     <InternalsVisibleTo Include="XRegistry.Federation" />
     <InternalsVisibleTo Include="XRegistry.Publication.Server" />
   </ItemGroup>

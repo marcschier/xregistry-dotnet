@@ -147205,11 +147205,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Exact zero refuses dispatch; omitted and nonzero preconditions pass through to a caller-selected node. Client cannot establish which counter the Server compares. Open check: Demonstrate Group, logical Meta and exact Version guards, descendant removal dates and Bad_InvalidState without mutation or event."
+        "note": "The engine-backed Delete handler checks the committed counter and removal promises in one transaction. A failed guard returns Bad_InvalidState without advancing generation or emitting an event. The Client refuses an exact-zero comparison without dispatch."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaDeleteMethodHandlerTests.DeleteUsesTheTargetCounterAndRejectsStaleCallsWithoutEvents",
+          "OpcUaDeleteMethodHandlerTests.UnconditionalDeleteStillHonorsDescendantRemovalPromises",
+          "OpcUaRegistryReaderTests.ExactZeroDeleteIsNotSentAsAnUnguardedNativeCall",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148170,11 +148175,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Exact zero refuses dispatch; omitted and nonzero preconditions pass through to a caller-selected node. Client cannot establish which counter the Server compares. Open check: Demonstrate Group, logical Meta and exact Version guards, descendant removal dates and Bad_InvalidState without mutation or event."
+        "note": "An encrypted Group Delete sends the caller's guard. The Server rejects a stale Group epoch with Bad_InvalidState, then accepts the current value once. A descendant's future removal date blocks the cascade even with ExpectedEpoch zero."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit",
+          "OpcUaDeleteMethodHandlerTests.UnconditionalDeleteStillHonorsDescendantRemovalPromises",
+          "OpcUaDeleteMethodHandlerTests.DeleteUsesTheTargetCounterAndRejectsStaleCallsWithoutEvents"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149195,11 +149204,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Exact zero refuses dispatch; omitted and nonzero preconditions pass through to a caller-selected node. Client cannot establish which counter the Server compares. Open check: Demonstrate Group, logical Meta and exact Version guards, descendant removal dates and Bad_InvalidState without mutation or event."
+        "note": "The writer resolves the logical Object. The engine compares a nonzero ExpectedEpoch against Resource Meta, not Version metadata. Zero disables only that comparison. Removal promises and the full cascade are checked before publication."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.CoreDeleteDispatchesOnlyOneResolvedEntityAndNeverEmulatesACollection",
+          "OpcUaDeleteMethodHandlerTests.DeleteUsesTheTargetCounterAndRejectsStaleCallsWithoutEvents",
+          "OpcUaDeleteMethodHandlerTests.UnconditionalDeleteStillHonorsDescendantRemovalPromises"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149228,11 +149241,13 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Individual Delete Calls do not demonstrate server removal of the full hierarchy or safe default reselection. Open check: Test only-Version rejection, sticky and ordinary default deletion, no detached Versions, and surviving Meta counter advance without unrelated Version changes."
+        "note": "The native handler commits the Core cascade in one generation. Both Group and Resource deletion remove all exact Versions from the committed index and stored records, not just from the default projection. The host must retire the corresponding projected nodes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaDeleteMethodHandlerTests.DeleteUsesTheTargetCounterAndRejectsStaleCallsWithoutEvents"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149435,11 +149450,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Exact zero refuses dispatch; omitted and nonzero preconditions pass through to a caller-selected node. Client cannot establish which counter the Server compares. Open check: Demonstrate Group, logical Meta and exact Version guards, descendant removal dates and Bad_InvalidState without mutation or event."
+        "note": "The writer resolves the exact Version Object, not its logical owner. The Server compares a nonzero guard to that Version's epoch, retains other Versions and repairs their ancestry where necessary. The client refuses atomic collection deletion rather than substituting individual Calls."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.CoreDeleteDispatchesOnlyOneResolvedEntityAndNeverEmulatesACollection",
+          "OpcUaDeleteMethodHandlerTests.DeleteUsesTheTargetCounterAndRejectsStaleCallsWithoutEvents",
+          "OpcUaDeleteMethodHandlerTests.RemovingTheOrdinaryDefaultDoesNotUpdateTheSurvivingRootVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149468,11 +149487,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Individual Delete Calls do not demonstrate server removal of the full hierarchy or safe default reselection. Open check: Test only-Version rejection, sticky and ordinary default deletion, no detached Versions, and surviving Meta counter advance without unrelated Version changes."
+        "note": "The native Delete guard rejects a sole Version with Bad_InvalidState before the ordinary Core last-Version cascade. Deleting a default selects its replacement within the same transaction and clears obsolete stickiness."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaDeleteMethodHandlerTests.DeleteRefusesTheLastVersionAndReplacesAStickyDefaultInOneCommit",
+          "OpcUaDeleteMethodHandlerTests.RemovingTheOrdinaryDefaultDoesNotUpdateTheSurvivingRootVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149501,11 +149523,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Individual Delete Calls do not demonstrate server removal of the full hierarchy or safe default reselection. Open check: Test only-Version rejection, sticky and ordinary default deletion, no detached Versions, and surviving Meta counter advance without unrelated Version changes."
+        "note": "With and without default reselection, Version deletion advances Meta once and sets MetaModifiedAt to the request time. A surviving root Version retains its epoch and time. An ancestry repair increments the affected Version and rolls back on UInt32 overflow."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaDeleteMethodHandlerTests.VersionRemovalUpdatesMetaTimeOnceWithOrWithoutDefaultSwitch",
+          "OpcUaDeleteMethodHandlerTests.DeleteRefusesTheLastVersionAndReplacesAStickyDefaultInOneCommit",
+          "OpcUaDeleteMethodHandlerTests.DeleteRollsBackOnParentOrAncestryEpochOverflow"
+        ],
         "nativeEvidence": []
       }
     },

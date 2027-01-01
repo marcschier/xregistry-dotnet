@@ -369,7 +369,12 @@ public sealed partial class RegistryEngine
         {
             if (!entity.Dirty)
             {
-                entity.Attributes["epoch"] = ServerJson.Integer(ServerJson.Unsigned(entity.Original["epoch"]!, entity.Key) + 1);
+                var epoch = ServerJson.Unsigned(entity.Original["epoch"]!, entity.Key);
+                if (_operation.OpcUaDeleteEpoch is not null && epoch >= uint.MaxValue)
+                {
+                    throw ServerErrors.Create("epoch_overflow", entity.Key, "The updated epoch would exceed UInt32.");
+                }
+                entity.Attributes["epoch"] = ServerJson.Integer(epoch + 1);
                 entity.Attributes["modifiedat"] = _now;
                 entity.Dirty = true;
             }

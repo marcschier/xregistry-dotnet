@@ -111,6 +111,7 @@ public sealed record RegistryOperation
     internal string? WotClosureFingerprint { get; init; }
     internal WotPublicationPrecondition? WotPublicationPrecondition { get; init; }
     internal RegistryDeploymentCommit? DeploymentCommit { get; init; }
+    internal uint? OpcUaDeleteEpoch { get; init; }
 }
 
 /// <summary>A request-scoped lifetime shared across host authorization, route description, execution and cleanup.</summary>

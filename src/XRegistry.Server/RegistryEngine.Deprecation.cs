@@ -15,7 +15,7 @@ public sealed partial class RegistryEngine
                 ServerJson.Text(deprecated, "removal") is { } removal &&
                 ServerJson.CompareTimestamps(_now, removal) < 0)
             {
-                throw ServerErrors.Create("bad_request", entity.Key,
+                throw ServerErrors.Create(_operation.OpcUaDeleteEpoch is null ? "bad_request" : "invalid_state", entity.Key,
                     "The entity cannot be deleted before its declared deprecation removal time.");
             }
         }
