@@ -1141,6 +1141,16 @@ When one interaction creates both a Resource and its first Version, assign
 distinct `SourceNode` and `SourceName` values to their routes. The sink
 rejects a collision before reporting any event from the batch.
 
+For an alias without materialized Version Objects, declare the native route
+before enabling Version events. One mapping uses the alias Version XID as
+`SourceName`, a server-owned String NodeId formed from a reserved prefix
+and that XID as `SourceNode`, and the alias Resource as notifier. Keep the
+target's identity separate. On target deletion use `DeletionNotifierXid`
+for each Version: the alias survives even if the target does not. The Core
+outbox retains `resource.updated` for the dangling alias. RC2 omits that
+native update when the default epoch is unavailable, but still reports
+the Version deletions. Do not invent an epoch or report alias deletion.
+
 The host supplies the companion decoder, Method declarations, identity mapper
 and a bounded result encoder. The encoder must not send the result: it runs
 before commit so an encoding failure can still abort the transaction.
@@ -1393,6 +1403,16 @@ To select notifications that report a change to `name`, check
 `notification.Changed?.Contains("name", StringComparer.Ordinal) == true`
 after decoding. Do not rely on array order, a fixed index or a server-side
 membership operator. An omitted list does not establish which fields changed.
+
+For different subscriber permissions, use `OpcUaRegistryEventSink.PublishToAsync`
+instead of broadcasting the same batch. Pass each active monitored item once.
+The host checks notifier reachability and event access in `canDeliver` and
+checks individual names in `canDisclose`, including names removed by the
+transaction. Return false for any name whose disclosure is uncertain. The
+sink omits the entire `Changed` list for that item while the SDK still applies
+its event filter. Coordinate item deletion and transfer with delivery.
+Broadcast only a list authorized for every recipient, or omit it.
+
 `CreateAsync` pins the Session identity before reading `NamespaceArray` and uses
 that identity through event discovery and Subscription setup. A changed Session
 is rejected rather than applying the previous Session's namespace mappings to

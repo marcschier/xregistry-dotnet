@@ -1353,6 +1353,73 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    public async Task ConcurrentSubscribersReceiveTheSameNotificationWithAllOrNoChangedNames()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var password = RandomNumberGenerator.GetBytes(24);
+        var otherPassword = RandomNumberGenerator.GetBytes(24);
+        var items = new System.Collections.Concurrent.ConcurrentDictionary<uint, IEventMonitoredItem>();
+        OpcUaRegistryEventSink? sink = null;
+        void Attach(ISystemContext context, BaseObjectState root, ushort companion)
+        {
+            var resolver = new TestEventRouteResolver(root, createRoute: request => request.Subject == "/"
+                ? new(new NodeId("RegistryUpdatedEventType", companion), root.NodeId, "Registry", root, request.Changed)
+                : new(new NodeId("GroupCreatedEventType", companion), new NodeId("Registry.Group", root.NodeId.NamespaceIndex),
+                    "Group", root));
+            sink = OpcUaRegistryEventSink.Attach(context, root,
+                new NodeId("Registry.EventSourceUrl", root.NodeId.NamespaceIndex), new Uri(EventSourceUrl), resolver);
+        }
+        await using var server = await InProcessRegistryServer.StartAsync(configureEvents: Attach,
+            deployment: new(null, password, otherPassword, new(false), ObserveItem: item => items[item.Id] = item));
+        var first = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
+        await using var firstApp = first.Application;
+        await using var firstConnection = first.Connection;
+        var second = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("other", otherPassword));
+        await using var secondApp = second.Application;
+        await using var secondConnection = second.Connection;
+        await using var full = await OpcUaRegistryEventSubscription.CreateAsync(firstConnection, firstConnection.RegistryRoot, token);
+        await using var restricted = await OpcUaRegistryEventSubscription.CreateAsync(secondConnection, secondConnection.RegistryRoot, token);
+        var visible = new TaskCompletionSource<OpcUaRegistryEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hidden = new TaskCompletionSource<OpcUaRegistryEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        full.EventReceived += (_, args) => visible.TrySetResult(args.Value);
+        restricted.EventReceived += (_, args) => hidden.TrySetResult(args.Value);
+        full.NotificationFailed += (_, error) => visible.TrySetException(error);
+        restricted.NotificationFailed += (_, error) => hidden.TrySetException(error);
+        await Assert.That(items.Count).IsEqualTo(2);
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "catalog",
+            PublicRoot = new Uri(EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""{"groups":{"teams":{"singular":"team"}}}"""))
+        }, new InMemoryRegistryPersistence(), new PermitAllPolicy());
+        var caller = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity("test")));
+        async Task<RegistryResult> Patch(string metadata) =>
+            await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/"))
+            {
+                Metadata = RegistryJson.Parse(metadata)
+            }, caller, token);
+        await Patch("""{"description":"removed next"}""");
+        var result = await Patch("""{"description":null,"teams":{"team-a":{}}}""");
+        var batch = (await engine.ReadEventBatchesAsync(caller, cancellationToken: token))
+            .Single(candidate => candidate.CorrelationId == result.CorrelationId);
+        foreach (var item in items.Values)
+        {
+            await sink!.PublishToAsync(batch, item, (_, request, notifier) =>
+                    request.Subject == "/" && notifier.NodeId == item.NodeId,
+                (identity, _, name) => identity.DisplayName == "deployer" || name != "description", token);
+        }
+        var allowed = await visible.Task.WaitAsync(token);
+        var omitted = await hidden.Task.WaitAsync(token);
+        await Assert.That(allowed.Changed!.ToArray()).IsEquivalentTo(
+            ["description", "teams", "teamscount", "epoch", "modifiedat"], StringComparer.Ordinal);
+        await Assert.That(omitted.Changed).IsNull();
+        await Assert.That(omitted.Id).IsEqualTo(allowed.Id);
+        await Assert.That(omitted.Epoch).IsEqualTo(result.Metadata!.RootElement.GetProperty("epoch").GetUInt32());
+        await Assert.That(omitted.TxId).IsEqualTo(result.CorrelationId);
+    }
+
+    [Test]
     public async Task SinkOmitsChangedWhenTheFullSetCannotBeDisclosed()
     {
         await using var server = await InProcessRegistryServer.StartAsync();
@@ -1913,6 +1980,69 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.ThrowsAsync<OperationCanceledException>(async () =>
             await server.CaptureEventsAsync(eventBatch, canceledResolver, cancellationToken: cancelled.Token));
         await Assert.That(canceledResolver.Requests.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task TargetDeletionRoutesTheAliasVersionThroughTheSurvivingAliasWithoutDeletingIt()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "registry-a",
+            PublicRoot = new Uri(EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"groups":{"teams":{"singular":"team","resources":{"versioned":{"singular":"artifact"}}}}}
+                """))
+        }, new InMemoryRegistryPersistence(), new PermitAllPolicy());
+        var caller = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity("test")));
+        const string target = "/teams/g/versioned/target";
+        const string alias = "/teams/g/versioned/alias";
+        const string aliasVersion = alias + "/versions/v1";
+        const string targetVersion = target + "/versions/v1";
+        using var bytes = new MemoryStream(ExpectedVersionDocument);
+        await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(targetVersion)) { Document = bytes }, caller);
+        await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(alias + "$details"))
+        {
+            Metadata = RegistryJson.Parse("""{"meta":{"xref":"/teams/g/versioned/target"}}""")
+        }, caller);
+        var deleted = await engine.ExecuteAsync(new(RegistryAction.Delete, RegistryPath.Parse(target)), caller);
+        var batch = (await engine.ReadEventBatchesAsync(caller)).Single(b => b.CorrelationId == deleted.CorrelationId);
+        var update = batch.Events.RootElement.EnumerateArray().Single(e => e.GetProperty("subject").ValueEquals(alias));
+        await Assert.That(update.GetProperty("type").GetString()).IsEqualTo("io.xregistry.resource.updated");
+        await Assert.That(batch.UnavailableDefaultEpochs).Contains(update.GetProperty("id").GetString()!);
+
+        var root = server.RegistryRootState;
+        var groupNotifier = new BaseObjectState(root)
+        {
+            NodeId = new NodeId("g", root.NodeId.NamespaceIndex),
+            BrowseName = new QualifiedName("g", root.NodeId.NamespaceIndex),
+            DisplayName = new LocalizedText("g"),
+            EventNotifier = EventNotifiers.SubscribeToEvents
+        };
+        var aliasNotifier = new BaseObjectState(groupNotifier)
+        {
+            NodeId = new NodeId("alias", root.NodeId.NamespaceIndex),
+            BrowseName = new QualifiedName("alias", root.NodeId.NamespaceIndex),
+            DisplayName = new LocalizedText("alias"),
+            EventNotifier = EventNotifiers.SubscribeToEvents
+        };
+        var routes = new TestEventRouteResolver(root, createRoute: request => new(
+            new NodeId(request.Type, root.NodeId.NamespaceIndex),
+            new NodeId("source:" + request.Subject, root.NodeId.NamespaceIndex), request.Subject,
+            request.DeletionNotifierXid == alias ? aliasNotifier : groupNotifier));
+        var delivered = new Dictionary<string, NodeState>(StringComparer.Ordinal);
+        var events = await server.CaptureEventsAsync(batch, routes,
+            (notifier, item) => delivered.Add(item.SourceName!.Value!, notifier));
+        await Assert.That(routes.Requests.Single(r => r.Subject == aliasVersion).DeletionNotifierXid).IsEqualTo(alias);
+        await Assert.That(routes.Requests.Single(r => r.Subject == targetVersion).DeletionNotifierXid).IsEqualTo("/teams/g");
+        await Assert.That(ReferenceEquals(delivered[aliasVersion], aliasNotifier)).IsTrue();
+        await Assert.That(ReferenceEquals(delivered[targetVersion], groupNotifier)).IsTrue();
+        await Assert.That(delivered.ContainsKey(alias)).IsFalse();
+        var projected = events.Single(e => Equals(server.ReadEventField(e, "Subject"), aliasVersion));
+        var original = events.Single(e => Equals(server.ReadEventField(e, "Subject"), targetVersion));
+        await Assert.That(projected.SourceNode!.Value == original.SourceNode!.Value).IsFalse();
+        var retained = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(alias + "/meta")), caller);
+        await Assert.That(retained.Metadata!.RootElement.GetProperty("xref").GetString()).IsEqualTo(target);
     }
 
     [Test]
@@ -4164,7 +4294,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
     private sealed record DeploymentFixture(OpcUaDeploymentMethodHandler? Handler, byte[] Password, byte[] OtherPassword,
         DeploymentCommitReplyGate CommitReply, OpcUaEntityMethodHandler? Entities = null, OpcUaMetadataWriter? Metadata = null,
-        (RegistryJson Initial, OpcUaCapabilitiesWriter Writer)? Capabilities = null);
+        (RegistryJson Initial, OpcUaCapabilitiesWriter Writer)? Capabilities = null,
+        Action<IEventMonitoredItem>? ObserveItem = null);
 
     private sealed class DeploymentCommitReplyGate(bool holdReply)
     {
@@ -4909,6 +5040,14 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     {
         public volatile string? MetadataView = "full";
         private readonly List<OpcUaRegistryLayout> _layouts = [];
+
+        protected override ServiceResult SubscribeToEvents(ServerSystemContext context, NodeState source,
+            IEventMonitoredItem monitoredItem, bool unsubscribe)
+        {
+            var result = base.SubscribeToEvents(context, source, monitoredItem, unsubscribe);
+            if (!unsubscribe && ServiceResult.IsGood(result)) { deployment?.ObserveItem?.Invoke(monitoredItem); }
+            return result;
+        }
 
         public override void SessionClosing(OperationContext context, NodeId sessionId, bool deleteSubscriptions)
         {

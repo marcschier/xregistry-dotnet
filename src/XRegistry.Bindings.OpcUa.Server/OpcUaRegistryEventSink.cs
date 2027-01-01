@@ -181,7 +181,48 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
     }
 
     /// <inheritdoc />
-    public async ValueTask PublishAsync(RegistryEventBatch batch, CancellationToken cancellationToken = default)
+    public ValueTask PublishAsync(RegistryEventBatch batch, CancellationToken cancellationToken = default) =>
+        PublishCoreAsync(batch, null, _report, cancellationToken);
+
+    /// <summary>Queues events for one monitored item without broadcasting them. The host checks
+    /// notifier reachability and event access, then authorizes each Changed name, including removed
+    /// names. Denying one name omits the entire field, not the notification.</summary>
+    /// <remarks>Use instead of broadcast for subscriber-specific disclosure. The host must coordinate
+    /// item lifetime and transfers during delivery. The SDK still evaluates the item's filter.</remarks>
+    public ValueTask PublishToAsync(RegistryEventBatch batch, IEventMonitoredItem item,
+        Func<IUserIdentity, OpcUaRegistryEventRouteRequest, NodeState, bool> canDeliver,
+        Func<IUserIdentity, OpcUaRegistryEventRouteRequest, string, bool> canDisclose,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        ArgumentNullException.ThrowIfNull(canDeliver);
+        ArgumentNullException.ThrowIfNull(canDisclose);
+        cancellationToken.ThrowIfCancellationRequested();
+        var session = item.Session ?? throw new InvalidOperationException("The monitored item has no active Session.");
+        var identity = item.EffectiveIdentity ?? throw new InvalidOperationException("The monitored item has no effective identity.");
+        return PublishCoreAsync(batch, Select, Queue, cancellationToken);
+
+        OpcUaRegistryEventRoute? Select(OpcUaRegistryEventRouteRequest request, OpcUaRegistryEventRoute route)
+        {
+            if (!canDeliver(identity, request, route.Notifier)) { return null; }
+            return route.DisclosedChanged is { } names && !names.All(name => canDisclose(identity, request, name))
+                ? route with { DisclosedChanged = null } : route;
+        }
+
+        void Queue(ISystemContext context, NodeState notifier, BaseEventState notification)
+        {
+            if (!ReferenceEquals(item.Session, session) || !ReferenceEquals(item.EffectiveIdentity, identity))
+            {
+                throw new InvalidOperationException("The monitored item's Session or effective identity changed during delivery.");
+            }
+            item.QueueEvent(notification);
+        }
+    }
+
+    private async ValueTask PublishCoreAsync(RegistryEventBatch batch,
+        Func<OpcUaRegistryEventRouteRequest, OpcUaRegistryEventRoute, OpcUaRegistryEventRoute?>? select,
+        Action<ISystemContext, NodeState, BaseEventState> report,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(batch);
         cancellationToken.ThrowIfCancellationRequested();
@@ -191,7 +232,7 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         }
 
         var parsedEvents = ParseBatch(batch);
-        var resolved = new List<(OpcUaRegistryEventRoute Route, BaseEventState Event)>(parsedEvents.Count);
+        var resolved = new List<OpcUaRegistryEventRoute>(parsedEvents.Count);
         var createdResources = new Dictionary<string, OpcUaRegistryEventRoute>(StringComparer.Ordinal);
         foreach (var parsed in parsedEvents)
         {
@@ -206,7 +247,7 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
             {
                 createdResources.Add(parsed.CanonicalSubject, route);
             }
-            resolved.Add((route, CreateEvent(parsed.Request, route, parsed.NativeEventId)));
+            resolved.Add(route);
         }
 
         if (createdResources.Count != 0)
@@ -217,7 +258,7 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
                 if (item is not { Entity: RegistryEventEntity.Version, Action: RegistryEventAction.Created }) { continue; }
                 var path = RegistryPath.Parse(item.CanonicalSubject);
                 var owner = RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!).ToXid();
-                var version = resolved[index].Route;
+                var version = resolved[index];
                 if (createdResources.TryGetValue(owner, out var resource) &&
                     (resource.SourceNode == version.SourceNode || resource.SourceName == version.SourceName))
                 {
@@ -226,10 +267,19 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
             }
         }
 
-        foreach (var item in resolved)
+        var pending = new List<(NodeState Notifier, BaseEventState Event)>(resolved.Count);
+        for (var index = 0; index < resolved.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            _report(_context, item.Route.Notifier, item.Event);
+            var parsed = parsedEvents[index];
+            var route = select is null ? resolved[index] : select(parsed.Request, resolved[index]);
+            if (route is null) { continue; }
+            pending.Add((route.Notifier, CreateEvent(parsed.Request, route, parsed.NativeEventId)));
+        }
+        foreach (var item in pending)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            report(_context, item.Notifier, item.Event);
         }
     }
 

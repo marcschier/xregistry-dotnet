@@ -150668,11 +150668,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core projects related alias subjects and tracks unavailable default epochs. Native routing is supplied by the host rather than derived for aliases without exact nodes. Open check: Document and verify alias source and notifier mappings, including target deletion without deleting the alias."
+        "note": "A committed target deletion leaves the alias xref intact and produces a Core alias update with unavailable default epoch. RC2 omits that native update without substituting a deletion. The documented domain route preserves distinct Version Subjects and SourceNodes and reports the alias Version deletion through the surviving alias, the target Version deletion through the Group."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EventTests.TargetVersionAndDeprecationChangesAlsoReachDirectAliases",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.TargetDeletionRoutesTheAliasVersionThroughTheSurvivingAliasWithoutDeletingIt"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150851,11 +150854,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Sink snapshots the disclosed list and accepts all or none. Omitted fields decode as null; inaccessible values retain status. Disclosure is a host decision per route, not a demonstrated per-subscriber authorization check. Open check: Exercise concurrent subscribers with different rights, including removed names, and show full suppression without dropping notifications."
+        "note": "Targeted delivery checks event access and each Changed name against the monitored item's effective identity before queueing. Two authenticated Sessions receive the same committed update. One sees the entire set, including the removed description and collection count. Denying the removed name suppresses the entire list for the other Session."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ConcurrentSubscribersReceiveTheSameNotificationWithAllOrNoChangedNames",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SinkRejectsPartialChangedDisclosureBeforeReportingAnyEvent"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150884,11 +150890,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Sink snapshots the disclosed list and accepts all or none. Omitted fields decode as null; inaccessible values retain status. Disclosure is a host decision per route, not a demonstrated per-subscriber authorization check. Open check: Exercise concurrent subscribers with different rights, including removed names, and show full suppression without dropping notifications."
+        "note": "Both monitored items receive the same EventId. The restricted Session decodes null Changed and the original epoch and trailing TxId, without losing the notification or shifting the filter slots. A separately injected inaccessible field status is reported as a field failure rather than omission."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ConcurrentSubscribersReceiveTheSameNotificationWithAllOrNoChangedNames",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.UnavailableEventFieldReportsItsNativeStatus"
+        ],
         "nativeEvidence": []
       }
     },
