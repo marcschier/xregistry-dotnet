@@ -311,7 +311,7 @@ public sealed class OpcUaRegistryLayout
         Property(entry, prefix + "ModifiedAt", Variant.From(revision.ModifiedAt), DataTypeIds.DateTime);
     }
 
-    private static bool Representable(DateTime timestamp) =>
+    internal static bool Representable(DateTime timestamp) =>
         timestamp.Kind == DateTimeKind.Utc && timestamp > DateTime.FromFileTimeUtc(0) &&
         timestamp < DateTime.MaxValue && DateTimeUtc.From(timestamp).ToDateTime() == timestamp;
 

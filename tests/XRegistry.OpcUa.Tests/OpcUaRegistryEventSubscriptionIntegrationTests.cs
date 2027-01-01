@@ -3174,16 +3174,28 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         }, store, new PermitAllPolicy());
         var path = RegistryPath.Parse("/teams/team-a");
         await engine.ExecuteAsync(new(RegistryAction.Replace, path) { Metadata = RegistryJson.Parse("{}") }, context, token);
-        await engine.ExecuteAsync(new(RegistryAction.Patch, path) { Metadata = RegistryJson.Parse("{}") }, context, token);
-        var handler = new OpcUaDeleteMethodHandler(engine, (identity, _) =>
-            ValueTask.FromResult(identity.DisplayName == "deployer" ? caller : null));
+        ValueTask<ClaimsPrincipal?> Resolve(IUserIdentity identity, CancellationToken _) =>
+            ValueTask.FromResult(identity.DisplayName == "deployer" ? caller : null);
+        var handler = new OpcUaDeleteMethodHandler(engine, Resolve);
+        var metadata = new OpcUaMetadataWriter(engine, Resolve);
         var password = RandomNumberGenerator.GetBytes(24);
         await using var server = await InProcessRegistryServer.StartAsync(deployment:
-            new(null, password, RandomNumberGenerator.GetBytes(24), new(false), handler));
+            new(null, password, RandomNumberGenerator.GetBytes(24), new(false), handler, metadata));
         var client = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
         await using var application = client.Application;
         await using var connection = client.Connection;
         var writer = new OpcUaRegistryWriter(connection.Reader);
+        async Task<StatusCode> ReplaceTeam(uint expected)
+        {
+            var result = await connection.Adapter.CallMethodAsync(server.GroupNode, "ReplaceTeam",
+                [new Variant(expected), new Variant("changed")], token);
+            return result.Single().TryGetValue(out StatusCode code) ? code :
+                throw new InvalidOperationException("The domain Method did not encode an operation status.");
+        }
+        await Assert.That(await ReplaceTeam(2)).IsEqualTo(StatusCodes.BadInvalidState);
+        await Assert.That(await ReplaceTeam(0)).IsEqualTo(StatusCodes.Good);
+        var team = await engine.ExecuteAsync(new(RegistryAction.Read, path), context, token);
+        await Assert.That(team.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("changed");
         using var before = await store.ReadSnapshotAsync(token);
         var failure = await Assert.ThrowsAsync<FederationException>(async () =>
             await writer.DeleteAsync(server.GroupNode, 2, token));
@@ -3835,7 +3847,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     private sealed record DeploymentFixture(OpcUaDeploymentMethodHandler? Handler, byte[] Password, byte[] OtherPassword,
-        DeploymentCommitReplyGate CommitReply, OpcUaDeleteMethodHandler? Delete = null);
+        DeploymentCommitReplyGate CommitReply, OpcUaDeleteMethodHandler? Delete = null, OpcUaMetadataWriter? Metadata = null);
 
     private sealed class DeploymentCommitReplyGate(bool holdReply)
     {
@@ -5313,6 +5325,31 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                     [CreateArgument("ExpectedEpoch", DataTypeIds.UInt32)];
                 delete.Bind(group.NodeId, RegistryPath.Parse("/teams/team-a"), method);
                 group.AddChild(method);
+            }
+            if (deployment?.Metadata is { } metadataWriter)
+            {
+                var replace = new MethodState(group)
+                {
+                    NodeId = new NodeId("Registry.Group.ReplaceTeam", NamespaceIndex),
+                    BrowseName = new QualifiedName("ReplaceTeam", NamespaceIndex),
+                    DisplayName = new LocalizedText("ReplaceTeam"),
+                    ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                    Executable = true,
+                    UserExecutable = true
+                };
+                replace.CreateOrReplaceInputArguments(SystemContext, null).Value =
+                    [CreateArgument("ExpectedEpoch", DataTypeIds.UInt32), CreateArgument("Name", DataTypeIds.String)];
+                replace.CreateOrReplaceOutputArguments(SystemContext, null).Value = [CreateArgument("Status", DataTypeIds.StatusCode)];
+                replace.OnCallMethod2Async = async (context, _, owner, inputs, outputs, token) =>
+                {
+                    if (owner != group.NodeId || inputs.Count != 2 || !inputs[0].TryGetValue(out uint expected) ||
+                        !inputs[1].TryGetValue(out string? name)) { return StatusCodes.BadInvalidArgument; }
+                    var record = RegistryJson.Parse(new JsonObject { ["name"] = name }.ToJsonString());
+                    outputs[0] = await metadataWriter.WriteAsync(context,
+                        new(RegistryPath.Parse("/teams/team-a"), record, expected), result => new Variant(result.StatusCode), token);
+                    return ServiceResult.Good;
+                };
+                group.AddChild(replace);
             }
             if (deployment?.Handler is not null)
             {

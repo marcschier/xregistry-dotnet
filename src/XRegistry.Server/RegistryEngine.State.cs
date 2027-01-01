@@ -199,6 +199,11 @@ public sealed partial class RegistryEngine
                 }
                 foreach (var entity in _entities.Values)
                 {
+                    if (_operation.ValidateNativeTimestamp is { } validate && entity.Dirty && !entity.Deleted)
+                    {
+                        validate(ServerJson.Text(entity.Attributes, "createdat")!);
+                        validate(ServerJson.Text(entity.Attributes, "modifiedat")!);
+                    }
                     if ((entity.Deleted || entity.DocumentAction != RegistryDocumentAction.Preserve) &&
                         RegistryDeploymentProtection.IsRetainedDocument(_snapshot, entity.Key))
                     {
@@ -370,7 +375,8 @@ public sealed partial class RegistryEngine
             if (!entity.Dirty)
             {
                 var epoch = ServerJson.Unsigned(entity.Original["epoch"]!, entity.Key);
-                if (_operation.OpcUaDeleteEpoch is not null && epoch >= uint.MaxValue)
+                if ((_operation.OpcUaDeleteEpoch is not null || _operation.OpcUaWriteEpoch is not null) &&
+                    epoch >= uint.MaxValue)
                 {
                     throw ServerErrors.Create("epoch_overflow", entity.Key, "The updated epoch would exceed UInt32.");
                 }
@@ -426,6 +432,14 @@ public sealed partial class RegistryEngine
         private void Merge(Entity entity, JsonObject input, IReadOnlyDictionary<string, RegistryAttributeDefinition> definitions,
             bool patch, string idName, string id, bool? defaultMembership = null)
         {
+            if (_operation.OpcUaWriteEpoch is not null)
+            {
+                if (entity.IsNew) { input.Remove("epoch"); }
+                else if (input["epoch"] is { } epoch && ServerJson.Unsigned(epoch, entity.Key) > uint.MaxValue)
+                {
+                    throw ServerErrors.Create("epoch_overflow", entity.Key, "The document epoch exceeds UInt32.");
+                }
+            }
             Guard(entity, input, idName, id);
             if (!entity.IsNew)
             {

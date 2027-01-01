@@ -146458,11 +146458,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client issues strict or get-or-create Calls and can fill an exact Version later. Structural creation is separate from the byte replacement. Open check: Demonstrate atomic first hierarchy, initialized counters, timestamps and required data before visibility, including refusal when an empty initial document is invalid."
+        "note": "The decoded domain write commits the initial hierarchy in one Core transaction. Missing required attributes and an empty Avro IDL document fail without visibility. A valid protocol and its metadata become visible together. This is not a claim that a separate structural Call can defer required data."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.InitialHierarchyRequiresCompleteMetadataAndPublishesAllRolesTogether"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146528,11 +146530,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "Decoded WriteMetadata and ordered ApplyChanges use full Core validation and prepare the host response before publication. An invalid later edit or encoder exception leaves the previous generation and outbox intact. Unsupported targets cannot be split into separate writes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.EncodingFailureCannotPublishPreparedMetadataOrEvents",
+          "OpcUaMetadataWriterTests.BadChangeRejectsEarlierEditsWithoutInventingParentsOrAdvancingCounters",
+          "OpcUaMetadataWriterTests.ChangesCannotCreateAnAbsentTargetOrReplaceMetadataSubtrees",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146562,11 +146569,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "The domain collections-only operation uses Core owner POST semantics. It rejects owner edits, updates membership once and does not touch an owner for changes to existing children."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.NestedWritesTouchTheOwnerOnceOnlyForMembershipAndRejectOwnerEdits",
+          "OpcUaMetadataWriterTests.RegistryCollectionOperationRejectsOwnerAttributesAndCommitsSiblingsOnce"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146634,11 +146644,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "One decoded operation is one committed update. Core coalesces membership and owner edits within that transaction. Updating an existing child does not increment the owner. Version removal updates Resource Meta once independently of default reselection."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.NestedWritesTouchTheOwnerOnceOnlyForMembershipAndRejectOwnerEdits",
+          "OpcUaMetadataWriterTests.RegistryCollectionOperationRejectsOwnerAttributesAndCommitsSiblingsOnce",
+          "OpcUaMetadataWriterTests.OrderedChangesKeepExactNumbersNullsAndArrayPositionsAndAdvanceOnce",
+          "OpcUaDeleteMethodHandlerTests.VersionRemovalUpdatesMetaTimeOnceWithOrWithoutDefaultSwitch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146667,11 +146682,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "The decoded Group and metadata-only Resource writer checks nonzero ExpectedEpoch against the committed target, separately from the exact numeric document epoch. Tests cover creation, zero, decimal and exponential spellings, fractions, overflow, null, mismatches and enabled ignore without bypassing other validation."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.WriteChecksMethodAndExactDocumentEpochIndependently",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedGroupDeleteChecksTheGuardInsideTheCoreCommit"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146700,12 +146718,15 @@
         "roles": [
           "server"
         ],
-        "note": "The Server snapshot layout rejects non-UTC, sentinel and unrepresentable entity and Meta timestamps before attaching a node. It preserves the first positive UA tick and permits reversed creation and modification times. Snapshot admission is not an atomic mutation service. Open check: verify common current-time assignments and rollback across native mutations."
+        "note": "Native writes check exact UTC representability before commit and share one request time across new entities. The layout and mutation path reject unrepresentable timestamps, preserve positive 100 ns values and allow reversed or nonmonotonic timestamps."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication"
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaMetadataWriterTests.TimestampsMustRoundTripExactlyButNeedNotBeMonotonic",
+          "OpcUaMetadataWriterTests.NestedWritesTouchTheOwnerOnceOnlyForMembershipAndRejectOwnerEdits",
+          "OpcUaMetadataWriterTests.InitialHierarchyRequiresCompleteMetadataAndPublishesAllRolesTogether"
         ],
         "nativeEvidence": []
       }
@@ -146736,11 +146757,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client issues strict or get-or-create Calls and can fill an exact Version later. Structural creation is separate from the byte replacement. Open check: Demonstrate atomic first hierarchy, initialized counters, timestamps and required data before visibility, including refusal when an empty initial document is invalid."
+        "note": "A valid atomic creation initializes the Group, Resource Meta and exact Version together. Tests verify role identifiers, XIDs, zero counters and common UTC timestamps, with native Property projection through the snapshot layout."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.InitialHierarchyRequiresCompleteMetadataAndPublishesAllRolesTogether",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146804,11 +146828,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "Native writes and deletes reject increments past UInt32.MaxValue before publication. Sibling, owner, Meta and ancestry failures preserve the prior generation and events. The last representable increment succeeds."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.AnOverflowingSiblingRejectsTheEntireWriteWithoutUndoingEarlierCommits",
+          "OpcUaDeleteMethodHandlerTests.DeleteRollsBackOnParentOrAncestryEpochOverflow"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146948,11 +146975,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Optional structured documents, native write and snapshot Methods are explicitly unimplemented. Raw FileTransfer and scalar writes are not equivalents. Open check: Record exclusions or implement exact presence, native numbers, change paths, bounded snapshot open/read/close, guard, authorization invalidation and status behavior."
+        "note": "The decoded ApplyChanges path handles ordered member and array edits, exact decimals, nested null, empty arrays, absent parent rejection and empty updates. Companion PresentFields, AdditionalFields, numeric representation identity and wire codec evidence remain open."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaMetadataWriterTests.OrderedChangesKeepExactNumbersNullsAndArrayPositionsAndAdvanceOnce",
+          "OpcUaMetadataWriterTests.BadChangeRejectsEarlierEditsWithoutInventingParentsOrAdvancingCounters"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147720,11 +147750,13 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "Registry collections-only writes reject owner attributes with Bad_InvalidArgument before committing any Group. Multiple Group additions advance the Registry once."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.RegistryCollectionOperationRejectsOwnerAttributesAndCommitsSiblingsOnce"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148108,11 +148140,13 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Production binding supplies client Calls and Property writes, not a general UA Registry mutation Server. No public native atomic batch, nested-only, document epoch, timestamp or overflow implementation established by these calls. Open check: Verify server rollback, valid initial state, nested-only and empty-Version errors, exact epoch and ignore handling, one parent increment per commit, overflow rejection, common UTC assignments and unsupported option statuses."
+        "note": "Group collections-only writes reject owner attributes with Bad_InvalidArgument. A failed sibling or owner edit leaves the Group, collection membership and outbox unchanged."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.NestedWritesTouchTheOwnerOnceOnlyForMembershipAndRejectOwnerEdits"
+        ],
         "nativeEvidence": []
       }
     },

@@ -14,13 +14,13 @@ public sealed partial class RegistryEngine
     private sealed partial class Request
     {
         private JsonObject? _ownerPostCollections;
-        private RegistryJson? _headerMetadata;
+        private RegistryJson? _decodedMetadata;
         private string? _headerGeneratedVersion;
         private WotVersionAssignment? _headerWotAssignment;
         private string? _headerWotResourceKey;
         private JsonObject? _headerWotInput;
 
-        private RegistryJson? SubmittedMetadata => _headerMetadata ?? _operation.Metadata;
+        private RegistryJson? SubmittedMetadata => _decodedMetadata ?? _operation.Metadata;
 
         private async ValueTask<RegistryJson> DecodeHeaderMetadataAsync(RegistryPath path, string key, bool documentMode)
         {
@@ -219,6 +219,10 @@ public sealed partial class RegistryEngine
 
         private async ValueTask ApplyAsync()
         {
+            if (_operation.OpcUaWriteEpoch is { } expected)
+            {
+                CheckOpcUaWrite(_operation.Path, expected);
+            }
             CheckReadonlyTarget();
             var path = _operation.Path;
             var key = ServerJson.Key(path);
@@ -237,7 +241,7 @@ public sealed partial class RegistryEngine
             }
             if (_operation.MetadataHeaders is not null)
             {
-                _headerMetadata = await DecodeHeaderMetadataAsync(path, key, documentMode).ConfigureAwait(false);
+                _decodedMetadata = await DecodeHeaderMetadataAsync(path, key, documentMode).ConfigureAwait(false);
             }
 
             if (!documentMode && SubmittedMetadata is null)
@@ -333,6 +337,52 @@ public sealed partial class RegistryEngine
                     break;
                 default:
                     throw ServerErrors.Create("action_not_supported", key, "This administrative metadata is not mutable.");
+            }
+        }
+
+        private void CheckOpcUaWrite(RegistryPath path, uint expected)
+        {
+            var key = ServerJson.Key(path);
+            Entity? target;
+            if (path.Kind is RegistryPathKind.Group or RegistryPathKind.Registry)
+            {
+                target = Find(key);
+            }
+            else if (path.Kind == RegistryPathKind.Resource &&
+                ResourceDefinition(path) is { HasDocument: false } definition && definition.MaxVersions == 1)
+            {
+                target = RetainedVersion(path);
+            }
+            else
+            {
+                throw ServerErrors.Create("unsupported_operation", key, "The native metadata target is not supported.");
+            }
+            if (expected != 0 && (target?.Original["epoch"] is not { } epoch ||
+                ServerJson.Unsigned(epoch, key) != expected))
+            {
+                throw ServerErrors.Create("invalid_state", key, "The native metadata precondition failed.");
+            }
+            if (target is null && _operation.Action is RegistryAction.Post or RegistryAction.Patch)
+            {
+                throw ServerErrors.Create("not_found", key, "The native update requires an existing target.");
+            }
+            if (_operation.ApplyNativeChanges is { } apply)
+            {
+                _decodedMetadata = apply(ServerJson.Own(target!.Original, _engine.Limits.Json));
+                foreach (var field in _decodedMetadata.RootElement.EnumerateObject())
+                {
+                    if (path.Kind == RegistryPathKind.Group
+                        ? _model.Groups[path.GroupType!].Resources.ContainsKey(field.Name)
+                        : field.Name is "meta" or "versions")
+                    {
+                        throw ServerErrors.Create("bad_request", key, "A change cannot address a nested entity.");
+                    }
+                }
+            }
+            else if (path.Kind == RegistryPathKind.Resource && _operation.Metadata is { } metadata &&
+                (metadata.RootElement.TryGetProperty("meta", out _) || metadata.RootElement.TryGetProperty("versions", out _)))
+            {
+                throw ServerErrors.Create("bad_request", key, "A native metadata record cannot replace nested entities.");
             }
         }
 

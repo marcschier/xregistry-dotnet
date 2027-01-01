@@ -1098,9 +1098,27 @@ Use `ReadCapabilitiesOfferedAsync` with the name of a documented domain String
 Property or a member of the raw `Capabilities` file. The selected value must
 be a JSON object; a missing mapping target does not return enabled capabilities.
 
-`NativeRegistryAccessType` typed document reads, updates and Session-bound
-snapshot methods are not implemented. FileType reads and collection snapshots
-do not provide those optional native document views.
+`OpcUaMetadataWriter.WriteAsync` processes decoded `WriteMetadata` and
+`ApplyChanges` requests for Groups and sole-Version metadata Resources.
+The host supplies the companion decoder, Method declarations, identity mapper
+and a bounded result encoder. The encoder must not send the result: it runs
+before commit so an encoding failure can still abort the transaction.
+Return the encoded value only after the operation completes. An exception
+after dispatch is not proof of rollback.
+
+Pass either a replacement record or an ordered list of member and array
+changes. Use a JSON null for a `Set` of a nullable value and no value for
+`Remove`. The writer checks a nonzero `ExpectedEpoch` separately from a
+document `epoch`. A domain Method can request `IgnoreDocumentEpoch` when
+enabled, or `CollectionsOnly` to process just the named child collections
+of a Registry or Group. The latter rejects owner attributes. A single
+request validates and commits all its changes, counters and events together.
+Separate Calls are independent. The same UTC precision limits apply as for
+`OpcUaRegistryLayout`. The host must refresh its AddressSpace after commit.
+
+This adapter does not supply the optional `NativeRegistryAccessType` NodeSet,
+typed read and snapshot Methods or a generic wire codec. FileType reads and
+collection snapshots do not provide those native document views.
 
 The reader resolves named conditional Model attributes from the projected
 discriminator before reading the selected siblings. `isdefault` can come from

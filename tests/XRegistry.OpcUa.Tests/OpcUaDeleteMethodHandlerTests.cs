@@ -3,7 +3,6 @@
 
 using System.Security.Claims;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Opc.Ua;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -258,15 +257,7 @@ public class OpcUaDeleteMethodHandlerTests
         internal async Task<StatusCode> DeleteAsync(string path, uint epoch) =>
             (await Handler.ExecuteAsync(RegistryPath.Parse(path), [new Variant(epoch)], Caller, default)).StatusCode;
 
-        internal async Task SetEpochAsync(string key, uint value)
-        {
-            using var snapshot = await _store.ReadSnapshotAsync();
-            var record = JsonNode.Parse(snapshot.Find(key)!.Metadata.RootElement.GetRawText())!;
-            record["attributes"]!["epoch"] = value;
-            using var commit = await _store.PrepareAsync(snapshot.Generation,
-                [RegistryMutation.Put(key, RegistryJson.Parse(record.ToJsonString()))]);
-            await commit.CommitAsync();
-        }
+        internal Task SetEpochAsync(string key, uint value) => OpcUaTestEpoch.SetAsync(_store, key, value);
 
         internal async Task RejectAsync(string target, uint epoch, StatusCode? expected = null)
         {

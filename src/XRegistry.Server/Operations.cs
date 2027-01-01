@@ -112,6 +112,9 @@ public sealed record RegistryOperation
     internal WotPublicationPrecondition? WotPublicationPrecondition { get; init; }
     internal RegistryDeploymentCommit? DeploymentCommit { get; init; }
     internal uint? OpcUaDeleteEpoch { get; init; }
+    internal uint? OpcUaWriteEpoch { get; init; }
+    internal Func<RegistryJson, RegistryJson>? ApplyNativeChanges { get; init; }
+    internal Action<string>? ValidateNativeTimestamp { get; init; }
 }
 
 /// <summary>A request-scoped lifetime shared across host authorization, route description, execution and cleanup.</summary>
