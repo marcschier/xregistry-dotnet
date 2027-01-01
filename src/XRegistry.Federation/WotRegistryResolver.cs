@@ -35,6 +35,23 @@ public sealed class WotResolvedDocument
     public FederationDocument Document { get; }
     internal string DocumentResourceXid { get; }
     internal CapturedRegistryReadSource? RetainedPolicySource { get; init; }
+    internal Func<NativeRegistryContext, WotCompatibilityClaim, bool>? AcceptWotClaim { get; init; }
+
+    internal bool AcceptsLine(Func<NativeRegistryContext, WotCompatibilityClaim, bool>? policy = null)
+    {
+        if (Version.Profile != WotVersionProfile.Incremental) { return true; }
+        policy ??= AcceptWotClaim;
+        if (policy is null || Version.CompatibilityLine is not { } line) { return false; }
+        var xid = DocumentResourceXid + "/versions/" + Uri.EscapeDataString(Version.VersionId);
+        if (Document.PublicationOrigin is { } origin)
+        {
+            var original = RegistryPath.Parse(origin.VersionXid);
+            if (original.Kind != RegistryPathKind.Version || original.HasView ||
+                original.VersionId!.Value != Version.VersionId) { return false; }
+            xid = original.ToXid();
+        }
+        return policy(Context, new(Version.Profile, Version.Origin, xid, Version.WotId, line, Version.ContentDigest));
+    }
 }
 
 /// <summary>A selected JSON value and the acquired document whose bytes establish its provenance.</summary>
@@ -277,6 +294,10 @@ public static partial class WotRegistryResolver
             }
         }
         WotVersionResolver.Resolve(null, request with { ContainingRevision = revision });
+        if (!containingRevision.AcceptsLine(budget.AcceptWotClaim))
+        {
+            throw new RegistryException(new("unsatisfied", "", "The containing revision has no accepted compatibility claim."));
+        }
         budget.CheckResultBytes(containingRevision.Document.Length);
         cancellationToken.ThrowIfCancellationRequested();
         if (retainedVersionXid is not null)
@@ -605,8 +626,8 @@ public static partial class WotRegistryResolver
     /// <remarks>
     /// The caller supplies an authorized Group Resource collection, the exact source pointer and only remote
     /// contexts already captured for this operation. This method does not retrieve live contexts. A local
-    /// reference uses the retained containing revision; an external reference looks up its resolved
-    /// fragment-free URI as a <c>wotid</c>. Source authorization and URI-to-alias mapping remain the caller's responsibility.
+    /// reference uses the retained containing revision. For an external reference the caller must
+    /// independently establish the matching TargetWotId. Use captured mappings for document URLs.
     /// </remarks>
     public static async ValueTask<WotResolvedFragment> ResolveReferenceAsync(
         IFederationReadSource source, string resourceCollection, WotResolvedDocument containingRevision,
@@ -853,6 +874,10 @@ public static partial class WotRegistryResolver
         // The fixed candidate must pass compatibility and any requested prerelease checks.
         _ = WotVersionResolver.SelectVersionId(resource,
             requirement with { VersionIdPin = null, DigestPin = null });
+        if (!selected.AcceptsLine())
+        {
+            throw new RegistryException(new("unsatisfied", "", "The selected revision has no accepted compatibility claim."));
+        }
     }
 
     private static async ValueTask<WotResolvedFragment> ResolveCapturedDependencyCoreAsync(
@@ -909,8 +934,8 @@ public static partial class WotRegistryResolver
     /// <remarks>
     /// The caller supplies an authorized Group Resource collection and the effective base and containing
     /// document URIs established by JSON-LD context processing. A local reference uses the retained
-    /// containing revision; an external reference looks up its resolved fragment-free URI as a <c>wotid</c>.
-    /// Source authorization and URI-to-alias mapping remain the caller's responsibility.
+    /// containing revision. An external URI must equal the independently established TargetWotId.
+    /// Use ResolveCapturedReferenceAsync for Resource and exact Version URL mappings.
     /// </remarks>
     public static async ValueTask<WotResolvedFragment> ResolveReferenceAsync(
         IFederationReadSource source, string resourceCollection, WotResolvedDocument containingRevision,
@@ -941,9 +966,14 @@ public static partial class WotRegistryResolver
                 cancellationToken).ConfigureAwait(false);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!StringComparer.Ordinal.Equals(request.TargetWotId, target.DocumentUri.OriginalString))
+        {
+            throw new RegistryException(new("not-found", "",
+                "The external URI does not match the independently selected WoT identity."));
+        }
         var resolvedRequest = request with
         {
-            TargetWotId = target.DocumentUri.OriginalString,
             IsDocumentLocal = false,
             ContainingRevision = null
         };
@@ -1259,6 +1289,8 @@ public static partial class WotRegistryResolver
         private readonly string _documentUrlAttribute;
         private readonly CapturedFederationReadScope _reads;
         private readonly CapturedRegistryReadSource? _retainedPolicySource;
+        private readonly Func<NativeRegistryContext, WotCompatibilityClaim, bool>? _acceptClaim;
+        private readonly Func<NativeRegistryContext, string, bool>? _hasClaim;
         private readonly bool _useCoreDefaultSelection;
         private readonly string? _resourceXidPin;
         private readonly string? _exactVersionId;
@@ -1287,6 +1319,8 @@ public static partial class WotRegistryResolver
             _isTrustedCanonicalUrl = isTrustedCanonicalUrl;
             _rankByMaturity = rankByMaturity;
             _reads = new(source, budget, token);
+            _acceptClaim = budget.AcceptWotClaim ?? (source as CapturedRegistryReadSource)?.AcceptWotClaim;
+            _hasClaim = budget.HasWotClaim ?? (source as CapturedRegistryReadSource)?.HasWotClaim;
             _retainedPolicySource = source is CapturedRegistryReadSource { HasRetainedPublicationPolicy: true } captured
                 ? captured : null;
             _context = _reads.Context;
@@ -1577,6 +1611,21 @@ public static partial class WotRegistryResolver
                 }
             }
 
+            var checkLine = _profile == WotVersionProfile.Incremental &&
+                _request.VersionIdPin is null && _request.DigestPin is null;
+            if (checkLine && _hasClaim is not null)
+            {
+                for (var index = 0; index < candidates.Count; index++)
+                {
+                    _token.ThrowIfCancellationRequested();
+                    _budget.ChargeWork();
+                    var candidate = candidates[index];
+                    var xid = versionsPath + "/" + Uri.EscapeDataString(candidate.VersionId);
+                    candidates[index] = candidate with { HasClaim = _hasClaim(_context, xid) };
+                }
+                _token.ThrowIfCancellationRequested();
+                CheckContext();
+            }
             string selected;
             try
             {
@@ -1588,19 +1637,23 @@ public static partial class WotRegistryResolver
                     "The captured WoT Resource Meta omits defaultversionsticky.",
                     "defaultversionsticky", exception);
             }
-            FederationDocument document;
-            string digest;
-            if (_request.DigestPin is not null)
+            if (checkLine && _acceptClaim is null)
             {
-                document = matchingDocuments[selected];
-                digest = _request.DigestPin;
+                throw new RegistryException(new("unsatisfied", "", "Incremental selection requires a trusted claim policy."));
             }
-            else
-            {
-                (document, digest) = await AcquireVersionAsync(selected).ConfigureAwait(false);
-            }
-            return await CompleteSelectionAsync(candidates.First(candidate => candidate.VersionId == selected),
+            var (document, digest) = _request.DigestPin is { } pinned
+                ? (matchingDocuments[selected], pinned)
+                : await AcquireVersionAsync(selected).ConfigureAwait(false);
+            var resolved = await CompleteSelectionAsync(candidates.First(candidate => candidate.VersionId == selected),
                 document, digest).ConfigureAwait(false);
+            if (checkLine)
+            {
+                var accepted = resolved.AcceptsLine();
+                _token.ThrowIfCancellationRequested();
+                CheckContext();
+                if (!accepted) { throw new RegistryException(new("unsatisfied", "", "The selected Version has no accepted claim.")); }
+            }
+            return resolved;
         }
 
         private static int MaturityPreference(JsonElement meta) =>
@@ -1661,7 +1714,7 @@ public static partial class WotRegistryResolver
                     Profile = _profile,
                     CompatibilityLine = selected.CompatibilityLine
                 }, _context, document)
-            { RetainedPolicySource = _retainedPolicySource };
+            { RetainedPolicySource = _retainedPolicySource, AcceptWotClaim = _acceptClaim };
         }
 
         private sealed record VersionInventory(List<WotVersionCandidate> Candidates, HashSet<string> ExternalIds);

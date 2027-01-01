@@ -32,6 +32,7 @@ public class WotIncrementalPublicationTests
         await Assert.That(notice.Message)
             .IsEqualTo("This revision is not eligible for automatic compatibility-line selection.");
         await Assert.That(created.Kind).IsEqualTo(RegistryResultKind.Created);
+        await Assert.That(created.WotCompatibilityClaims).IsEmpty();
         var replay = await Publish(engine, path + "/versions/1", Document, "{}");
         await Assert.That(replay.Notices.Single()).IsEqualTo(notice);
         var digest = "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Document))).ToLowerInvariant();
@@ -45,6 +46,9 @@ public class WotIncrementalPublicationTests
         var next = await Publish(engine, path, Document, Line, RegistryAction.Post);
         await Assert.That(next.Path.VersionId!.Value).IsEqualTo("2");
         await Assert.That(next.WotRevisions.Single()).IsEqualTo(new WotRevisionReceipt(path + "/versions/2", digest));
+        await Assert.That(next.WotCompatibilityClaims.Single()).IsEqualTo(new WotCompatibilityClaim(
+            WotVersionProfile.Incremental, "https://registry.example/catalog", path + "/versions/2",
+            "urn:example:pump", "urn:example:line:a", digest));
         await Assert.That(next.Notices.Count).IsEqualTo(0);
         var details = await Send(engine, RegistryAction.Read, path + "/versions/1$details");
         await Assert.That(details.Metadata!.RootElement.TryGetProperty("compatibilityline", out _)).IsFalse();

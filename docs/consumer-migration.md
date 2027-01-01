@@ -3847,6 +3847,9 @@ positive integer syntax within Core's 128-character id limit. Selection uses
 the highest numeric revision in that exact line, unless a sticky Core default
 must be checked instead. A conflicting sticky default fails without falling
 forward. Incremental TDs have no SemVer major cap or prerelease filter.
+When acquiring bytes through `WotRegistryResolver`, configure the
+[Incremental claim policy](wot-versioning.md#incremental-claim-admission).
+An asserted line in Registry metadata alone no longer authorizes selection.
 
 `WotVersionResource.DefaultVersionSticky` is nullable: `null` means that the
 captured Meta omitted the value. Unpinned SemVer and incremental selection

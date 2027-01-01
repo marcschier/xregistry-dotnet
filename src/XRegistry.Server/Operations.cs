@@ -298,6 +298,9 @@ public sealed class RegistryResult
     /// <summary>Gets the incremental TM and TD revisions published or replayed by this operation.</summary>
     /// <remarks>These receipts are provisional during response preparation and confirmed only after commit.</remarks>
     public IReadOnlyList<WotRevisionReceipt> WotRevisions { get; internal set; } = [];
+    /// <summary>Incremental line assertions bound to the publishing Registry and exact committed bytes.
+    /// The host must authenticate their delivery separately.</summary>
+    public IReadOnlyList<Models.WotCompatibilityClaim> WotCompatibilityClaims { get; internal set; } = [];
 }
 
 internal readonly record struct InlinedRegistryDocument(string VersionXid, long Length, string? Digest);

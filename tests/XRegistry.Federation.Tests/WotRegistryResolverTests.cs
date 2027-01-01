@@ -3683,6 +3683,36 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task DocumentUrlAloneCannotStartAWotIdSearch(bool expanded, bool replay)
+    {
+        const string reference = "https://example.test/model/versions/one#/revision";
+        var source = new Source { SecondBytes = Encoding.UTF8.GetBytes($$"""{"ref":"{{reference}}"}""") };
+        var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var target = new Source(groupXid: "/thingmodelgroups/other");
+        var uri = new Uri("https://example.test/consumer.json");
+        var request = target.Request with { VersionIdPin = replay ? "2.0.0" : null };
+        var error = await Assert.That(async () =>
+        {
+            if (expanded)
+            {
+                await WotRegistryResolver.ResolveReferenceAsync(target, target.Collection, containing, "", "ref",
+                    reference, uri, new Dictionary<Uri, FederationDocument>(), request);
+            }
+            else
+            {
+                await WotRegistryResolver.ResolveReferenceAsync(target, target.Collection, containing, reference,
+                    uri, uri, request);
+            }
+        }).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Code).IsEqualTo("not-found");
+        await Assert.That(target.Reads.Count).IsZero();
+    }
+
+    [Test]
     [Arguments("http://[fe80::1%251]/api/model.json", true)]
     [Arguments("http://[fe80::1%252]/api/model.json", false)]
     [Arguments("http://[fe80::1]/api/model.json", false)]
@@ -3713,7 +3743,7 @@ public class WotRegistryResolverTests
         if (matches)
         {
             var result = await WotRegistryResolver.ResolveReferenceAsync(target, target.Collection, containing,
-                targetUri + "#/revision", containingUri, containingUri, target.Request, budget);
+                targetUri + "#/revision", containingUri, containingUri, target.Request with { TargetWotId = scopedWotId }, budget);
             await Assert.That(result.ContainingDocument.Version.WotId).IsEqualTo(scopedWotId);
             await Assert.That(result.Value.GetInt32()).IsEqualTo(2);
             await Assert.That(target.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
@@ -3722,7 +3752,7 @@ public class WotRegistryResolverTests
         {
             var failure = await Assert.That(async () =>
                     await WotRegistryResolver.ResolveReferenceAsync(target, target.Collection, containing,
-                        targetUri + "#/revision", containingUri, containingUri, target.Request, budget))
+                        targetUri + "#/revision", containingUri, containingUri, target.Request with { TargetWotId = scopedWotId }, budget))
                 .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected a scoped wotid miss.");
             await Assert.That(failure.Diagnostic.Code).IsEqualTo("not-found");
             await Assert.That(target.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();

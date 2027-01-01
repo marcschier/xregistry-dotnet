@@ -87821,11 +87821,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Scoped lookup requires a source and Group, and captured exact targets stay pinned. The direct reference overload assigns the fragment-free resolved URI as target wotid without independent mapping evidence. Open check: Require an established Resource-scope identity for live selection and prove a document-only URL never becomes a new live search."
+        "note": "Direct external resolution requires a caller-selected Registry and Group and an independent target wotid exactly matching the resolved fragment-free URI. A document-only URL cannot replace that identity, including on replay. Captured Resource and exact Version mappings use the authorized identity index, preserving exact targets without new selection."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotRegistryResolverTests.CapturedExactVersionUriPinsTheMappedResourceAndAppliesFragment",
+          "WotRegistryResolverTests.DocumentUrlAloneCannotStartAWotIdSearch",
+          "WotRegistryResolverTests.ExternalReferenceResolutionSelectsWotIdAndAppliesFragmentUnderOneBudget"
+        ],
         "nativeEvidence": []
       }
     },
@@ -88088,11 +88092,17 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Sticky bypass of prerelease filtering is confined to live selection. Numeric line filtering exists, but a line string by itself does not prove the accepted claim required by ID 256. Open check: Verify claim admission before numeric eligibility in live and snapshot modes."
+        "note": "An independent claim inventory can exclude unclaimed Incremental Versions before numeric ranking. Selected bytes must pass claim admission without fallback, including fixed snapshot bindings and sticky defaults. A sticky live SemVer default bypasses prerelease exclusion but not the floor. Snapshot acceptance checks the bound Version, not the current default."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.ClosureChecksAuthoredIncrementalRequirementsAgainstTheExactVersion",
+          "CapturedRegistryReadSourceTests.ClosureChecksPrereleaseAcceptanceWithoutReplacingTheExactVersion",
+          "WotIncrementalRegistryResolverTests.OnlyAcceptedExactByteClaimsParticipateInLineSelection",
+          "WotVersionResolverTests.PrereleaseSelectionRequiresOptInUnlessTheFloorIsPrerelease",
+          "WotVersionResolverTests.StickyDefaultMustSatisfyTheDerivedFloor"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89614,11 +89624,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Selection consumes a compatibilityline from captured metadata and computes the selected byte digest. Captured graph checks compare retained line values. No separate proof was found that a trusted provider bound each claim to this sequence, exact Version, profile and digest before selection. Open check: Establish the provider authorization and binding contract. Reject wrong sequence, changed bytes or untrusted claims while preserving direct retrieval of unclaimed Versions."
+        "note": "Publisher results bind the Incremental profile, authority, Resource and exact Version path, wotid, line and exact content digest. The resolver requires a host-authorized provider decision on that tuple. Absent policy or a mismatched sequence, digest, identity, profile or line fails acceptance. Raw retrieval remains independent, and a pin does not confer eligibility for local composition."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotIncrementalPublicationTests.LinelessPublicationAndExactReplayReportTheAssignedVersionWithoutChangingBytes",
+          "WotIncrementalRegistryResolverTests.OnlyAcceptedExactByteClaimsParticipateInLineSelection",
+          "WotIncrementalHttpWorkflowTests.PublishedHttpRevisionsResolveByExactLineAndRetainTheirBytesAndLocalIdentity"
+        ],
         "nativeEvidence": []
       }
     },

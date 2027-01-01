@@ -464,12 +464,19 @@ public sealed partial class RegistryEngine
             if (_wotRevisionDocuments.Count == 0) { return; }
             var notices = new List<RegistryOperationNotice>();
             var receipts = new List<WotRevisionReceipt>();
+            var claims = new List<WotCompatibilityClaim>();
             foreach (var key in _wotRevisionDocuments.Keys.Order(StringComparer.Ordinal))
             {
                 Work();
                 if (Find(key) is not { } version) { continue; }
-                receipts.Add(new(key, WotPublicationDigest(_wotRevisionDocuments[key])));
-                if (ServerJson.Text(version.Attributes, "compatibilityline") is null)
+                var digest = WotPublicationDigest(_wotRevisionDocuments[key]);
+                receipts.Add(new(key, digest));
+                if (ServerJson.Text(version.Attributes, "compatibilityline") is { } line)
+                {
+                    claims.Add(new(WotVersionProfile.Incremental, _engine.PublicRoot.AbsoluteUri.TrimEnd('/'), key,
+                        ServerJson.Text(version.Attributes, "wotid")!, line, digest));
+                }
+                else
                 {
                     notices.Add(new("wot-line-ineligible", key,
                         "This revision is not eligible for automatic compatibility-line selection."));
@@ -477,6 +484,7 @@ public sealed partial class RegistryEngine
             }
             result.Notices = notices.AsReadOnly();
             result.WotRevisions = receipts.AsReadOnly();
+            result.WotCompatibilityClaims = claims.AsReadOnly();
         }
 
         private bool IsIncrementalWot(RegistryResourceDefinition definition)

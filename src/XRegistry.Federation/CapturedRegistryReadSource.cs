@@ -34,6 +34,8 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
     private readonly Dictionary<string, int> _encodedDocumentLengths = new(StringComparer.Ordinal);
     private readonly ReadOnlyMemory<byte> _registryBytes;
     private readonly FederationReadBudget _budget;
+    internal Func<NativeRegistryContext, WotCompatibilityClaim, bool>? AcceptWotClaim => _budget.AcceptWotClaim;
+    internal Func<NativeRegistryContext, string, bool>? HasWotClaim => _budget.HasWotClaim;
     private readonly VersionMatchingConstraints _matchingAttributes = new();
     private readonly Dictionary<IReadOnlyDictionary<string, RegistryAttributeDefinition>, MetadataShape>
         _metadataShapes = new(ReferenceEqualityComparer.Instance);

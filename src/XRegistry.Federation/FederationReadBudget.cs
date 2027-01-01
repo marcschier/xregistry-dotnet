@@ -72,6 +72,13 @@ public sealed class FederationReadBudget
 
     /// <summary>The immutable bounds.</summary>
     public FederationReadLimits Limits { get; }
+    /// <summary>Host policy for this operation's Incremental WoT compatibility claims. Verify the
+    /// publisher or trusted provider for the original sequence, independently of the document metadata.
+    /// Without a policy, a line is not accepted for automatic selection.</summary>
+    public Func<NativeRegistryContext, Models.WotCompatibilityClaim, bool>? AcceptWotClaim { get; init; }
+    /// <summary>Optional preselection filter for an independently known claim inventory.
+    /// Receives a captured exact Version XID. A positive result does not replace byte verification.</summary>
+    public Func<NativeRegistryContext, string, bool>? HasWotClaim { get; init; }
     /// <summary>Bytes successfully charged so far.</summary>
     public long BytesRead { get { lock (gate) { return bytes; } } }
     internal long RemainingBytes { get { lock (gate) { return Limits.MaxTotalBytes - bytes; } } }

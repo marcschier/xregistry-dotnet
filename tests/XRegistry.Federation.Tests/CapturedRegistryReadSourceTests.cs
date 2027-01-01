@@ -13556,6 +13556,22 @@ public class CapturedRegistryReadSourceTests
         {
             var graph = await closure.ValidateCapturedBindingsAsync([entry], contexts, identities);
             await Assert.That(graph.Edges[0].Target.Document.Version.VersionId).IsEqualTo(target);
+            var checkedClaims = new List<WotCompatibilityClaim>();
+            var untrusted = new FederationReadBudget
+            {
+                AcceptWotClaim = (_, claim) =>
+                {
+                    checkedClaims.Add(claim);
+                    return false;
+                }
+            };
+            var denied = await Assert.That(async () =>
+                await closure.ValidateCapturedBindingsAsync([entry], contexts, identities, untrusted))
+                .Throws<RegistryException>();
+            await Assert.That(denied!.Diagnostic.Code).IsEqualTo("unsatisfied");
+            await Assert.That(denied.Diagnostic.Path).IsEqualTo("/properties/a");
+            await Assert.That(checkedClaims.Single().VersionXid).IsEqualTo(Fixture.Resource + "/versions/" + target);
+            await Assert.That(checkedClaims.Single().CompatibilityLine).IsEqualTo(line);
         }
     }
 
@@ -23994,7 +24010,11 @@ public class CapturedRegistryReadSourceTests
         internal CapturedRegistryReadSource Open(byte[]? bytes = null, FederationReadBudget? budget = null,
             NativeRegistryContext? context = null, CancellationToken token = default) =>
             new(bytes ?? Bytes(), Model, context ?? new("capture", "urn:test:snapshot", "snapshot-1", true)
-            { RootPath = "captured", RequestedRevision = "stable" }, Documents, budget, token);
+            { RootPath = "captured", RequestedRevision = "stable" }, Documents, budget ?? new FederationReadBudget
+            {
+                AcceptWotClaim = (source, claim) => source.IsImmutable && claim.Registry == source.Source &&
+                    claim.WotId == WotId && claim.VersionXid.StartsWith(Resource + "/versions/", StringComparison.Ordinal)
+            }, token);
 
         private static JsonObject Version(string id) => new()
         {

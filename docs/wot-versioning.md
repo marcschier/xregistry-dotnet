@@ -121,6 +121,28 @@ The publisher supplies `wotid` even when the Document has an `id`. The server
 checks that the two match exactly. The helper computes an assignment; it does
 not reserve an ID or perform a write.
 
+### Incremental claim admission
+
+After a successful publication, `RegistryResult.WotCompatibilityClaims`
+binds each asserted line to the Incremental profile, Registry root, exact
+Version XID, `wotid` and SHA-256 digest of the committed bytes. A lineless
+revision has a receipt but no line claim. These are host results, not new
+wire attributes. Authenticate the claim and its issuer independently.
+
+For automatic Incremental selection, set `FederationReadBudget.AcceptWotClaim`
+to check the selected provider's authority for that sequence and compare
+the complete assertion with trusted evidence. For retained sources you
+can configure the policy on the capture budget. A policy on the current
+read takes precedence. Without one, line selection fails as `unsatisfied`.
+`HasWotClaim` can exclude Versions missing from an independent inventory
+before numeric ranking. It does not replace verification of the selected
+bytes. A rejected claim never triggers a second document request.
+
+Raw Version and digest pins still retrieve an unclaimed revision directly.
+Using it in a line-constrained reference requires an accepted claim, including
+for a fixed snapshot binding. When a Publication retains original provenance,
+verify that authority and original Version path, not the storage URL.
+
 For `PublishResolvedWotDescriptionAsync`, include `wotid` in the Version
 metadata. `PublishResolvedWotDescriptionIfChangedAsync` acts as the producer:
 it reads the resolved TD's `id` and supplies the decoded string as `wotid`
@@ -151,6 +173,12 @@ contain several matches. Check every page before selecting a Resource.
 Ordinary scoped resolution reports ambiguity instead of choosing the first
 match. Use `ResolveTrustedAsync` when the source includes multiple writers;
 authorize both the alias and its target independently of document metadata.
+
+For external `ResolveReferenceAsync` calls, supply the independently
+established `TargetWotId` and authorized Group collection. The resolved URI
+without its fragment must equal that ID exactly. A document URL alone cannot
+start a live search. Use `ResolveCapturedReferenceAsync` with a captured
+Resource or exact Version mapping for other URLs.
 
 ## Thing Description discovery
 

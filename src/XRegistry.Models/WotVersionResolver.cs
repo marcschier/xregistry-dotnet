@@ -5,6 +5,11 @@ using System.Numerics;
 
 namespace XRegistry.Models;
 
+/// <summary>An Incremental compatibility assertion for the exact bytes of a Version.
+/// Registry and VersionXid together identify the authoritative Resource sequence and revision.</summary>
+public sealed record WotCompatibilityClaim(WotVersionProfile Profile, string Registry, string VersionXid,
+    string WotId, string CompatibilityLine, string DocumentDigest);
+
 /// <summary>Identifies the kind of WoT Resource selected by a reference.</summary>
 public enum WotReferenceTargetKind
 {
@@ -45,6 +50,7 @@ public sealed record WotVersionCandidate(
     public string? CompatibilityLine { get; init; }
     /// <summary>Gets the captured containing profile for document-local resolution.</summary>
     public WotVersionProfile Profile { get; init; } = WotVersionProfile.SemVer;
+    internal bool HasClaim { get; init; } = true;
 }
 
 /// <summary>The selected WoT Resource and its captured Core Version state.</summary>
@@ -96,7 +102,8 @@ public sealed record WotResolvedVersion(
 /// <summary>Applies the selected WoT profile's floor, pin, default and compatibility-line rules.</summary>
 /// <remarks>
 /// The caller resolves the reference URI, selects one Registry and Group scope, and supplies the
-/// captured Resource Versions. This class does not acquire documents or resolve Registry bindings.
+/// captured Resource Versions. Supply only independently accepted lines on candidates. This class
+/// does not acquire documents, authenticate claims or resolve Registry bindings.
 /// </remarks>
 public static class WotVersionResolver
 {
@@ -353,7 +360,7 @@ public static class WotVersionResolver
         foreach (var candidate in resource.Versions)
         {
             if (candidate.CompatibilityLine is { } line) { ValidateLine(line); }
-            if (candidate.CompatibilityLine != request.CompatibilityLine) { continue; }
+            if (!candidate.HasClaim || candidate.CompatibilityLine != request.CompatibilityLine) { continue; }
             var number = ParseRevision(candidate.VersionId);
             if (number >= floor && number > maximum)
             {
@@ -385,7 +392,7 @@ public static class WotVersionResolver
     {
         var number = ParseRevision(candidate.VersionId);
         if (candidate.CompatibilityLine is { } declaration) { ValidateLine(declaration); }
-        if (candidate.CompatibilityLine != line || number < floor)
+        if (!candidate.HasClaim || candidate.CompatibilityLine != line || number < floor)
         {
             throw Error("unsatisfied", "The fixed incremental revision does not satisfy the line and optional floor.");
         }

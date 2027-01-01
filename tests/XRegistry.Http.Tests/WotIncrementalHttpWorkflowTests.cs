@@ -124,7 +124,7 @@ public class WotIncrementalHttpWorkflowTests
             using var client = Client(app);
             await PublishAsync(client, description, Authored(description, authoredId), Line, authoredId, HttpMethod.Put);
             using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app), new() { AllowLoopbackHttp = true });
-            var original = await WotRegistryResolver.ResolveAsync(source, Collection(description), Request(description));
+            var original = await WotRegistryResolver.ResolveAsync(source, Collection(description), Request(description), Trust(app, description));
             await Assert.That(original.Version.VersionId).IsEqualTo(authoredId);
             await Assert.That(original.Version.ContentDigest).IsEqualTo(Digest(Authored(description, authoredId)));
             if (history != "preserved")
@@ -143,7 +143,7 @@ public class WotIncrementalHttpWorkflowTests
             await PublishAsync(client, description, Generated, Line, firstGenerated, HttpMethod.Post);
             using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app), new() { AllowLoopbackHttp = true });
             var selected = await WotRegistryResolver.ResolveAsync(source, Collection(description),
-                Request(description) with { MinimumVersion = firstGenerated });
+                Request(description) with { MinimumVersion = firstGenerated }, Trust(app, description));
             await Assert.That(selected.Version.VersionId).IsEqualTo(firstGenerated);
             await Assert.That(selected.Version.Profile).IsEqualTo(WotVersionProfile.Incremental);
             await Assert.That(selected.Version.CompatibilityLine).IsEqualTo(Line);
@@ -170,7 +170,7 @@ public class WotIncrementalHttpWorkflowTests
             using var client = Client(app);
             await PublishAsync(client, description, Generated, Line, secondGenerated, HttpMethod.Post);
             using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app), new() { AllowLoopbackHttp = true });
-            var repeated = await WotRegistryResolver.ResolveAsync(source, Collection(description), Request(description));
+            var repeated = await WotRegistryResolver.ResolveAsync(source, Collection(description), Request(description), Trust(app, description));
             await Assert.That(repeated.Version.VersionId).IsEqualTo(secondGenerated);
             await Assert.That(repeated.Version.CompatibilityLine).IsEqualTo(Line);
             await Assert.That(repeated.Version.ContentDigest).IsEqualTo(Digest(Generated));
@@ -187,7 +187,7 @@ public class WotIncrementalHttpWorkflowTests
         using var client = Client(app);
         var path = Resource(description);
         await SeedAsync(client, description);
-        var budget = new FederationReadBudget();
+        var budget = Trust(app, description);
         using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app),
             new() { AllowLoopbackHttp = true }, null, budget);
         await Assert.That(WotRegistryProfiles.Read(source.Model)).IsEqualTo(WotVersionProfile.Incremental);
@@ -297,7 +297,7 @@ public class WotIncrementalHttpWorkflowTests
         var original = await WotRegistryResolver.ResolveAsync(source, Collection(description),
             Request(description) with { VersionIdPin = "9" });
         await Assert.That(original.Version.ContentDigest).IsEqualTo(Digest(Authored(description)));
-        var next = await WotRegistryResolver.ResolveAsync(source, Collection(description), Request(description));
+        var next = await WotRegistryResolver.ResolveAsync(source, Collection(description), Request(description), Trust(app, description));
         await Assert.That(next.Version.VersionId).IsEqualTo("10");
         await Assert.That(next.Version.ContentDigest).IsEqualTo(Digest(Generated));
     }
@@ -459,6 +459,17 @@ public class WotIncrementalHttpWorkflowTests
         {
             if (!transferred) { await app.DisposeAsync(); }
         }
+    }
+
+    private static FederationReadBudget Trust(WebApplication app, bool description)
+    {
+        var root = PublicRoot(app).AbsoluteUri;
+        return new()
+        {
+            AcceptWotClaim = (context, claim) => context.Source == root && claim.Registry == root &&
+                claim.WotId == Identity && claim.CompatibilityLine == Line &&
+                claim.VersionXid.StartsWith("/" + Resource(description) + "/versions/", StringComparison.Ordinal)
+        };
     }
 
     private static string Collection(bool description) => description
