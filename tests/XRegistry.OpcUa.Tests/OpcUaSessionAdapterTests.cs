@@ -2767,6 +2767,58 @@ public class OpcUaSessionAdapterTests
     }
 
     [Test]
+    [Arguments("version-namespace")]
+    [Arguments("container-namespace")]
+    [Arguments("resource-namespace")]
+    [Arguments("ambiguous")]
+    [Arguments("wrong-reference")]
+    [Arguments("wrong-type")]
+    [Arguments("changed-session")]
+    public async Task InverseVersionOwnershipRejectsUnverifiedIdentities(string scenario)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        proxy.NamespaceArray = ["http://opcfoundation.org/UA/", "urn:domain", "http://opcfoundation.org/UA/xRegistry/"];
+        await adapter.ReadNamespaceArrayAsync(default);
+        QualifiedName Name(string name, string role) =>
+            new(name, scenario == role + "-namespace" ? (ushort)1 : (ushort)2);
+        proxy.ReadValue = new Variant(Name("v1", "version"));
+        var version = new NodeId("version-node", 1);
+        var versions = new NodeId("container-node", 1);
+        var binding = new OpcUaResourceTypeBinding(new NodeId("File", 1), new NodeId("Container", 1));
+        proxy.RootNodeClass = new Variant((int)NodeClass.ObjectType);
+        proxy.BrowseResultFactory = request =>
+        {
+            if (request.ReferenceTypeId == ReferenceTypeIds.HasTypeDefinition)
+            {
+                return new BrowseResult { References = [new ReferenceDescription
+                {
+                    NodeId = new ExpandedNodeId(scenario == "wrong-type" ? new NodeId("Other", 1) : binding.ResourceType),
+                    ReferenceTypeId = ReferenceTypeIds.HasTypeDefinition,
+                    IsForward = true,
+                    NodeClass = NodeClass.ObjectType
+                }] };
+            }
+            var first = request.NodeId == version;
+            var parent = new ReferenceDescription
+            {
+                NodeId = new ExpandedNodeId(first ? versions : new NodeId("resource-node", 1)),
+                NodeClass = NodeClass.Object,
+                ReferenceTypeId = first && scenario != "wrong-reference" ? ReferenceTypeIds.Organizes : ReferenceTypeIds.HasComponent,
+                BrowseName = first ? Name("Versions", "container") : Name("item", "resource"),
+                TypeDefinition = new ExpandedNodeId(first ? binding.ResourceVersionsType : binding.ResourceType)
+            };
+            return new BrowseResult { References = scenario == "ambiguous" ? [parent, parent] : [parent] };
+        };
+        if (scenario == "changed-session") { proxy.AfterBrowse = () => proxy.SessionId = new NodeId("new", 1); }
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.ReadVersionIdentityAsync(version, binding));
+        await Assert.That(error!.Code).IsEqualTo(scenario == "changed-session"
+            ? FederationErrorCode.Unavailable : FederationErrorCode.InvalidPackage);
+        if (scenario == "version-namespace") { await Assert.That(proxy.BrowseRequests).IsEmpty(); }
+        if (scenario == "changed-session") { await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(1); }
+    }
+
+    [Test]
     public async Task RegistryTypeDiscoveryNeverContinuesOnAReplacementSession()
     {
         var (adapter, proxy) = CreateAdapter();

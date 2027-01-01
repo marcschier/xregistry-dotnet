@@ -146333,16 +146333,20 @@
       "text": "Under RC2 *Source identity and BrowseNames* (`sec-source-identity`), the Server MUST set the Name component of an xRegistry-qualified BrowseName to `GroupId` for a Group, `ResourceId` for a logical Resource and `VersionId` for an exact Version. Groups, document-backed logical Resources and exact Version Objects do not expose separate Properties for those identifiers. On a document-backed logical Resource, the `VersionId` Property reports the selected default, not the identity of the logical Resource. The local `XREG-Resource` requirements in [\u00a712](#12-opc-30460-1-profiles-informative) distinguish those two identifiers. Updating the default uses the domain mechanism in [\u00a75.14](#514-reading-and-updating-resource-metadata). For `MetadataResourceType`, the Server exposes `ResourceId` and sets the Name component of the xRegistry-qualified BrowseName to that same value. The OPTIONAL `VersionId` Property identifies the sole metadata Version (RC2 *MetadataResourceType*, `sec-metadataresourcetype`). To obtain a document-backed Resource ID from an exact Version, a Client follows inverse `Organizes` to `Versions`, then inverse `HasComponent` to the logical Resource, and reads its qualified BrowseName. It MUST verify the xRegistry namespace URI before interpreting either identifier. Under RC2 *IRegistryEntityType*, if the `Name` Property is present, the Server sets the `Text` of `DisplayName` to its value. Otherwise, the Server uses the entity's identifier, including `RegistryId` for the Registry.",
       "review": {
         "status": "reviewed",
-        "note": "The reader takes Group, Resource and Version IDs from qualified BrowseNames rather than separate ID Properties. Exact companion Server declarations remain unverified.",
+        "note": "The snapshot Server uses xRegistry-qualified identifier BrowseNames and derives DisplayName from Name or the identifier. Only metadata Resources expose ResourceId, and the logical VersionId identifies the default. Starting with a local exact Version, the adapter verifies the companion namespace URI, follows inverse Organizes and HasComponent in one Session and checks concrete types without reading the default. The live test distinguishes retained and current Versions. This does not verify the unpublished RC2 NodeSet.",
         "roles": [
           "client",
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "OpcUaRegistryReaderTests.EntityIdentifiersComeFromBrowseNamesWithoutReadingSeparateProperties"
+          "OpcUaRegistryReaderTests.EntityIdentifiersComeFromBrowseNamesWithoutReadingSeparateProperties",
+          "OpcUaRegistryReaderTests.MetadataOnlyProjectionRequiresPropertyIdentifiers",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaSessionAdapterTests.InverseVersionOwnershipRejectsUnverifiedIdentities"
         ],
         "nativeEvidence": []
       }

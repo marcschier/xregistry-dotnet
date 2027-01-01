@@ -1341,6 +1341,11 @@ use `AddRetainedVersion` for other retained Versions. The logical file shares
 the default Version's bytes. `AddMetadataResource` takes admitted raw JSON,
 checks the assigned identity and preserves the original bytes in `Metadata`.
 An exact read checks the raw Resource XID before projecting the Version XID.
+Given an exact document Version NodeId and its `OpcUaResourceTypeBinding`,
+`OpcUaSessionAdapter.ReadVersionIdentityAsync` follows inverse `Organizes`
+to `Versions`, then inverse `HasComponent` to the logical Resource. It checks
+the xRegistry namespace URI and concrete types in the same Session. The
+Resource's default `VersionId` does not identify a retained Version.
 For document files, pass the Version's `contentType` to mirror `ContentType`
 in the standard `MimeType` hint. The reader never substitutes that hint for
 the xRegistry attribute. The snapshot does not advertise a remote cache

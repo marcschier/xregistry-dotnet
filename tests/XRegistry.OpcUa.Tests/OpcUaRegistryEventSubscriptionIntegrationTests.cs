@@ -425,6 +425,13 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         {
             var node = await reader.ResolveResourceNodeAsync(schemas, "/teams/A%3AB", "schemas", "same",
                 server.VersionedResourceType, version, server.ResourceVersionsType, token);
+            if (version is not null)
+            {
+                var identity = await connection.Adapter.ReadVersionIdentityAsync(node,
+                    new(server.VersionedResourceType, server.ResourceVersionsType), token);
+                await Assert.That(identity.ResourceId.Value).IsEqualTo("same");
+                await Assert.That(identity.VersionId.Value).IsEqualTo(version);
+            }
             var fields = await reader.BrowseAllAsync(node, token);
             var expected = version == "old" ? "text/plain" : "application/octet-stream";
             foreach (var name in new[] { new QualifiedName("MimeType"), new QualifiedName("ContentType", companion) })

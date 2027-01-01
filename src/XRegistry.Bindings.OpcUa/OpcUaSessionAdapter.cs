@@ -111,6 +111,83 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         return OpcUaExternalNodeId.FromExpandedNodeId(nodeId, serverApplicationUri, namespaceUri);
     }
 
+    /// <summary>Reads the qualified Resource and Version identifiers from an exact local document
+    /// Version by following inverse Organizes and HasComponent in the same Session.</summary>
+    public async ValueTask<(RegistryId ResourceId, RegistryId VersionId)> ReadVersionIdentityAsync(
+        NodeId version, OpcUaResourceTypeBinding binding, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (version.IsNull || binding.IsMetadataOnly)
+        {
+            throw new ArgumentException("An exact document Version and document Resource mapping are required.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var source = session.SessionId;
+        var namespaces = namespaceUris is not null && namespaceSession == source ? namespaceUris :
+            await ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+        RequireFileSession(source);
+        var companion = namespaces.GetIndex("http://opcfoundation.org/UA/xRegistry/");
+        if (companion is <= 0 or > ushort.MaxValue)
+        {
+            throw Invalid("The Server does not declare the xRegistry namespace.");
+        }
+        var name = await ReadAttributeAsync(version, Attributes.BrowseName, source, cancellationToken).ConfigureAwait(false);
+        if (!name.TryGetValue(out QualifiedName versionName) || versionName.NamespaceIndex != companion ||
+            versionName.Name is not { } versionId || !RegistryId.IsValid(versionId))
+        {
+            throw Invalid("The Version has no valid xRegistry-qualified identifier.");
+        }
+        var versions = await ParentAsync(version, ReferenceTypeIds.Organizes).ConfigureAwait(false);
+        if (versions.BrowseName != new QualifiedName("Versions", (ushort)companion))
+        {
+            throw Invalid("The Version must be organized by the qualified Versions component.");
+        }
+        var container = Local(versions.NodeId);
+        var resource = await ParentAsync(container, ReferenceTypeIds.HasComponent).ConfigureAwait(false);
+        if (Local(resource.NodeId) == version || resource.BrowseName.NamespaceIndex != companion ||
+            resource.BrowseName.Name is not { } resourceId || !RegistryId.IsValid(resourceId))
+        {
+            throw Invalid("The logical Resource must be distinct and have an xRegistry-qualified identifier.");
+        }
+        var definitions = await BrowseOnce(version, BrowseDirection.Forward, ReferenceTypeIds.HasTypeDefinition,
+            cancellationToken, source).ConfigureAwait(false);
+        if (definitions.Count != 1 || !definitions[0].IsForward ||
+            definitions[0].ReferenceTypeId != ReferenceTypeIds.HasTypeDefinition ||
+            definitions[0].NodeClass != NodeClass.ObjectType ||
+            definitions[0].NodeId.ServerIndex != 0 || Local(definitions[0].NodeId) != Local(resource.TypeDefinition))
+        {
+            throw Invalid("The Version and logical Resource must share one local ResourceType.");
+        }
+        await CheckTypeAsync(Local(versions.TypeDefinition), binding.ResourceVersionsType).ConfigureAwait(false);
+        await CheckTypeAsync(Local(resource.TypeDefinition), binding.ResourceType).ConfigureAwait(false);
+        return (RegistryId.Parse(resourceId), RegistryId.Parse(versionId));
+
+        async ValueTask<ReferenceDescription> ParentAsync(NodeId node, NodeId reference)
+        {
+            var parents = await BrowseOnce(node, BrowseDirection.Inverse, reference, cancellationToken, source)
+                .ConfigureAwait(false);
+            if (parents.Count != 1 || parents[0].IsForward || parents[0].ReferenceTypeId != reference ||
+                parents[0].NodeClass != NodeClass.Object || parents[0].NodeId.ServerIndex != 0 ||
+                parents[0].TypeDefinition.IsNull || parents[0].TypeDefinition.ServerIndex != 0 ||
+                Local(parents[0].NodeId) == node)
+            {
+                throw Invalid("Expected one distinct local Object on the inverse Version ownership path.");
+            }
+            return parents[0];
+        }
+
+        async ValueTask CheckTypeAsync(NodeId actual, NodeId expected)
+        {
+            if (!await IsTypeOrSubtypeAsync(actual, expected, NodeClass.ObjectType, cancellationToken,
+                    expectedSession: source).ConfigureAwait(false) ||
+                !await IsConcreteObjectTypeAsync(actual, cancellationToken).ConfigureAwait(false))
+            {
+                throw Invalid("The Version ownership path has an unexpected or abstract ObjectType.");
+            }
+            RequireFileSession(source);
+        }
+    }
+
     /// <inheritdoc />
     public async ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken)
     {
