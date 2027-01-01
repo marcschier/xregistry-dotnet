@@ -16,8 +16,8 @@ public static partial class WotJsonLdBaseResolver
     {
         CheckLocalOccurrence(reference);
         var meanings = new Dictionary<(string Pointer, string Name), string?>();
-        var references = DiscoverExpandedReferences(containing.Document, documentUri, capturedContexts, budget,
-            cancellationToken, meanings: meanings, sourceKind: containing.Kind);
+        var references = DiscoverRequirementLocations(containing.Document, documentUri, containing.Kind,
+            capturedContexts, meanings, [], null, budget, cancellationToken);
         return BuildLocalReferenceRequirements(containing, reference, references,
             key => meanings.GetValueOrDefault(key), budget, cancellationToken);
     }
@@ -159,6 +159,21 @@ public static partial class WotJsonLdBaseResolver
         ReadExpandedRequirementsAsync(node.Document.Document, node.Document.Kind, dependency, projectionSource, capturedIdentities,
             readExactVersionRequirements, node.Inventory, node.Inventory.ProjectionMemberMeanings, budget, token);
 
+    private static IReadOnlyList<WotAuthoredReferenceOccurrence> DiscoverRequirementLocations(
+        FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
+        IReadOnlyDictionary<Uri, FederationDocument> contexts, Dictionary<(string Pointer, string Name), string?> meanings,
+        List<WotAuthoredReferenceOccurrence> links, Dictionary<string, List<WotNestedLinkRequirement>>? nested,
+        FederationReadBudget budget, CancellationToken token, IReadOnlyList<WotProjectionSourceOccurrence>? sources = null)
+    {
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal);
+        var references = DiscoverExpandedReferences(document, documentUri, contexts, budget, token,
+            floorMembers: [], meanings: meanings, links: (sourceKind, links), nestedLinkRequirements: nested,
+            requirementOwners: owners);
+        sources ??= DiscoverExpandedProjectionSources(document, documentUri, sourceKind, contexts, budget, null, token);
+        CheckRequirementPlacement(meanings, owners, references, links, sources, budget, token);
+        return references;
+    }
+
     internal static ValueTask<WotVersionResolutionRequest> ReadStandaloneExpandedRequirementsAsync(
         FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
         WotCapturedDependencyOccurrence dependency, IReadOnlyDictionary<Uri, FederationDocument> contexts,
@@ -174,19 +189,19 @@ public static partial class WotJsonLdBaseResolver
 
         var meanings = new Dictionary<(string Pointer, string Name), string?>();
         var nestedLinkRequirements = new Dictionary<string, List<WotNestedLinkRequirement>>(StringComparer.Ordinal);
-        IReadOnlyList<WotAuthoredReferenceOccurrence>? links = null;
+        var links = new List<WotAuthoredReferenceOccurrence>();
+        var references = DiscoverRequirementLocations(document, documentUri, sourceKind, contexts, meanings, links,
+            nestedLinkRequirements, budget, token);
         return ReadExpandedRequirementsAsync(document, sourceKind, dependency, null, identities, false, null, null,
             budget, token, semVerOnly, ReadReferences, meanings, ReadStandaloneLinks, nestedLinkRequirements);
 
         ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> ReadReferences() =>
             dependency.Reference.Operator is "tm:ref" or "td:ref"
-                ? ValueTask.FromResult(DiscoverExpandedReferences(document, documentUri, contexts, budget, token,
-                    meanings: meanings, sourceKind: sourceKind))
+                ? ValueTask.FromResult(references)
                 : ReadStandaloneLinks();
 
         ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> ReadStandaloneLinks() =>
-            ValueTask.FromResult(links ??= DiscoverExpandedLinkReferences(document, documentUri, sourceKind, contexts,
-                budget, token, meanings, nestedLinkRequirements));
+            ValueTask.FromResult<IReadOnlyList<WotAuthoredReferenceOccurrence>>(links);
     }
 
     internal static ValueTask<WotVersionResolutionRequest> ReadStandaloneExpandedProjectionRequirementsAsync(
@@ -198,6 +213,7 @@ public static partial class WotJsonLdBaseResolver
         ArgumentNullException.ThrowIfNull(identities);
         var meanings = new Dictionary<string, WotProjectionSourceMembers>(StringComparer.Ordinal);
         var sources = DiscoverExpandedProjectionSources(document, documentUri, sourceKind, contexts, budget, meanings, token);
+        _ = DiscoverRequirementLocations(document, documentUri, sourceKind, contexts, [], [], null, budget, token, sources);
         if (!sources.Contains(source))
         {
             throw FederationJson.Invalid("The supplied source does not match an authored projection manifest entry.");

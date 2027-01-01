@@ -122,6 +122,22 @@ public static partial class WotJsonLdBaseResolver
         var sources = DiscoverExpandedProjectionSources(document, documentUri, sourceKind, contexts, budget, meanings, token, inventoryBytes);
         var selectors = await AssociateExpandedProjectionSelectorsAsync(document, sources, references, expandedMeanings, budget, token, inventoryBytes)
             .ConfigureAwait(false);
+        CheckRequirementPlacement(expandedMeanings, requirementOwners, references, links, sources, budget, token);
+        return ClassifyInventory(sourceKind, capturedIdentities, references, links.AsReadOnly(), sources, selectors,
+            meanings, floors, optional,
+            new(static (document, pointer, name, uri, contexts, work, cancellation) =>
+                    ValueTask.FromResult(ReadExpandedProjectionMemberIri(document, pointer, name, uri, contexts, work, cancellation)),
+                ReadCandidateProjectionObjectTypesAsync, ReadCandidateAffordanceShapeAsync,
+                static (document, uri, contexts, work, cancellation) =>
+                    ReadExpandedProjectionMeanings(document, uri, contexts, work, cancellation)),
+            expandedMeanings, nestedLinkRequirements, inventoryBytes.RetainedBytes, budget, token);
+    }
+
+    private static void CheckRequirementPlacement(Dictionary<(string Pointer, string Name), string?> expandedMeanings,
+        Dictionary<string, string> requirementOwners, IReadOnlyList<WotAuthoredReferenceOccurrence> references,
+        IReadOnlyList<WotAuthoredReferenceOccurrence> links, IReadOnlyList<WotProjectionSourceOccurrence> sources,
+        FederationReadBudget budget, CancellationToken token)
+    {
         HashSet<string>? locations = null;
         foreach (var ((pointer, _), iri) in expandedMeanings)
         {
@@ -147,14 +163,6 @@ public static partial class WotJsonLdBaseResolver
                     "A target requirement must belong to a reference occurrence."));
             }
         }
-        return ClassifyInventory(sourceKind, capturedIdentities, references, links.AsReadOnly(), sources, selectors,
-            meanings, floors, optional,
-            new(static (document, pointer, name, uri, contexts, work, cancellation) =>
-                    ValueTask.FromResult(ReadExpandedProjectionMemberIri(document, pointer, name, uri, contexts, work, cancellation)),
-                ReadCandidateProjectionObjectTypesAsync, ReadCandidateAffordanceShapeAsync,
-                static (document, uri, contexts, work, cancellation) =>
-                    ReadExpandedProjectionMeanings(document, uri, contexts, work, cancellation)),
-            expandedMeanings, nestedLinkRequirements, inventoryBytes.RetainedBytes, budget, token);
     }
 
     private static Dictionary<Uri, FederationDocument> PrepareInventoryContexts(

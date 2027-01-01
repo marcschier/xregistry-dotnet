@@ -69,6 +69,12 @@ a whole-model inheritance target.
 
 Parsing validates the authored floor's syntax and target kind. A malformed floor produces `invalid-version`; a wrong-kind term or coexistence of `uav:minVersion` with either legacy term produces `invalid-floor`. Any `uav:compatibilityLine` on this SemVer reference interface produces `invalid-line`, including an explicit null value. A decimal revision string does not select the Incremental profile.
 
+The Federation requirement readers check selector placement throughout
+the referring document under its captured JSON-LD contexts. A floor at
+the root or a selector on an unrelated sibling fails even when selecting
+a different reference. Schema `const`, `default`, `examples` and `enum`
+values are data, not reference occurrences.
+
 The parser's authored-reference checks are distinct from raw exact replay. Callers constructing normalized `WotReferenceRequest` values directly can supply `FloorTerm`; omitting it means the normalized floor belongs to the indicated reference kind. `Resolve` honors a raw exact pin before deriving floors, including TD type-link floors. Retrieving pinned bytes does not validate the authored references in those bytes.
 
 ## Select a Version

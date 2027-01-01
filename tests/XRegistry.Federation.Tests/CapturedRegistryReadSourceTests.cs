@@ -4363,6 +4363,10 @@ public class CapturedRegistryReadSourceTests
     [Arguments("nonstring", "invalid-version")]
     [Arguments("wrong-floor-kind", "invalid-floor")]
     [Arguments("wrong-reference-kind", "invalid-floor")]
+    [Arguments("root", "invalid-floor")]
+    [Arguments("orphan-floor", "invalid-floor")]
+    [Arguments("orphan-line", "invalid-line")]
+    [Arguments("null-floor", "invalid-version")]
     [Arguments("line", "invalid-line")]
     [Arguments("authored-kind", "invalid-version")]
     [Arguments("missing-version", "unsatisfied")]
@@ -4374,6 +4378,10 @@ public class CapturedRegistryReadSourceTests
             root["@context"]!["uav"] = "http://opcfoundation.org/UA/WoT-Binding/";
             root["properties"] = JsonNode.Parse("""{"a":{"tm:ref":"#/properties/value"},"value":{}}""");
             var occurrence = root["properties"]!["a"]!;
+            if (change == "root") { root["tm:minVersion"] = "1.0.0"; }
+            if (change == "orphan-floor") { root["properties"]!["unused"] = new JsonObject { ["tm:minVersion"] = null }; }
+            if (change == "orphan-line") { root["properties"]!["unused"] = new JsonObject { ["uav:compatibilityLine"] = "urn:line" }; }
+            if (change == "null-floor") { occurrence["tm:minVersion"] = null; }
             if (change == "competing")
             {
                 occurrence["tm:minVersion"] = "1.0.0";
@@ -12145,6 +12153,45 @@ public class CapturedRegistryReadSourceTests
             WotReferenceTargetKind.ThingModel, inventory.Dependencies.Single(), contexts, index);
         await Assert.That(request.MinimumVersion).IsEqualTo(expectedFloor);
         await Assert.That(request.CompatibilityLine).IsEqualTo(expectedLine);
+    }
+
+    [Test]
+    [Arguments("root", "invalid-floor")]
+    [Arguments("sibling", "invalid-floor")]
+    [Arguments("line", "invalid-line")]
+    [Arguments("opaque", null)]
+    public async Task StandaloneAndSnapshotSelectionAgreeOnScopedSelectorPlacement(string location, string? expected)
+    {
+        var root = await RequirementDocument("""{"a":{"tm:ref":"urn:inventory:tm#"},"unused":{}}""", "[]");
+        root["@context"]!["properties"]!["@context"] = new JsonObject
+        {
+            ["other"] = "http://opcfoundation.org/UA/WoT-Binding/",
+            ["sample"] = "https://www.w3.org/2019/wot/json-schema#const"
+        };
+        var uri = new Uri("https://example.test/entry.json");
+        var contexts = new Dictionary<Uri, FederationDocument>();
+        var index = InventoryIndex(new Fixture().Open());
+        FederationDocument Document() => new(Encoding.UTF8.GetBytes(root.ToJsonString()));
+        ValueTask<WotCapturedReferenceInventory> Inspect() => WotJsonLdBaseResolver.DiscoverCapturedReferenceInventoryAsync(
+            Document(), uri, WotReferenceTargetKind.ThingModel, contexts, index);
+        var dependency = (await Inspect()).Dependencies.Single();
+        var sibling = root["properties"]!["unused"]!;
+        if (location == "root") { root["tm:minVersion"] = "1.0.0"; }
+        if (location == "sibling") { sibling["other:minVersion"] = "1.0.0"; }
+        if (location == "line") { sibling["other:compatibilityLine"] = null; }
+        if (location == "opaque") { sibling["sample"] = new JsonObject { ["other:minVersion"] = null }; }
+        ValueTask<WotVersionResolutionRequest> Select() => WotJsonLdBaseResolver.ReadReferenceRequirementsAsync(
+            Document(), uri, WotReferenceTargetKind.ThingModel, dependency, contexts, index);
+        if (expected is null)
+        {
+            await Assert.That((await Select()).MinimumVersion).IsNull();
+            await Assert.That((await Inspect()).Dependencies.Single().Reference).IsEqualTo(dependency.Reference);
+            return;
+        }
+        var direct = await Assert.That(async () => await Select()).Throws<RegistryException>();
+        var snapshot = await Assert.That(async () => await Inspect()).Throws<RegistryException>();
+        await Assert.That(direct!.Diagnostic.Code).IsEqualTo(expected);
+        await Assert.That(snapshot!.Diagnostic).IsEqualTo(direct.Diagnostic);
     }
 
     [Test]

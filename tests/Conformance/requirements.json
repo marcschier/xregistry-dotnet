@@ -87557,14 +87557,18 @@
       "text": "A floor MUST be a string and a line MUST be an absolute URI string. `null` is not omission. For live selection and snapshot composition, the resolver reports `invalid-floor` for a misplaced floor (including one at the root), a term for the wrong target kind or profile, or multiple explicit floor terms on one occurrence, even when their values agree. It reports `invalid-version` for an invalid floor value and `invalid-line` for an invalid or misplaced line. The resolver reports `compatibility-required` if an Incremental reference omits its line.",
       "review": {
         "status": "reviewed",
-        "note": "Reject root and orphan floors and orphan lines before target matching. Check type, profile and occurrence constraints, including local Incremental references. Additional opaque and nested scope combinations remain under review.",
+        "note": "Standalone and snapshot readers check expanded selector placement across the referring document, including scoped aliases and unrelated siblings, without interpreting opaque Schema payloads. Selected occurrences enforce type, profile, multiplicity, floor syntax and Incremental line requirements.",
         "roles": [
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "CapturedRegistryReadSourceTests.StandaloneAndSnapshotSelectionAgreeOnScopedSelectorPlacement",
+          "CapturedRegistryReadSourceTests.ScopedOrphanSelectorsAreRejectedOutsideOpaqueSchemaData",
+          "CapturedRegistryReadSourceTests.ClosureChecksAuthoredRequirementsAgainstTheExactThingModelVersion",
+          "CapturedRegistryReadSourceTests.ClosureChecksAuthoredIncrementalRequirementsAgainstTheExactVersion",
           "CapturedRegistryReadSourceTests.RootFloorsAreRejectedWithoutAnyReferenceOccurrences",
           "CapturedRegistryReadSourceTests.OrphanRequirementsFailBeforeExternalMatching",
           "CapturedRegistryReadSourceTests.CapturedLocalIncrementalReferencesRequireTheirOwnLineAndUseTheContainingRegistryRevision",
