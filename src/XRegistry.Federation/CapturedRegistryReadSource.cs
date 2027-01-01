@@ -575,6 +575,12 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         return copy;
     }
 
+    internal bool MatchesRegistryBytes(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        CheckRetainedContextPolicy(token);
+        return _registryBytes.Span.SequenceEqual(bytes);
+    }
+
     internal IEnumerable<(string Xid, string Kind, JsonElement Version)> ResourceMetadata(
         FederationReadBudget budget, CancellationToken token)
     {

@@ -84481,13 +84481,15 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "client"
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): The captured checker walks every retained ancestor and rejects many structural removals and narrowings. Its supported subset excludes some constraints and inherited types, and does not itself publish a successor. Open check: Prove a Producer invokes the checker before publication and covers unsupported constraints or routes breaking changes to a successor."
+        "note": "Compatible SemVer TM preparation binds the candidate to the same captured Registry, checks the retained Core lineage structurally and requires the producer to confirm the full contract against every ancestor. A failed comparison prevents same-Resource preparation; the producer must publish a breaking change in a successor Resource."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.ProducerChecksEveryAncestorBeforePreparingACompatibleThingModel"
+        ],
         "nativeEvidence": []
       }
     },
@@ -88782,15 +88784,16 @@
       "text": "The Producer and Consumer visit each reachable exact Version once while processing every reference occurrence in that Version. A cycle can be represented by finite bindings when evaluating it does not require nonterminating expansion. This does not allow recursive TM extension forbidden by [WoT TD 1.1 \u00a79.3.2][WoT-TM import]. If composition would recurse without termination, the Producer MUST NOT claim complete closure, and the Consumer MUST report `composition-cycle`. The Consumer MUST NOT use live content to break a cycle.",
       "review": {
         "status": "reviewed",
-        "note": "Closure admission rejects recursive composition with composition-cycle. Ordinary cycles retain edges without repeated node acquisition. Further mixed reference and overlay expansion cases remain open.",
+        "note": "Closure admission checks required composition edges and follows local and external tm:ref imports by exact Version and decoded object pointer. Producer and consumer reject nonterminating imports with composition-cycle but retain finite back-references and all occurrences without live lookup.",
         "roles": [
           "client",
           "producer"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "CapturedRegistryReadSourceTests.ClosureDistinguishesFiniteBackReferencesFromRecursiveObjectImports",
           "CapturedRegistryReadSourceTests.CapturedDependencyGraphsTraverseExactRevisionsAndKeepEveryOccurrenceAcrossCycles",
           "CapturedRegistryReadSourceTests.PartialDescriptionTreeRejectsCapturedSubmodelCycles",
           "CapturedRegistryReadSourceTests.CapturedProjectionSourceGraphsRejectLocalAndTransitiveCycles"

@@ -634,8 +634,6 @@ public sealed class WotPublicationClosure
         {
             throw FederationJson.Invalid("The source-derived graph contains a Version unreachable from every closure entry.");
         }
-        WotRegistryResolver.CheckCapturedCompositionCycles(graph.Nodes, graph.Edges, readBudget, projectionsOnly: false,
-            cancellationToken);
         var inventoriedBindings = 0;
         foreach (var (source, node) in nodes)
         {
@@ -677,6 +675,8 @@ public sealed class WotPublicationClosure
         {
             throw FederationJson.Invalid("The source-derived graph includes an edge without an inventoried external occurrence.");
         }
+        WotRegistryResolver.CheckCapturedCompositionCycles(graph.Nodes, graph.Edges, readBudget, projectionsOnly: false,
+            cancellationToken);
         foreach (var binding in Bindings)
         {
             cancellationToken.ThrowIfCancellationRequested();

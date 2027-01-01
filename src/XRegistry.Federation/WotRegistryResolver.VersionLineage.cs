@@ -120,9 +120,10 @@ public static partial class WotRegistryResolver
             .ConfigureAwait(false);
     }
 
-    private static async ValueTask CompareCapturedThingModelVersionStructureAsync(CapturedRegistryReadSource registry,
+    internal static async ValueTask CompareCapturedThingModelVersionStructureAsync(CapturedRegistryReadSource registry,
         WotCapturedDependencyGraph graph, IReadOnlyList<(string VersionXid, FederationDocument Document)> lineage,
-        FederationReadBudget readBudget, CancellationToken cancellationToken)
+        FederationReadBudget readBudget, CancellationToken cancellationToken,
+        Func<WotCapturedDependencyNode, WotCapturedDependencyNode, FederationReadBudget, CancellationToken, ValueTask<bool>>? isCompatible = null)
     {
         var nodes = new Dictionary<string, WotCapturedDependencyNode>(StringComparer.Ordinal);
         foreach (var node in graph.Nodes)
@@ -180,6 +181,24 @@ public static partial class WotRegistryResolver
                 if (!optional && !ancestor.Affordances.ContainsKey((category, name)))
                 {
                     throw FederationJson.Invalid($"The Thing Model adds mandatory affordance '{category}/{name}' relative to ancestor '{ancestorXid}'.");
+                }
+            }
+        }
+        if (isCompatible is not null)
+        {
+            var revision = nodes[lineage[0].VersionXid];
+            for (var index = 1; index < lineage.Count; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var earlier = nodes[lineage[index].VersionXid];
+                readBudget.ChargeWork();
+                var pending = isCompatible(earlier, revision, readBudget, cancellationToken);
+                var accepted = pending.IsCompletedSuccessfully ? pending.Result :
+                    await pending.AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!accepted)
+                {
+                    throw FederationJson.Invalid($"Compatibility with '{earlier.VersionXid}' was not established. Use a successor Resource for a breaking revision.");
                 }
             }
         }

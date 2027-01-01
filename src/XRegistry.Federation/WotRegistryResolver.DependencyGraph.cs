@@ -112,7 +112,7 @@ public static partial class WotRegistryResolver
         {
             if (!visited.Add(parent))
             {
-                throw FederationJson.Invalid("The captured Thing Model extension chain contains a cycle.");
+                throw CompositionCycle("The captured Thing Model extension chain contains a cycle.");
             }
             budget.CheckDepth(ancestors.Count + 1);
             budget.CheckHops(ancestors.Count + 1);
@@ -145,7 +145,7 @@ public static partial class WotRegistryResolver
                 budget.ChargeWork();
                 if (!visited.Add(current))
                 {
-                    throw FederationJson.Invalid("The captured Thing Model extension chain contains a cycle.");
+                    throw CompositionCycle("The captured Thing Model extension chain contains a cycle.");
                 }
                 if (ReadCapturedParent(current, targets, budget, token) is not { } parent)
                 {
@@ -318,7 +318,7 @@ public static partial class WotRegistryResolver
             budget.ChargeWork(1L + path.Count);
             if (!active.Add(current))
             {
-                throw FederationJson.Invalid("The captured Thing Model submodel composition contains a cycle.");
+                throw CompositionCycle("The captured Thing Model submodel composition contains a cycle.");
             }
             var ancestors = ReadCapturedThingModelAncestors(graph, current, budget, cancellationToken);
             var occurrences = new List<WotCapturedSubmodel>();
@@ -3347,7 +3347,7 @@ public static partial class WotRegistryResolver
             budget.ChargeWork(pointer.Length + 1L);
             if (!seen.Add((node, pointer)))
             {
-                throw FederationJson.Invalid("The captured Thing Model reference chain contains a cycle.");
+                throw CompositionCycle("The captured Thing Model reference chain contains a cycle.");
             }
             string? nextProperty = null;
             foreach (var reference in node.Inventory.OrdinaryReferences)
@@ -3746,6 +3746,70 @@ public static partial class WotRegistryResolver
         }
     }
 
+    private static FederationException CompositionCycle(string message) =>
+        new(FederationErrorCode.InvalidPackage, message, "composition-cycle");
+
+    private static void CheckOverlayCycles(IReadOnlyList<WotCapturedDependencyNode> nodes,
+        IReadOnlyList<WotCapturedDependencyEdge> edges, FederationReadBudget budget, CancellationToken token)
+    {
+        var targets = new Dictionary<WotAuthoredReferenceOccurrence, WotCapturedDependencyNode>(ReferenceEqualityComparer.Instance);
+        foreach (var edge in edges)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            if (edge.Reference.Operator == "tm:ref") { targets.Add(edge.Reference, edge.Target); }
+        }
+        var comparer = new GraphObjectIdentityComparer();
+        var imports = new Dictionary<(WotCapturedDependencyNode Node, string Pointer),
+            (WotCapturedDependencyNode Node, string Pointer)>(comparer);
+        foreach (var node in nodes)
+        {
+            token.ThrowIfCancellationRequested();
+            var selectors = new HashSet<(string, string)>();
+            foreach (var selector in node.Inventory.ProjectionSelectors)
+            {
+                budget.ChargeWork(1L + selector.Reference.SourcePointer.Length);
+                selectors.Add((selector.Reference.SourcePointer, selector.Reference.PropertyName));
+            }
+            foreach (var reference in node.Inventory.OrdinaryReferences)
+            {
+                token.ThrowIfCancellationRequested();
+                budget.ChargeWork(1L + reference.SourcePointer.Length);
+                // Binding discovery permits a missing fragment. Composition and manifest admission
+                // reject it; it must not be treated as an implicit root import here.
+                if (reference.Operator != "tm:ref" || !reference.Href.Contains('#', StringComparison.Ordinal) ||
+                    selectors.Contains((reference.SourcePointer, reference.PropertyName))) { continue; }
+                var target = node;
+                if (!reference.Target.IsDocumentLocal && !targets.TryGetValue(reference, out target)) { continue; }
+                var pointer = DecodeFragment(CompositionFragment(reference), budget, token);
+                if (!imports.TryAdd((node, reference.SourcePointer), (target, pointer)))
+                {
+                    throw FederationJson.Invalid("An overlay object has competing Thing Model imports.");
+                }
+            }
+        }
+        // A document-level cycle is finite if the imported objects do not recursively import each other.
+        var visited = new Dictionary<(WotCapturedDependencyNode, string), int>(comparer);
+        var walk = 0;
+        foreach (var start in imports.Keys)
+        {
+            token.ThrowIfCancellationRequested();
+            walk++;
+            var current = start;
+            while (imports.TryGetValue(current, out var next))
+            {
+                token.ThrowIfCancellationRequested();
+                budget.ChargeWork(1L + current.Pointer.Length);
+                if (!visited.TryAdd(current, walk))
+                {
+                    if (visited[current] == walk) { throw CompositionCycle("The captured Thing Model reference chain contains a cycle."); }
+                    break;
+                }
+                current = next;
+            }
+        }
+    }
+
     internal static void CheckCapturedCompositionCycles(IReadOnlyList<WotCapturedDependencyNode> nodes,
         IReadOnlyList<WotCapturedDependencyEdge> edges, FederationReadBudget budget, bool projectionsOnly, CancellationToken token)
     {
@@ -3797,9 +3861,10 @@ public static partial class WotRegistryResolver
         }
         if (visited != nodes.Count)
         {
-            throw new FederationException(FederationErrorCode.InvalidPackage, projectionsOnly
+            throw CompositionCycle(projectionsOnly
                 ? "The captured projection-source graph contains a cycle."
-                : "The captured WoT composition contains a cycle.", "composition-cycle");
+                : "The captured WoT composition contains a cycle.");
         }
+        if (!projectionsOnly) { CheckOverlayCycles(nodes, edges, budget, token); }
     }
 }

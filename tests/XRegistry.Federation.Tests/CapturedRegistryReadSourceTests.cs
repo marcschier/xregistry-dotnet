@@ -11905,6 +11905,98 @@ public class CapturedRegistryReadSourceTests
     }
 
     [Test]
+    [Arguments("compatible")]
+    [Arguments("removed")]
+    [Arguments("unsupported")]
+    [Arguments("different-capture")]
+    public async Task ProducerChecksEveryAncestorBeforePreparingACompatibleThingModel(string scenario)
+    {
+        var fixture = new Fixture();
+        var resource = fixture.Root["sets"]!["team"]!["things"]!["a"]!;
+        var versions = resource["versions"]!.AsObject();
+        var template = versions["2.0.0"]!.DeepClone();
+        versions.Remove("2.0.0");
+        fixture.Documents.Clear();
+        resource["versionscount"] = 3;
+        var previous = "1.0.0";
+        foreach (var id in new[] { "1.0.0", "1.1.0", "1.2.0" })
+        {
+            var xid = Fixture.Resource + "/versions/" + id;
+            if (id != "1.0.0")
+            {
+                var metadata = template.DeepClone();
+                metadata["versionid"] = id;
+                metadata["ancestorid"] = previous;
+                metadata["xid"] = xid;
+                metadata["self"] = "#" + xid;
+                versions[id] = metadata;
+            }
+            var properties = scenario == "removed" && id != "1.0.0" ? "{}" : """{"reading":{}}""";
+            var root = JsonNode.Parse(await Bytes(InventoryDocument(properties, "[]")))!;
+            root["id"] = Fixture.WotId;
+            root["version"] = new JsonObject { ["model"] = id };
+            root["@context"]!["vendorMode"] = "urn:example:mode";
+            root["vendorMode"] = scenario == "unsupported" && id == "1.0.0" ? "required" : "ordinary";
+            AddPublicationFormatMarkers(root);
+            fixture.Documents[xid] = new(Encoding.UTF8.GetBytes(root.ToJsonString()),
+                documentBase: $"https://graph.test/{id}.json");
+            previous = id;
+        }
+        var source = fixture.Open();
+        var entries = new List<WotCapturedGraphEntry>();
+        foreach (var (xid, document) in fixture.Documents)
+        {
+            var selected = await WotRegistryResolver.ResolveAsync(source, Fixture.Collection,
+                new(Fixture.WotId, WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel,
+                    VersionIdPin: RegistryPath.Parse(xid).VersionId!.Value));
+            entries.Add(new(selected, new Uri(document.Base!)));
+        }
+        var graph = await WotRegistryResolver.CaptureDependencyGraphAsync(entries,
+            PublicationFormatContexts(), new WotCapturedUriIdentityIndex([]));
+        var origin = new FederationViewOrigin("source", source.Context);
+        var documents = fixture.Documents.Select(item => new ProducerCapturedDocument(item.Key, new(origin, item.Key),
+            new("urn:example:origin", item.Key, item.Value.Base!), item.Value));
+        if (scenario == "different-capture") { fixture.Root["registryid"] = "different"; }
+        var capture = new ProducerPublicationCapture(fixture.Bytes(), documents, [origin], []);
+        var storage = new PublicationRegistryAccess("http", "https://publisher.example.test",
+            new Dictionary<string, string>(StringComparer.Ordinal));
+        var comparisons = new List<string>();
+        const string candidate = Fixture.Resource + "/versions/1.2.0";
+        ValueTask<ProducerPreparedPublication> Prepare() => capture.PrepareCompatibleThingModelOfflineAsync(
+            "urn:example:scope", storage, "/publications/team/objects", source, candidate, graph,
+            (earlier, current, budget, token) =>
+            {
+                comparisons.Add(earlier.VersionXid);
+                var old = FederationJson.ParseSpan(earlier.Document.Document.ExactBytes, budget, token);
+                var next = FederationJson.ParseSpan(current.Document.Document.ExactBytes, budget, token);
+                return ValueTask.FromResult(current.VersionXid == candidate &&
+                    old.GetProperty("vendorMode").GetString() == next.GetProperty("vendorMode").GetString());
+            });
+        if (scenario == "compatible")
+        {
+            var prepared = await Prepare();
+            await Assert.That(prepared.Manifest.RequiredExtensions).IsEquivalentTo(RequiredWotExtensions, StringComparer.Ordinal);
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Prepare()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+            await Assert.That(failure.Message).Contains(scenario switch
+            {
+                "removed" => "removes affordance",
+                "unsupported" => "successor Resource",
+                _ => "exact Registry capture"
+            });
+        }
+        if (scenario is "compatible" or "unsupported")
+        {
+            await Assert.That(comparisons.SequenceEqual(
+                [Fixture.Resource + "/versions/1.1.0", Fixture.Resource + "/versions/1.0.0"])).IsTrue();
+        }
+        else { await Assert.That(comparisons.Count).IsZero(); }
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task CapturedThingModelVersionLineageReturnsExactCoreAncestorsAndHonorsHopLimit(bool limited)
@@ -13857,6 +13949,41 @@ public class CapturedRegistryReadSourceTests
                 await Assert.That(result.Edges.Count).IsEqualTo(2);
             }
         }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ClosureDistinguishesFiniteBackReferencesFromRecursiveObjectImports(bool recursive)
+    {
+        var back = recursive ? "urn:graph:1#/properties/%73tart" : "urn:graph:1#/properties/leaf";
+        var (entry, identities) = await DependencyGraphFixture(
+            """{"start":{"tm:ref":"#/properties/local"},"local":{"tm:ref":"urn:graph:2#/properties/b"},"leaf":{"type":"number"}}""",
+            new JsonObject { ["b"] = new JsonObject { ["tm:ref"] = back } }.ToJsonString());
+        var contexts = new Dictionary<Uri, FederationDocument>();
+        var graph = await WotRegistryResolver.CaptureDependencyGraphAsync([entry], contexts, identities);
+        await Assert.That(graph.Nodes.Count).IsEqualTo(2);
+        await Assert.That(graph.Edges.Count).IsEqualTo(2);
+        var closure = WotPublicationClosure.Parse(Encoding.UTF8.GetBytes(GraphClosure(
+            ("1.0.0", "/properties/local", "tm:ref", "urn:graph:2#/properties/b", "2.0.0"),
+            ("2.0.0", "/properties/b", "tm:ref", back, "1.0.0")).ToJsonString()));
+        ValueTask<WotThingModelReferenceOverlay> Overlay() => WotRegistryResolver.OverlayGraphThingModelReferenceAsync(
+            graph, graph.Entries.Single(), "/properties/start", "tm:ref");
+        if (recursive)
+        {
+            var producer = await Assert.That(() => WotPublicationClosure.Encode(graph)).Throws<FederationException>();
+            var consumer = await Assert.That(async () => await closure.ValidateCapturedBindingsAsync([entry], contexts, identities))
+                .Throws<FederationException>();
+            var overlay = await Assert.That(async () => await Overlay()).Throws<FederationException>();
+            await Assert.That(producer!.Diagnostic).IsEqualTo("composition-cycle");
+            await Assert.That(consumer!.Diagnostic).IsEqualTo("composition-cycle");
+            await Assert.That(overlay!.Diagnostic).IsEqualTo("composition-cycle");
+            return;
+        }
+        await Assert.That(WotPublicationClosure.Parse(WotPublicationClosure.Encode(graph)).Bindings.Count).IsEqualTo(2);
+        var bound = await closure.ValidateCapturedBindingsAsync([entry], contexts, identities);
+        await Assert.That(bound.Nodes.Count).IsEqualTo(2);
+        await Assert.That((await Overlay()).Value.RootElement.GetProperty("type").GetString()).IsEqualTo("number");
     }
 
     [Test]

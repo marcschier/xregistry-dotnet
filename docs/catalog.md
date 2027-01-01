@@ -2355,6 +2355,17 @@ and its Core `ancestorid` chain, nearest first. It does not choose the default
 Version, follow `tm:extends`, or acquire a missing Document from a live source.
 The object budget is checked before each read, and the result byte limit
 applies to the combined length of every Document in the lineage.
+For a compatible SemVer TM publication, call
+`ProducerPublicationCapture.PrepareCompatibleThingModelOfflineAsync`.
+Supply the same Registry capture, the selected entry's exact Version XID
+and a graph containing its entire Core lineage. After structural checks,
+the producer's `isCompatible` callback receives each ancestor, nearest
+first, and the candidate. Check the complete public contract, including
+unsupported constraints, under the supplied budget. Reject uncertain
+comparisons. A breaking revision needs a successor Resource. Neither the
+Registry's compatibility mode nor a successful generic closure preparation
+substitutes for this producer check.
+
 `ValidateCapturedThingModelVersionStructureAsync` uses those exact
 Versions and a captured graph to reject affordance removal
 and new mandatory affordances relative to any ancestor.
@@ -2542,6 +2553,10 @@ against the same byte budget the graph builder uses.
 Incomplete coverage reports `closure-incomplete` unless a more specific
 failure applies. Cyclic composition reports `composition-cycle`. Ordinary
 finite reference cycles can retain all occurrences without reloading nodes.
+Closure admission follows `tm:ref` chains by exact Version and decoded
+object pointer, including local imports. A return to another object in an
+earlier Version is allowed if expansion terminates. Returning to the same
+active object fails before the producer can encode a complete closure.
 The baseline codec accepts only `tm:extends`, `tm:submodel`, `tm:ref`,
 `td:extends`, `td:subthing`, `td:ref` and `type`. The experimental projection
 operator requires explicit agreement: set `allowProjectionOperator` only
