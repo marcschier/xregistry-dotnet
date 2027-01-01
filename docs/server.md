@@ -220,7 +220,9 @@ combined sizes fit the remaining byte budget after accounting for unread
 siblings at outer levels. It verifies each final member's
 CRC-32 in fixed-size chunks without retaining its bytes. A missing digest does
 not establish integrity.
-Neither method discovers authored arcs.
+Neither acquisition method discovers authored arcs. Use
+`OpenUsdDeclaredClosure.PrepareCompositionAsync` with a non-fetching
+inspector to check [authored references](openusd.md) before opening a stage.
 The opt-in `NativeOpenUsdCompositionResolvesAPrimFromAnAcquiredLayer` test
 uses `XREGISTRY_TEST_OPENUSD_PYTHON`, a Python executable with the `pxr` module,
 to compose an acquired sublayer or USDZ member reference with native OpenUSD.

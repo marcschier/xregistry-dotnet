@@ -18,6 +18,8 @@ public sealed record OpenUsdArtifactVersion(string AssetIdentifier, string Versi
     public string? Digest { get; init; }
     /// <summary>Gets the optional digest algorithm; a present digest without an algorithm uses Sha256.</summary>
     public string? DigestAlgorithm { get; init; }
+    /// <summary>Whether dependson was supplied, including an explicitly empty array.</summary>
+    public bool DependsOnDeclared { get; init; } = true;
 
     internal bool IsUsdz => OpenUsdIdentifiers.IsUsdzPackage(Format, AssetKind);
 }
@@ -48,7 +50,7 @@ public sealed record OpenUsdResolvedClosureAsset(string AssetIdentifier, OpenUsd
     FederationDocument Document);
 
 /// <summary>Plans retrieval for the dependencies declared by a captured Asset Container.</summary>
-public static class OpenUsdDeclaredClosure
+public static partial class OpenUsdDeclaredClosure
 {
     private const string OpenUsdModelUri = OpenUsdIdentifiers.ModelUri;
 
@@ -264,6 +266,7 @@ public static class OpenUsdDeclaredClosure
             inventory.Add(new(identifier, request.Target,
                 FederationJson.String(entity, "assetkind"), dependencies.AsReadOnly())
             {
+                DependsOnDeclared = entity.TryGetProperty("dependson", out _),
                 Format = entity.TryGetProperty("format", out _) ? FederationJson.String(entity, "format") : null,
                 Digest = entity.TryGetProperty("digest", out _) ? FederationJson.String(entity, "digest") : null,
                 DigestAlgorithm = entity.TryGetProperty("digestalg", out _) ? FederationJson.String(entity, "digestalg") : null

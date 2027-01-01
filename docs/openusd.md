@@ -341,6 +341,23 @@ asset. Verify each exact Version against an independently trusted publisher
 and its out-of-band signature. Reject missing evidence. A single rejection
 prevents composition of the entire closure.
 
+Before opening a stage, call `OpenUsdDeclaredClosure.PrepareCompositionAsync`
+with the authorized artifacts and a format-aware inspector. Inspect stored
+references without following them. Include runtime arcs in authored order;
+scanning files cannot discover them. If `dependson` is present, even as an
+empty array, the order and targets must agree. When assembling an inventory
+by hand, set `DependsOnDeclared` to `false` only for an absent list. Supply
+all reachable artifacts, including those found only by inspection.
+
+The resolver context maps search paths to Group identifiers without I/O.
+The preflight walks reachable suppliers, checks digests and verifies package
+entries. `OpenUsdComposition.Resolve` accepts only inspected pairs of
+authoring identifier and authored reference. A reference to an embedded
+member retains its selector even when `dependson` lists the package.
+Use the returned bytes exclusively. Disable fallback to other native
+resolvers and preserve the authored layout for safe local cache paths.
+The library cannot confine a native process that bypasses this resolver.
+
 When no media type is supplied or retained, local `USDZ/1.0` creations use
 `model/vnd.usdz+zip`. Local `OpenUSD/1.0` writes use `model/vnd.usda` for
 `.usda` identifiers, `model/vnd.usdc` for `.usdc`, and `model/vnd.usd`

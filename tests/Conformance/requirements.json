@@ -90690,11 +90690,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Declared arcs retain their order and are traversed from the root. Composition is delegated. The plan does not extract authored layer arcs or establish that every runtime and file dependency was supplied. Open check: Compare native document arcs with ordered declarations and exercise incomplete closure, layout and confined composition."
+        "note": "The composition preflight compares host-inspected direct references in authored order with each present dependson list. Native Sdf sublayers demonstrate order sensitivity. An embedded member resolves from its package while retaining its exact selector. The host supplies runtime arcs separately from stored syntax."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpenUsdDeclaredClosureTests.CompositionDistinguishesAbsentAndEmptyDeclarationsAndChecksRuntimeArcs",
+          "OpenUsdDeclaredClosureTests.NativeOpenUsdCompositionResolvesAPrimFromAnAcquiredLayer",
+          "OpenUsdDeclaredClosureTests.NativeSublayersAreCheckedInAuthoredOrderAndConfinedToCapturedSuppliers"
+        ],
         "nativeEvidence": []
       }
     },
@@ -91789,11 +91793,14 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Declared arcs retain their order and are traversed from the root. Composition is delegated. The plan does not extract authored layer arcs or establish that every runtime and file dependency was supplied. Open check: Compare native document arcs with ordered declarations and exercise incomplete closure, layout and confined composition."
+        "note": "One captured root drives bounded traversal through the inspected graph. A missing transitive sublayer fails preflight, even when both direct sublayers are present. The inspector can discover references absent from metadata and the context may supply authorized delegated artifacts."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpenUsdDeclaredClosureTests.DelegatedAcquisitionRequiresExplicitPolicyAndChecksTheCapturedReferenceAndIntegrity",
+          "OpenUsdDeclaredClosureTests.NativeSublayersAreCheckedInAuthoredOrderAndConfinedToCapturedSuppliers"
+        ],
         "nativeEvidence": []
       }
     },
@@ -92008,11 +92015,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Declared arcs retain their order and are traversed from the root. Composition is delegated. The plan does not extract authored layer arcs or establish that every runtime and file dependency was supplied. Open check: Compare native document arcs with ordered declarations and exercise incomplete closure, layout and confined composition."
+        "note": "The consumer verifies the selected root and artifact digests, checks supplied native and runtime arcs against captured suppliers and returns a scoped resolver. Native OpenUSD opens a root using the checked layout with a sublayer or package member. The host must include runtime arcs and enforce safe native cache and resolver policy."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpenUsdDeclaredClosureTests.CompositionDistinguishesAbsentAndEmptyDeclarationsAndChecksRuntimeArcs",
+          "OpenUsdDeclaredClosureTests.NativeOpenUsdCompositionResolvesAPrimFromAnAcquiredLayer",
+          "OpenUsdDeclaredClosureTests.NativeSublayersAreCheckedInAuthoredOrderAndConfinedToCapturedSuppliers"
+        ],
         "nativeEvidence": []
       }
     },
@@ -92112,11 +92123,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): External acquisition requires a reader, but the caller's native stage composer controls any additional authored references. Open check: Demonstrate confined native resolution with an undeclared external arc and no implicit retrieval."
+        "note": "A non-composing Sdf inspection exposes an undeclared HTTPS sublayer. Preflight rejects it before opening a stage with no retrieval requests. The in-memory resolver accepts only inspected authoring-layer and reference pairs, even when other bytes are available. The native host must disable fallback resolvers."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpenUsdDeclaredClosureTests.NativeSublayersAreCheckedInAuthoredOrderAndConfinedToCapturedSuppliers",
+          "OpenUsdDeclaredClosureTests.CompositionDistinguishesAbsentAndEmptyDeclarationsAndChecksRuntimeArcs"
+        ],
         "nativeEvidence": []
       }
     },
