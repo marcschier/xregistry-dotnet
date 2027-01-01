@@ -111,16 +111,7 @@ internal static class MediaEndpointSemantics
         {
             throw Invalid("/protocol", "A Media Endpoint requires a selector defined by the Media Endpoints working draft.");
         }
-        if (!endpoint.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Array ||
-            usage.GetArrayLength() != 1 || usage[0].ValueKind != JsonValueKind.String ||
-            usage[0].GetString() is not ("producer" or "consumer"))
-        {
-            throw Invalid("/usage", "A Media Endpoint has exactly one usage: producer or consumer.");
-        }
-
-        RejectDeclared(endpoint, "envelope");
-        RejectDeclared(endpoint, "envelopeoptions");
-        ValidateMessageAssociations(endpoint, cancellationToken);
+        ValidateMediaUsage(endpoint, cancellationToken);
         if ((HttpProtocolSemantics.IsHttp(protocol) || protocol is "RTSP/2.0" or "HLS" or "DASH") &&
             IsProducer(endpoint))
         {
@@ -159,6 +150,21 @@ internal static class MediaEndpointSemantics
         ValidateProducerOptions(options, protocol!, IsProducer(endpoint), resolved);
         ValidateProtocolRequirements(options, protocol!, IsProducer(endpoint), resolved, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    internal static string ValidateMediaUsage(JsonElement endpoint, CancellationToken cancellationToken)
+    {
+        if (!endpoint.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Array ||
+            usage.GetArrayLength() != 1 || usage[0].ValueKind != JsonValueKind.String ||
+            usage[0].GetString() is not ("producer" or "consumer"))
+        {
+            throw Invalid("/usage", "A Media Endpoint has exactly one usage: producer or consumer.");
+        }
+
+        RejectDeclared(endpoint, "envelope");
+        RejectDeclared(endpoint, "envelopeoptions");
+        ValidateMessageAssociations(endpoint, cancellationToken);
+        return usage[0].GetString()!;
     }
 
     private static void ValidateStringOptions(JsonElement options, CancellationToken cancellationToken)

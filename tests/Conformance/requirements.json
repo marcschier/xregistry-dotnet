@@ -62642,11 +62642,13 @@
           "producer",
           "client"
         ],
-        "note": "HTTPS external signaling cannot silently use WHIP or WHEP. A connector still needs the provider\u2019s independent direction, trust and lifecycle agreement. No external protocol is inferred from the URL."
+        "note": "External WebRTC dispatch requires a trusted connector for the exact signaling reference and direction and separate entry authorization. The connector owns native authentication, negotiation, protection and teardown. Tests exercise revision refusal, entry denial and disposal. No WHIP or WHEP behavior is inferred from HTTPS."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "MediaEndpointDefinitionTests.ExplicitMediaMappingRequiresExactRevisionRoleAndAuthorizedEntry",
+          "MediaEndpointDefinitionTests.ExternalMappingCannotReplaceBuiltInProtocols",
           "MediaEndpointDefinitionTests.ExternalHttpsSignalingDoesNotSelectWhipOrWhep",
           "MediaEndpointDefinitionTests.CanonicalMediaSignalingEnumEnforcesExactSpellingAndDirection"
         ],
@@ -63145,11 +63147,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Generic Endpoint materialization preserves unknown selectors with a deferred protocol contract; explicit Media admission refuses unassigned mappings. An additional mapping's native interpretation does not follow from extension storage. Open check: For any added mapping, specify addresses, directions and pre-setup options and exercise it explicitly."
+        "note": "An explicitly supplied extension mapping identifies the exact selector and direction. The host defines entry interpretation and pre-setup options; the Studio/1 test consumer checks a secure room route and session teardown. This does not register a new built-in or replace an existing protocol. Media usage, credentials and Message exclusions apply before dispatch."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.ExplicitMediaMappingRequiresExactRevisionRoleAndAuthorizedEntry",
+          "MediaEndpointDefinitionTests.ExternalMappingCannotReplaceBuiltInProtocols",
+          "MediaEndpointDefinitionTests.ExtensionMediaAdmissionRejectsInvalidConfigurationsBeforeDispatch",
+          "MediaEndpointDefinitionTests.UnassignedMediaProtocolVersionsRemainExtensions"
+        ],
         "nativeEvidence": []
       }
     },

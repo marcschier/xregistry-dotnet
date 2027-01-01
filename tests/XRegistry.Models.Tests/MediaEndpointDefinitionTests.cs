@@ -1707,6 +1707,103 @@ public class MediaEndpointDefinitionTests
         await Assert.That(failure!.Diagnostic.Code).IsEqualTo("unsupported_operation");
     }
 
+    private sealed class MappedSession(Action close) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            close();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class StudioMapping(string protocol, string usage, string? reference) : IMediaSessionMapping<MappedSession>
+    {
+        public string Protocol => protocol;
+        public string Usage => usage;
+        public string? SignalingReference => reference;
+        internal List<string> Events { get; } = [];
+
+        public ValueTask<MappedSession> OpenAsync(EndpointDefinition endpoint, Uri entry, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (entry.Scheme != "wss" || entry.AbsolutePath != "/studio" ||
+                endpoint.GetProtocolOption("room").GetString() != "live")
+            {
+                throw new InvalidOperationException("The studio mapping requires its secure room route.");
+            }
+            Events.Add("join:" + Usage);
+            return ValueTask.FromResult(new MappedSession(() => Events.Add("leave")));
+        }
+    }
+
+    [Test]
+    [Arguments("WebRTC", "producer")]
+    [Arguments("WebRTC", "consumer")]
+    [Arguments("Studio/1", "consumer")]
+    public async Task ExplicitMediaMappingRequiresExactRevisionRoleAndAuthorizedEntry(string protocol, string usage)
+    {
+        var external = protocol == "WebRTC";
+        var reference = external ? "https://provider.example/spec/1" : null;
+        var endpoint = EndpointDefinition.Materialize(Endpoint(protocol, usage, external
+            ? """{"signaling":"external","signalingreference":"https://provider.example/spec/1","room":"live","endpoints":[{"uri":"wss://provider.example/studio"}]}"""
+            : """{"room":"live","endpoints":[{"uri":"wss://provider.example/studio"}]}"""));
+        var checks = 0;
+        ValueTask<MappedSession> Connect(StudioMapping connector, bool authorized) =>
+            endpoint.OpenMappedMediaSessionAsync(0, connector, entry =>
+            {
+                checks++;
+                return authorized && entry.AbsoluteUri == "wss://provider.example/studio";
+            });
+        var wrong = new StudioMapping(external ? protocol : "Studio/2", usage,
+            external ? "https://provider.example/spec/2" : null);
+        var reversed = new StudioMapping(protocol, usage == "producer" ? "consumer" : "producer", reference);
+        foreach (var unsupported in new[] { wrong, reversed })
+        {
+            var error = await Assert.That(async () => await Connect(unsupported, true)).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("unsupported_operation");
+            await Assert.That(unsupported.Events).IsEmpty();
+        }
+        await Assert.That(checks).IsZero();
+        var mapping = new StudioMapping(protocol, usage, reference);
+        await Assert.That(async () => await Connect(mapping, false)).Throws<UnauthorizedAccessException>();
+        await Assert.That(mapping.Events).IsEmpty();
+        await using (await Connect(mapping, true))
+        {
+            await Assert.That(mapping.Events.Single()).IsEqualTo("join:" + usage);
+        }
+        await Assert.That(mapping.Events.SequenceEqual(["join:" + usage, "leave"], StringComparer.Ordinal)).IsTrue();
+        await Assert.That(checks).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments("""{"usage":["subscriber"],"protocol":"Studio/1"}""", "/usage")]
+    [Arguments("""{"usage":["consumer"],"protocol":"Studio/1","messagescount":1}""", "/messagescount")]
+    [Arguments("""{"usage":["consumer"],"protocol":"Studio/1","protocoloptions":{"endpoints":[{"socket":"studio"}]}}""", "/protocoloptions/endpoints")]
+    [Arguments("""{"usage":["consumer"],"protocol":"Studio/1","protocoloptions":{"room":{"password":"fixture"}}}""", "/protocoloptions/room/password")]
+    public async Task ExtensionMediaAdmissionRejectsInvalidConfigurationsBeforeDispatch(string metadata, string path)
+    {
+        var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse(metadata));
+        var mapping = new StudioMapping("Studio/1", "consumer", null);
+        var failure = await Assert.That(async () => await endpoint.OpenMappedMediaSessionAsync(0, mapping,
+            _ => throw new InvalidOperationException("Invalid metadata reached authorization."))).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo(path);
+        await Assert.That(mapping.Events).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("WebRTC", """{"signaling":"WHIP/RFC9725"}""")]
+    [Arguments("SRT", "{}")]
+    [Arguments("HTTP", "{}")]
+    public async Task ExternalMappingCannotReplaceBuiltInProtocols(string protocol, string options)
+    {
+        var endpoint = EndpointDefinition.Materialize(Endpoint(protocol, "producer", options));
+        var mapping = new StudioMapping(protocol, "producer", null);
+        var failure = await Assert.That(async () => await endpoint.OpenMappedMediaSessionAsync(0, mapping,
+            _ => throw new InvalidOperationException("An unsupported mapping reached authorization."))).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("unsupported_operation");
+        await Assert.That(mapping.Events).IsEmpty();
+    }
+
     [Test]
     [Arguments("producer")]
     [Arguments("consumer")]

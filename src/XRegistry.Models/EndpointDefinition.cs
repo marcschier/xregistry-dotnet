@@ -12,6 +12,22 @@ namespace XRegistry.Models;
 /// <summary>Effective encoder and carriage requirements. A null codec means no stream of that kind.</summary>
 public sealed record MediaProducerInput(string Protocol, string StreamFormat, string? VideoCodec, string? AudioCodec);
 
+/// <summary>A trusted connector for one external WebRTC signaling revision or one extension protocol and direction.</summary>
+/// <remarks>The connector defines entry semantics, supported options, authentication, protected transport,
+/// negotiation and teardown. It must check each subsequent destination independently and release partial
+/// sessions on failure. The caller disposes a successfully returned session.</remarks>
+public interface IMediaSessionMapping<TSession> where TSession : class, IAsyncDisposable
+{
+    /// <summary>The exact protocol selector, including any revision.</summary>
+    string Protocol { get; }
+    /// <summary>The supported direction, producer or consumer.</summary>
+    string Usage { get; }
+    /// <summary>The exact HTTPS signaling specification identifier for external WebRTC, otherwise null.</summary>
+    string? SignalingReference { get; }
+    /// <summary>Checks mapping-specific requirements and opens the authorized entry under the connector's policy.</summary>
+    ValueTask<TSession> OpenAsync(EndpointDefinition endpoint, Uri entry, CancellationToken cancellationToken);
+}
+
 /// <summary>An authored Endpoint definition and its independently owned, consumer-resolved metadata.</summary>
 public sealed class EndpointDefinition
 {
@@ -210,6 +226,53 @@ public sealed class EndpointDefinition
         return (listener, id);
     }
 
+    /// <summary>Opens an explicitly bound external signaling or extension session. Never discovers a connector from a URL.</summary>
+    /// <remarks>Supply a trusted implementation and a separate entry authorization policy. A fixed Media
+    /// or messaging protocol cannot be reinterpreted as an extension. No alternative is tried on failure.</remarks>
+    public async ValueTask<TSession> OpenMappedMediaSessionAsync<TSession>(int addressIndex,
+        IMediaSessionMapping<TSession> mapping, Func<Uri, bool> authorizeEntry,
+        CancellationToken cancellationToken = default) where TSession : class, IAsyncDisposable
+    {
+        ArgumentNullException.ThrowIfNull(mapping);
+        ArgumentNullException.ThrowIfNull(authorizeEntry);
+        cancellationToken.ThrowIfCancellationRequested();
+        var protocol = Protocol;
+        if (string.IsNullOrEmpty(protocol) || protocol != mapping.Protocol ||
+            protocol != "WebRTC" && EndpointDefinitionSemantics.IsKnownProtocol(protocol))
+        {
+            throw Error("unsupported_operation", "/protocol", "The supplied mapping cannot handle this protocol.");
+        }
+        if (protocol == "WebRTC")
+        {
+            if (!GetProtocolOption("signaling").ValueEquals("external") ||
+                !GetProtocolOption("signalingreference").ValueEquals(mapping.SignalingReference))
+            {
+                throw Error("unsupported_operation", "/protocoloptions/signalingreference",
+                    "An exact external signaling revision is required.");
+            }
+        }
+        else if (mapping.SignalingReference is not null)
+        {
+            throw Error("unsupported_operation", "/protocol", "External WebRTC signaling does not define this protocol.");
+        }
+        if (MediaEndpointSemantics.ValidateMediaUsage(Resolved.RootElement, cancellationToken) != mapping.Usage)
+        {
+            throw Error("unsupported_operation", "/usage", "The mapping does not support the selected media direction.");
+        }
+        if (Resolved.RootElement.TryGetProperty("protocoloptions", out var options))
+        {
+            EndpointDefinitionSemantics.RejectNestedCredentials(options, "/protocoloptions", cancellationToken);
+        }
+        if (!Uri.TryCreate(GetMediaEntryUri(addressIndex), UriKind.Absolute, out var entry))
+        {
+            throw Error("invalid_attribute", "/protocoloptions/endpoints", "The mapping requires an absolute entry URI.");
+        }
+        if (!authorizeEntry(entry)) { throw new UnauthorizedAccessException("The media session entry is not authorized."); }
+        cancellationToken.ThrowIfCancellationRequested();
+        return await mapping.OpenAsync(this, entry, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The media connector returned no session.");
+    }
+
     /// <summary>Checks the actual outgoing stream inventory against the materialized producer and host admission policy.</summary>
     /// <remarks>Supply one identifier per elementary stream. The policy must recognize each identifier and
     /// confirm native carriage, receiver support and downstream compatibility. It must not substitute codecs.
@@ -275,7 +338,11 @@ public sealed class EndpointDefinition
         {
             throw new ArgumentOutOfRangeException(nameof(addressIndex), "Select an address declared by the Endpoint.");
         }
-        return addresses[addressIndex].GetProperty("uri").GetString()!;
+        if (!addresses[addressIndex].TryGetProperty("uri", out var uri) || uri.ValueKind != JsonValueKind.String)
+        {
+            throw Error("invalid_attribute", "/protocoloptions/endpoints", "The selected address must supply a URI.");
+        }
+        return uri.GetString()!;
     }
 
     /// <summary>Returns the leading whole transport packets for one MPEG-TS UDP datagram or SRT live payload.</summary>

@@ -736,6 +736,25 @@ emitted SDP and checks that consecutive 20 ms packets advance the RTP
 timestamp by 960 units. In the reverse direction FFmpeg decodes audio
 from the xRegistry Opus packet writer.
 
+For external WebRTC signaling, materialize the Media Endpoint and pass a
+trusted `IMediaSessionMapping<TSession>` to `OpenMappedMediaSessionAsync`.
+Match `WebRTC`, the single usage and the exact HTTPS `signalingreference`
+including its revision. The reference identifies a specification, not the
+session address. The library does not fetch it or infer WHIP or WHEP.
+Authorize the selected entry separately. The connector must authenticate
+the peer, authorize subsequent destinations, negotiate protected media and
+clean up failed setup. Dispose the returned session to end it.
+
+For an additional protocol, use ordinary `Materialize` with the extended
+Endpoint model and supply a mapping for the exact selector and usage with
+a null `SignalingReference`. This does not register a new built-in protocol.
+The mapping must define the native address, permitted directions, security
+and teardown. Use existing Endpoint fields before adding setup options.
+For example, the test-only `Studio/1` consumer joins a room at the selected
+`wss` entry using the preconfigured `room` option and leaves on disposal.
+The fixture checks dispatch, not a WebSocket transport. An extension cannot
+override an existing messaging or fixed Media mapping.
+
 WebRTC `signalingreference` and RTP `sessiondescription` require absolute HTTPS
 URIs without embedded credentials. The Registry rejects recognized credential
 fields and query names, including percent-encoded names. WebRTC options cannot
