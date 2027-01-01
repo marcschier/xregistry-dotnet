@@ -280,7 +280,16 @@ with the configured carriage, one codec identifier per actual video and
 audio stream, and a host admission policy. A disabled kind requires an empty
 list, not a stream named `none`. The policy must confirm codec definitions,
 receiver support and downstream compatibility. Sharing a `channel` does
-not imply a transcoder. Supplied signaling
+not imply a transcoder. For WHEP output, call
+`MediaWhepSignaling.ValidateChannelPlayback` with the producer, the player,
+both descriptions and the provider's delivery policy. It requires an exact
+channel match and checks the negotiated answer against the offer. For a
+counter-offer, the player supplies the answer. The policy receives only
+active answer mappings and must confirm that the provider can deliver every
+selected track from the admitted input. Reject or close an incompatible
+session before starting playback.
+
+Supplied signaling
 and SDP references retain `media_description` at their option paths. These
 checks require connector or deployment evidence; materialization does not
 perform them. Missing addresses and `deployed: false` do not discharge them.
@@ -579,6 +588,10 @@ Separately, `XREGISTRY_TEST_AIORTC` enables opt-in WHIP and WHEP fixtures
 using `aiortc` and `aiohttp`. They exchange real SDP over certificate-pinned
 HTTPS, establish DTLS/SRTP on loopback, decode a video frame, and tear down
 the session. WHEP exercises both its direct answer and counter-offer paths.
+The shared-channel case uses the received WHIP video track as the only
+input to a separate WHEP connection. Both connections negotiate H.264
+and establish DTLS; the playback peer decodes a frame before teardown.
+This fixture re-encodes video and does not assert byte-for-byte forwarding.
 For a reproducible Linux loopback run, install the peer into a dedicated test
 directory and set `XREGISTRY_TEST_AIORTC` to that directory:
 

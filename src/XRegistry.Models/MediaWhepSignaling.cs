@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 
 namespace XRegistry.Models;
 
@@ -25,6 +26,13 @@ public static class MediaWhepSignaling
     public static HttpRequestMessage CreateOfferRequest(EndpointDefinition endpoint, int addressIndex,
         ReadOnlyMemory<byte> offerSdp)
     {
+        RequirePlayer(endpoint);
+        return MediaWhipSignaling.CreateSdpRequest(HttpMethod.Post,
+            new Uri(endpoint.GetMediaEntryUri(addressIndex), UriKind.Absolute), offerSdp);
+    }
+
+    private static void RequirePlayer(EndpointDefinition endpoint)
+    {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (endpoint.Protocol != "WebRTC" || MediaEndpointSemantics.IsProducer(endpoint.Resolved.RootElement) ||
             endpoint.GetProtocolOption("signaling").GetString() != MediaEndpointSemantics.WhepSignaling)
@@ -32,8 +40,6 @@ public static class MediaWhepSignaling
             throw new RegistryException(new("invalid_attribute", "/protocoloptions/signaling",
                 "The offer requires a WebRTC consumer using the pinned WHEP draft."));
         }
-        return MediaWhipSignaling.CreateSdpRequest(HttpMethod.Post,
-            new Uri(endpoint.GetMediaEntryUri(addressIndex), UriKind.Absolute), offerSdp);
     }
 
     /// <inheritdoc cref="MediaWhipSignaling.CreateRedirectedOfferRequest"/>
@@ -131,13 +137,53 @@ public static class MediaWhepSignaling
     /// <param name="cancellationToken">A token to cancel SDP parsing and comparison.</param>
     /// <remarks>Checks accepted mappings by media section, identifier and codec. This is not full WebRTC negotiation.</remarks>
     public static void ValidatePlaybackMappings(MediaWhepOfferResponse response, ReadOnlyMemory<byte> playerSdp,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        _ = CheckPlaybackMappings(response, playerSdp, cancellationToken);
+
+    /// <summary>Checks a shared channel and requires the provider to admit the negotiated WHEP output.</summary>
+    /// <remarks>Validate the actual ingest with <see cref="EndpointDefinition.ValidateMediaInput"/> first.
+    /// The provider receives the active mappings from the answer, not all offered alternatives. It must
+    /// confirm that it can supply every negotiated media section, including any required conversion.
+    /// A matching channel alone grants no permission to send. Reject or close the session on failure.</remarks>
+    public static void ValidateChannelPlayback(EndpointDefinition producer, EndpointDefinition player,
+        MediaWhepOfferResponse response, ReadOnlyMemory<byte> playerSdp,
+        Func<IReadOnlyList<MediaRtpPayloadMapping>, bool> canSupply, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(producer);
+        ArgumentNullException.ThrowIfNull(canSupply);
+        cancellationToken.ThrowIfCancellationRequested();
+        RequirePlayer(player);
+        if (!MediaEndpointSemantics.IsDraftMediaProtocol(producer.Protocol) ||
+            !MediaEndpointSemantics.IsProducer(producer.Resolved.RootElement) ||
+            !producer.Resolved.RootElement.TryGetProperty("channel", out var channel) ||
+            channel.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(channel.GetString()) ||
+            !player.Resolved.RootElement.TryGetProperty("channel", out var output) ||
+            output.ValueKind != JsonValueKind.String || !output.ValueEquals(channel.GetString()))
+        {
+            throw new RegistryException(new("invalid_attribute", "/channel",
+                "Playback requires a media producer and player on the same explicit channel."));
+        }
+        var answer = CheckPlaybackMappings(response, playerSdp, cancellationToken);
+        var active = answer.Where(static mapping => mapping.CanSend || mapping.CanReceive).ToArray();
+        cancellationToken.ThrowIfCancellationRequested();
+        var admitted = canSupply(active);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!admitted)
+        {
+            throw new RegistryException(new("unsupported_operation", "/channel",
+                "The provider cannot supply the negotiated channel output."));
+        }
+    }
+
+    private static IReadOnlyList<MediaRtpPayloadMapping> CheckPlaybackMappings(MediaWhepOfferResponse response,
+        ReadOnlyMemory<byte> playerSdp, CancellationToken cancellationToken)
     {
         var sending = ReadSendingMappings(response, cancellationToken);
         var counterOffer = response.IsCounterOfferSdp || response.CounterOfferExpiresAt.HasValue;
         var receiving = ReadReceivingMappings(playerSdp, counterOffer, cancellationToken);
         MediaRtpSessionDescription.CheckAnswerMappings(counterOffer ? sending : receiving,
             counterOffer ? receiving : sending, offerSends: counterOffer, cancellationToken);
+        return counterOffer ? receiving : sending;
     }
 
     private static bool TryParseHttpDate(string text, DateTimeOffset reference, out DateTimeOffset date)

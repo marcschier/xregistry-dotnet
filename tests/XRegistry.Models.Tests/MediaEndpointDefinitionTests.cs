@@ -1645,6 +1645,45 @@ public class MediaEndpointDefinitionTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SharedChannelAdmissionUsesTheAnswerAndRejectsUnavailableConversion(bool counter)
+    {
+        var player = EndpointDefinition.MaterializeMedia(RegistryJson.Parse("""
+            {"channel":"studio","usage":["consumer"],"protocol":"WebRTC",
+             "protocoloptions":{"signaling":"WHEP/draft-ietf-wish-whep-03"}}
+            """));
+        var producer = EndpointDefinition.MaterializeMedia(RegistryJson.Parse("""
+            {"channel":"studio","usage":["producer"],"protocol":"SRT","protocoloptions":{"videocodec":"none"}}
+            """));
+        var input = producer.ValidateMediaInput("mpegts", [], ["AAC"], static value => value.AudioCodec == "AAC");
+        static byte[] Sdp(string direction, bool offer) => Encoding.ASCII.GetBytes(
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Studio\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111" + (offer ? " 0" : "") +
+            "\r\na=" + direction + "\r\na=rtpmap:111 opus/48000/2\r\n");
+        var response = new MediaWhepOfferResponse(new Uri("https://media.example/session"),
+            Sdp("sendonly", counter), counter ? DateTimeOffset.UnixEpoch.AddMinutes(1) : null, null);
+        var playerSdp = Sdp("recvonly", !counter);
+        var attempts = 0;
+        void Admit(EndpointDefinition source, bool convert) =>
+            MediaWhepSignaling.ValidateChannelPlayback(source, player, response, playerSdp, mappings =>
+            {
+                attempts++;
+                return mappings.Single().Encoding == "opus" && (input.AudioCodec == "Opus" || convert);
+            });
+        var unrelated = EndpointDefinition.MaterializeMedia(RegistryJson.Parse("""
+            {"channel":"Studio","usage":["producer"],"protocol":"SRT","protocoloptions":{"videocodec":"none"}}
+            """));
+        var mismatch = await Assert.That(() => Admit(unrelated, true)).Throws<RegistryException>();
+        await Assert.That(mismatch!.Diagnostic.Path).IsEqualTo("/channel");
+        await Assert.That(attempts).IsZero();
+        var denied = await Assert.That(() => Admit(producer, false)).Throws<RegistryException>();
+        await Assert.That(denied!.Diagnostic.Code).IsEqualTo("unsupported_operation");
+        Admit(producer, true);
+        await Assert.That(attempts).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task ASharedChannelDoesNotPromiseAudioTranscoding()
     {
         var receiver = EndpointDefinition.MaterializeMedia(RegistryJson.Parse("""

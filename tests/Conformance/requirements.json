@@ -63191,11 +63191,12 @@
           "producer",
           "client"
         ],
-        "note": "An explicit provider policy rejects incompatible same-channel SRT ingest before a WebRTC session starts. The peer fixture checks actual protected video delivery separately. End-to-end delivery across a common ingest and negotiated egress still requires integration evidence."
+        "note": "Shared-channel WHEP admission checks the actual answer mappings and requires an explicit provider decision. The SRT-to-WHEP fixture refuses unsupported AAC-to-Opus conversion. The independent peer relays a received WHIP track through a second protected WHEP session and verifies decoded video and remote reception reports on both legs."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "MediaEndpointDefinitionTests.SharedChannelAdmissionUsesTheAnswerAndRejectsUnavailableConversion",
           "MediaEndpointDefinitionTests.ASharedChannelDoesNotPromiseAudioTranscoding",
           "MediaEndpointDefinitionTests.ProducerAdmissionChecksCarriageAndEveryElementaryStreamBeforeSetup",
           "MediaSignalingHttpTests.SignalsAnIndependentWebRtcPeerThatReceivesVideo"
