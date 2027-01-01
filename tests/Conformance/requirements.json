@@ -160062,11 +160062,16 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): The operation rechecks owner and context, and capture emits configured capabilities. Arbitrary subset captures cannot be inferred to preserve upstream composition. Open check: Verify partial capture downgrades an upstream producer rather than copying its signal."
+        "note": "Producer publication captures only complete compositions. It emits the configured read-only view capabilities instead of copying upstream capabilities. An incomplete producer collection or change of owner during document acquisition aborts the capture with inconsistent_snapshot. No partial producer snapshot is returned."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ProducerPublicationCaptureTests.PublicationNeverLabelsAPartialOrChangedCompositionAsProducer",
+          "ProducerPublicationCaptureTests.PublicationCaptureUsesViewCapabilitiesAndRejectsAnExplicitWritableView",
+          "ProducerRegistryGraphCaptureTests.ProducerOwnedCountMismatchRejectsTheGraph",
+          "CatalogSourceSelectionTests.AReadCannotChangeTheAcquiredSourceOrResolutionOwner"
+        ],
         "nativeEvidence": []
       }
     },
@@ -161728,11 +161733,17 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Producer root identity is configured separately and stored readers extract the captured identity. Replica continuity and pre-assignment package behavior were not demonstrated. Open check: Assert the same disclosed URI across endpoints and immutable absence on a pre-assignment capture."
+        "note": "The composed root uses its configured identity rather than a supplier's. Offline Registry objects opened at two distinct endpoints retain the exact disclosed URI. A pre-assignment package retains absence even after a later publication receives an identity, and rejects injection through an expected URI. Mixed member origins retain only independently authorized supplier identities."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ProducerPublicationCaptureTests.ReplicaLocationsRetainCapturedIdentityWithoutBackfillingEarlierPackages",
+          "ProducerPublicationCaptureTests.PreparedRegistryGraphRetainsOnlyTheDisclosedViewIdentity",
+          "MqttShortReadSourceTests.MixedProducerMembersRetainTheirOwnSelectedPathsPinsAndDisclosure",
+          "DirectoryMappingTests.RegistryIdentityIsCheckedAtTheCapturedRootBeforeResolvingTargets",
+          "OciDistributionTests.ExpectedRegistryIdentityIsCheckedBeforeOpeningAnyChild"
+        ],
         "nativeEvidence": []
       }
     },
