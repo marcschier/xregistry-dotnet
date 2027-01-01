@@ -21,6 +21,7 @@ internal sealed class OpcUaSnapshotFile
 
     private readonly Dictionary<uint, Cursor> _handles = [];
     private readonly FileState _file;
+    private readonly bool _locatorOnly;
     private byte[] _bytes;
     private OpcUaCapabilitiesWriter? _writer;
     private bool _committing;
@@ -35,13 +36,19 @@ internal sealed class OpcUaSnapshotFile
     /// <param name="authorize">Return a stable, nonempty authorization view identifier only if the current
     /// Session may read this entire revision. Return null to deny. Called at Open and on each Read.</param>
     /// <param name="contentType">Optional media hint from the admitted Version.</param>
+    /// <param name="locatorOnly">Reject Open when the Version supplies metadata instead of local bytes.</param>
     internal OpcUaSnapshotFile(ISystemContext context, FileState file, byte[] contents,
-        Func<ISystemContext, string?> authorize, string? contentType = null)
+        Func<ISystemContext, string?> authorize, string? contentType = null, bool locatorOnly = false)
     {
         _authorize = authorize ?? throw new ArgumentNullException(nameof(authorize));
         _file = file;
         _bytes = contents;
         CreateMembers(context, file, (ulong)contents.Length, contentType);
+        _locatorOnly = locatorOnly;
+        if (locatorOnly)
+        {
+            file.Size!.OnSimpleReadValue = static (ISystemContext _, NodeState _, ref Variant _) => StatusCodes.BadNotSupported;
+        }
         file.Open!.OnCall = Open;
         file.Close!.OnCall = Close;
         file.Read!.OnCall = Read;
@@ -247,6 +254,7 @@ internal sealed class OpcUaSnapshotFile
         {
             return StatusCodes.BadUserAccessDenied;
         }
+        if (_locatorOnly) { return StatusCodes.BadNotReadable; }
         lock (_handles)
         {
             if (_unavailable) { return StatusCodes.BadNoData; }

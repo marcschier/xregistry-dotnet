@@ -31,6 +31,11 @@ public sealed record OpcUaEntityRevision(uint Epoch, DateTime CreatedAt, DateTim
 /// completed subtree. Rebuild the layout for changes outside its optional Capabilities writer.</remarks>
 public sealed class OpcUaRegistryLayout
 {
+    /// <summary>Vendor extension in raw Capabilities for immutable layouts serving external locators.</summary>
+    public const string ExternalDocumentCapability = "xregistrydotnetexternaldocuments";
+
+    private readonly bool _locatorOnly;
+    private sealed record DocumentLocator(string Name, Variant Value, NodeId DataType);
     private readonly RegistryModel _model;
     private readonly uint _registryEpoch;
     private readonly ISystemContext _context;
@@ -66,6 +71,15 @@ public sealed class OpcUaRegistryLayout
         if (enabledCapabilities.RootElement.ValueKind != JsonValueKind.Object)
         {
             throw new ArgumentException("Enabled capabilities must be a JSON object.", nameof(enabledCapabilities));
+        }
+        if (enabledCapabilities.RootElement.TryGetProperty(ExternalDocumentCapability, out var mode))
+        {
+            if (mode.ValueKind != JsonValueKind.String || !mode.ValueEquals("locator-only") || capabilitiesWriter is not null)
+            {
+                throw new ArgumentException("The locator-only extension requires fixed Capabilities and the value locator-only.",
+                    nameof(enabledCapabilities));
+            }
+            _locatorOnly = true;
         }
         _model = model ?? throw new ArgumentNullException(nameof(model));
         var namespaces = context.NamespaceUris ?? throw new ArgumentException("A NamespaceArray is required.", nameof(context));
@@ -248,7 +262,48 @@ public sealed class OpcUaRegistryLayout
         RegistryPath version, BaseObjectTypeState resourceType, BaseObjectTypeState versionsType,
         OpcUaEntityRevision revision, OpcUaEntityRevision meta, bool readOnly, ReadOnlyMemory<byte> document,
         Func<ISystemContext, string?> authorizeLogical, Func<ISystemContext, string?> authorizeVersion,
+        string? contentType = null) =>
+        AddDocumentResourceCore(version, resourceType, versionsType, revision, meta, readOnly, document,
+            authorizeLogical, authorizeVersion, contentType, null);
+
+    /// <summary>Publishes an external domain document locator on a logical Resource and its default Version.</summary>
+    /// <remarks>Declare <see cref="ExternalDocumentCapability"/> as locator-only in the raw Capabilities.
+    /// The supplied URL is metadata, not a provider identity or permission to retrieve the document.</remarks>
+    public (FileState Resource, BaseObjectState Versions, FileState Version) AddExternalDocumentResource(
+        RegistryPath version, BaseObjectTypeState resourceType, BaseObjectTypeState versionsType,
+        OpcUaEntityRevision revision, OpcUaEntityRevision meta, bool readOnly, string resourceUrl,
+        Func<ISystemContext, string?> authorizeLogical, Func<ISystemContext, string?> authorizeVersion,
         string? contentType = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(resourceUrl);
+        return AddDocumentResourceCore(version, resourceType, versionsType, revision, meta, readOnly, default,
+            authorizeLogical, authorizeVersion, contentType, Locator(resourceUrl, null));
+    }
+
+    private DocumentLocator Locator(string? resourceUrl, ExpandedNodeId? externalReference)
+    {
+        if (!_locatorOnly) { throw new InvalidOperationException("Declare locator-only external documents in Capabilities first."); }
+        if (externalReference is { } reference)
+        {
+            if (reference.IsNull || resourceUrl is not null)
+            {
+                throw new ArgumentException("Supply one non-null document locator.", nameof(externalReference));
+            }
+            return new("ExternalReference", new Variant(reference), DataTypeIds.ExpandedNodeId);
+        }
+        ArgumentException.ThrowIfNullOrEmpty(resourceUrl);
+        if (!UriSyntax.IsReference(resourceUrl, out var absolute, out var credentials) || !absolute || credentials)
+        {
+            throw new ArgumentException("An absolute credential-free domain document URL is required.", nameof(resourceUrl));
+        }
+        return new("ResourceUrl", new Variant(resourceUrl), DataTypeIds.String);
+    }
+
+    private (FileState Resource, BaseObjectState Versions, FileState Version) AddDocumentResourceCore(
+        RegistryPath version, BaseObjectTypeState resourceType, BaseObjectTypeState versionsType,
+        OpcUaEntityRevision revision, OpcUaEntityRevision meta, bool readOnly, ReadOnlyMemory<byte> document,
+        Func<ISystemContext, string?> authorizeLogical, Func<ISystemContext, string?> authorizeVersion,
+        string? contentType, DocumentLocator? locator)
     {
         ArgumentNullException.ThrowIfNull(authorizeLogical);
         ArgumentNullException.ThrowIfNull(authorizeVersion);
@@ -264,8 +319,8 @@ public sealed class OpcUaRegistryLayout
         var versions = Child(resource, owner + "/versions", new QualifiedName("Versions", _companion),
             ConcreteSubtype(versionsType, _versionsBaseType), ReferenceTypeIds.HasComponent);
         var bytes = document.ToArray();
-        var exact = AddVersion(versions, owner, version.VersionId, type, revision, bytes, authorizeVersion, contentType);
-        BindDocument(resource, bytes, authorizeLogical, contentType);
+        var exact = AddVersion(versions, owner, version.VersionId, type, revision, bytes, authorizeVersion, contentType, locator);
+        BindDocument(resource, bytes, authorizeLogical, contentType, locator);
         folder.AddChild(resource);
         _entries.Add(owner);
         _documents.Add(owner, (versions, type, 1));
@@ -274,7 +329,20 @@ public sealed class OpcUaRegistryLayout
 
     /// <summary>Adds a retained non-default Version without changing the logical file or selected VersionId.</summary>
     public FileState AddRetainedVersion(RegistryPath version, OpcUaEntityRevision revision,
-        ReadOnlyMemory<byte> documentBytes, Func<ISystemContext, string?> authorize, string? contentType = null)
+        ReadOnlyMemory<byte> documentBytes, Func<ISystemContext, string?> authorize, string? contentType = null) =>
+        AddRetainedVersionCore(version, revision, documentBytes, authorize, contentType, null);
+
+    /// <summary>Adds a non-default Version with one domain document locator and no cached bytes.</summary>
+    /// <remarks>Use ExternalReference only with an explicit exact-Version mapping and the host's namespace
+    /// and server tables. This does not create a logical federation proxy.</remarks>
+    public FileState AddRetainedExternalVersion(RegistryPath version, OpcUaEntityRevision revision,
+        Func<ISystemContext, string?> authorize, string? resourceUrl = null, ExpandedNodeId? externalReference = null,
+        string? contentType = null) =>
+        AddRetainedVersionCore(version, revision, default, authorize, contentType, Locator(resourceUrl, externalReference));
+
+    private FileState AddRetainedVersionCore(RegistryPath version, OpcUaEntityRevision revision,
+        ReadOnlyMemory<byte> documentBytes, Func<ISystemContext, string?> authorize, string? contentType,
+        DocumentLocator? locator)
     {
         var (_, definition, owner) = ResourceParent(version);
         if (!_documents.TryGetValue(owner, out var document))
@@ -286,28 +354,41 @@ public sealed class OpcUaRegistryLayout
             throw new ArgumentException("The snapshot exceeds the model's Version limit.", nameof(version));
         }
         var exact = AddVersion(document.Versions, owner, version.VersionId!, document.Type, revision,
-            documentBytes.ToArray(), authorize, contentType);
+            documentBytes.ToArray(), authorize, contentType, locator);
         _documents[owner] = (document.Versions, document.Type, document.Count + 1);
         return exact;
     }
 
     private FileState AddVersion(BaseObjectState versions, string owner, RegistryId id, NodeId type,
-        OpcUaEntityRevision revision, byte[] bytes, Func<ISystemContext, string?> authorize, string? contentType)
+        OpcUaEntityRevision revision, byte[] bytes, Func<ISystemContext, string?> authorize, string? contentType,
+        DocumentLocator? locator)
     {
         var xid = owner + "/versions/" + Uri.EscapeDataString(id.Value);
         CheckDuplicate(xid);
         var exact = new FileState(versions);
         Entry(exact, xid, id.Value, type, revision);
-        BindDocument(exact, bytes, authorize, contentType);
+        BindDocument(exact, bytes, authorize, contentType, locator);
         versions.AddChild(exact);
         _entries.Add(xid);
         return exact;
     }
 
-    private void BindDocument(FileState file, byte[] bytes, Func<ISystemContext, string?> authorize, string? contentType)
+    private void BindDocument(FileState file, byte[] bytes, Func<ISystemContext, string?> authorize, string? contentType,
+        DocumentLocator? locator)
     {
         if (contentType is not null) { Text(file, "ContentType", contentType); }
-        _files.Add(new OpcUaSnapshotFile(_context, file, bytes, authorize, contentType));
+        if (locator is not null)
+        {
+            var property = Property(file, locator.Name, default, locator.DataType);
+            property.OnSimpleReadValue = (ISystemContext context, NodeState _, ref Variant value) =>
+            {
+                value = default;
+                if (string.IsNullOrEmpty(authorize(context))) { return StatusCodes.BadUserAccessDenied; }
+                value = locator.Value;
+                return ServiceResult.Good;
+            };
+        }
+        _files.Add(new OpcUaSnapshotFile(_context, file, bytes, authorize, contentType, locatorOnly: locator is not null));
     }
 
     /// <summary>Adds a sole-Version metadata-only Resource from admitted raw metadata. The host
@@ -468,8 +549,9 @@ public sealed class OpcUaRegistryLayout
     private void Text(BaseObjectState owner, string name, string value) =>
         Property(owner, name, new Variant(value), DataTypeIds.String);
 
-    private void Property(BaseObjectState owner, string name, Variant value, NodeId dataType, int? labelIndex = null) =>
-        owner.AddChild(new BaseDataVariableState(owner)
+    private BaseDataVariableState Property(BaseObjectState owner, string name, Variant value, NodeId dataType, int? labelIndex = null)
+    {
+        var property = new BaseDataVariableState(owner)
         {
             NodeId = new NodeId(owner.NodeId.IdentifierAsString + "#" +
                 (labelIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? name), _domain),
@@ -482,7 +564,10 @@ public sealed class OpcUaRegistryLayout
             AccessLevel = AccessLevels.CurrentRead,
             UserAccessLevel = AccessLevels.CurrentRead,
             Value = value
-        });
+        };
+        owner.AddChild(property);
+        return property;
+    }
 
     private NodeId Id(string path) => new(_prefix + path, _domain);
 

@@ -149009,11 +149009,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Metadata is read separately. Declared document URL and native reference yield descriptors rather than redirects inferred from Bad_NotReadable. Open check: Verify advertised cached versus locator-only behavior and mirrored MIME hint on a Server; assert failed Open never initiates a redirect."
+        "note": "The immutable layout advertises locator-only service in a raw vendor capability. Authorized metadata reads expose the mapped ResourceUrl or a retained Version's native ExpandedNodeId. Size is unknown and Open reports Bad_NotReadable without issuing a handle. ContentType and MimeType agree. The client uses declared metadata, never failed Open, to identify external content."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LocatorOnlyLayoutReportsTheUrlInMetadataButNeverOpensAnEmptyFile",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryReaderTests.FederationDocumentReadUsesExactVersionsExternalReference",
+          "OpcUaRegistryReaderTests.FederationDocumentReadProjectsMappedResourceUrlAsExternalDescriptor",
+          "OpcUaRegistryReaderTests.ResourceAndVersionContentTypeNeverFallsBackToFileMimeType"
+        ],
         "nativeEvidence": []
       }
     },
@@ -152881,11 +152887,15 @@
           "producer",
           "server"
         ],
-        "note": "Baseline review (2d4289d): UA publication binding exposes read operations only. Scalar Property writes are not an atomic guarded head update. Open check: Verify explicit unsupported_operation on attempted publication writes and no writable advertisement, including expected epoch zero."
+        "note": "OpcUaPublicationReadBinding implements read access only and advertises no guarded publication writer. It reads structured channel metadata and rejects head replacement with unsupported_operation before any Call, Property Write or file access for zero, matching and stale epochs. There is no retry or scalar emulation."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.PublicationHeadRequiresAGuardedMappingEvenForEpochZero",
+          "OpcUaRegistryReaderTests.PublicationBindingReadsPinnedChannelAndExactVersionDocuments",
+          "OpcUaRegistryReaderTests.PublicationBindingRejectsMalformedHeadWithoutSelectingADefault"
+        ],
         "nativeEvidence": []
       }
     },

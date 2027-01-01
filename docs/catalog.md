@@ -1525,6 +1525,22 @@ read. A null encoding reports `Bad_NoData`; an oversized body reports
 Retain the layout while handles are open. Publish a new layout for changes
 made outside the layout or when the authorized representation changes.
 
+To expose external documents without caching their bytes, include
+`"xregistrydotnetexternaldocuments":"locator-only"` in the fixed raw
+`Capabilities` file. This is a vendor extension, not a companion field.
+It cannot be combined with a writable Capabilities file. Use
+`AddExternalDocumentResource` for a credential-free absolute `ResourceUrl`
+on the logical Resource and its default Version. `AddRetainedExternalVersion`
+accepts either that form or an `ExpandedNodeId` under an explicit domain
+mapping for the exact Version. A logical provider reference is not a
+delegated Version locator.
+
+The host authorizes locator reads separately for each file. `ContentType`
+and `MimeType` mirror the supplied media hint. `Size` reports
+`Bad_NotSupported` and an authorized read `Open` reports `Bad_NotReadable`
+without creating a handle. Neither status authorizes retrieval. Read the
+declared locator from metadata and apply destination policy independently.
+
 To accept full capability replacements, pass an `OpcUaCapabilitiesWriter`
 for the same engine, initialized with its current enabled capabilities.
 Use a single writable layout. The host maps an authenticated, encrypted

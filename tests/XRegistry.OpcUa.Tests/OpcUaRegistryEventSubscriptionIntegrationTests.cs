@@ -1149,6 +1149,63 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    public async Task LocatorOnlyLayoutReportsTheUrlInMetadataButNeverOpensAnEmptyFile()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var client = await OpenEventClientAsync(server, token,
+            resourceUrlMapping: _ => new(OpcUaResourceUrlKind.DomainDocument));
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var reader = connection.Reader;
+        var root = new NodeId("Layout", server.GroupType.NamespaceIndex);
+        var companion = server.GroupCreatedEventType.NamespaceIndex;
+        using var capabilities = await reader.ReadCapabilitiesAsync(root, token);
+        await Assert.That(capabilities.RootElement.GetProperty(OpcUaRegistryLayout.ExternalDocumentCapability).GetString())
+            .IsEqualTo("locator-only");
+        _ = await reader.ReadModelDefinitionAsync(root, cancellationToken: token);
+        var group = await reader.ResolveGroupNodeAsync(root, "teams", "A:B", server.GroupType,
+            new NodeId("GroupCollectionType", companion), token);
+        var schemas = await reader.ResolveResourceCollectionNodeAsync(group, "/teams/A%3AB", "schemas",
+            new NodeId("ResourceCollectionType", companion), token);
+        foreach (var version in new string?[] { null, "v1" })
+        {
+            var metadata = await reader.ReadResourcePropertiesAsync(schemas, "/teams/A%3AB", "schemas", "external",
+                server.VersionedResourceType, version, server.ResourceVersionsType, token);
+            await Assert.That(metadata.GetProperty("schemaurl").GetString()).IsEqualTo("https://documents.invalid/plant%2Fv1");
+            await Assert.That(metadata.GetProperty("contenttype").GetString()).IsEqualTo("application/schema+json");
+            var node = await reader.ResolveResourceNodeAsync(schemas, "/teams/A%3AB", "schemas", "external",
+                server.VersionedResourceType, version, server.ResourceVersionsType, token);
+            var fields = await reader.BrowseAllAsync(node, token);
+            var mime = fields.Single(field => field.BrowseName == new QualifiedName("MimeType"));
+            await Assert.That((await connection.Adapter.ReadJsonValueAsync(mime.Target, token)).Value.GetString())
+                .IsEqualTo("application/schema+json");
+            await Assert.That(await connection.Adapter.ReadFileSizeAsync(node, token)).IsNull();
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await connection.Adapter.OpenAsync(node, 1, token));
+            await Assert.That(((ServiceResultException)failure!.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadNotReadable);
+            var count = fields.Single(field => field.BrowseName == new QualifiedName("OpenCount"));
+            await Assert.That((await connection.Adapter.ReadJsonValueAsync(count.Target, token)).Value.GetInt32()).IsZero();
+        }
+        var remote = await reader.ResolveResourceNodeAsync(schemas, "/teams/A%3AB", "schemas", "external",
+            server.VersionedResourceType, "v0", server.ResourceVersionsType, token);
+        var references = await reader.BrowseAllAsync(remote, token);
+        var property = references.Single(field => field.BrowseName == new QualifiedName("ExternalReference", companion));
+        var reference = await connection.Adapter.ReadExpandedNodeIdAsync(property.Target, token);
+        await Assert.That(reference.NamespaceUri).IsEqualTo("urn:fixture:documents");
+        await Assert.That(reference.ServerIndex).IsGreaterThan(0u);
+        await Assert.That(references.Any(field => field.BrowseName.Name == "ResourceUrl")).IsFalse();
+        var notReadable = await Assert.ThrowsAsync<FederationException>(async () =>
+            await connection.Adapter.OpenAsync(remote, 1, token));
+        await Assert.That(((ServiceResultException)notReadable!.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadNotReadable);
+        server.SetMetadataView(null);
+        var denied = await Assert.ThrowsAsync<FederationException>(async () =>
+            await connection.Adapter.ReadExpandedNodeIdAsync(property.Target, token));
+        await Assert.That(((ServiceResultException)denied!.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadUserAccessDenied);
+    }
+
+    [Test]
     public async Task ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions()
     {
         await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
@@ -1251,10 +1308,11 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         types.AddSubtype(Type("Department").NodeId, groupBase);
         types.AddSubtype(Type("Team").NodeId, Type("Department").NodeId);
         types.AddSubtype(Type("Versions").NodeId, versionsBase);
-        var layout = new OpcUaRegistryLayout(context, model, new NodeId("root", 1), RegistryId.Parse("catalog"),
+        OpcUaRegistryLayout CreateLayout(string capabilities) => new(context, model, new NodeId("root", 1), RegistryId.Parse("catalog"),
             "1.0", revision, Type("Registry"), Type("Groups"), Type("Resources"),
             groupBase, versionsBase, Type("AttributesType"),
-            RegistryJson.Parse("{}"), _ => null, _ => null);
+            RegistryJson.Parse(capabilities), _ => null, _ => null);
+        var layout = CreateLayout("{}");
         foreach (var wrong in new[] { Type("Versions"), Type("GroupType"), Type("Unregistered") })
         {
             await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("a"), wrong, revision))
@@ -1279,6 +1337,22 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         var group = layout.AddGroup("teams", RegistryId.Parse("a"), type, revision with { ModifiedAt = earliest });
         await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("A"), type, revision)).Throws<ArgumentException>();
         var path = RegistryPath.Parse("/teams/a/docs/b/versions/v1");
+        await Assert.That(() => layout.AddExternalDocumentResource(path, Type("Doc"), Type("Versions"), revision,
+            revision, false, "https://documents.invalid/test", _ => null, _ => null)).Throws<InvalidOperationException>();
+        await Assert.That(() => CreateLayout("""{"xregistrydotnetexternaldocuments":"cached"}""")).Throws<ArgumentException>();
+        var external = CreateLayout("""{"xregistrydotnetexternaldocuments":"locator-only"}""");
+        external.AddGroup("teams", RegistryId.Parse("a"), type, revision);
+        foreach (var invalid in new[] { "relative.json", "https://user@documents.invalid/test", "https://documents.invalid/%GG" })
+        {
+            await Assert.That(() => external.AddExternalDocumentResource(path, Type("Doc"), Type("Versions"), revision,
+                revision, false, invalid, _ => null, _ => null)).Throws<ArgumentException>();
+        }
+        external.AddExternalDocumentResource(path, Type("Doc"), Type("Versions"), revision,
+            revision, false, "https://documents.invalid/test", _ => null, _ => null);
+        var retained = RegistryPath.Parse("/teams/a/docs/b/versions/v0");
+        await Assert.That(() => external.AddRetainedExternalVersion(retained, revision, _ => null,
+            "https://documents.invalid/old", new ExpandedNodeId(new NodeId("other", 1)))).Throws<ArgumentException>();
+        external.AddRetainedExternalVersion(retained, revision, _ => null, "https://documents.invalid/old");
         var abstractVersions = Type("Versions");
         abstractVersions.IsAbstract = true;
         foreach (var wrong in new[] { abstractVersions, type, Type("ResourceVersionsType"), Type("Unregistered") })
@@ -6405,7 +6479,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                     RegistryModel.Compile(RegistryJson.Parse(model)), new NodeId(id, NamespaceIndex),
                     RegistryId.Parse("catalog"), "1.0", revision, registryType, groupsType, resourcesType,
                     groupType.SuperTypeId, resourceVersionsType.SuperTypeId, attributesType,
-                    RegistryJson.Parse("""{"flags":["inline"]}"""), _ => "model", _ => "capabilities");
+                    RegistryJson.Parse(id == "Layout"
+                        ? """{"flags":["inline"],"xregistrydotnetexternaldocuments":"locator-only"}"""
+                        : """{"flags":["inline"]}"""), _ => "model", _ => "capabilities");
                 var empty = Layout("EmptyLayout", "{}");
                 _layouts.Add(empty);
                 AddPredefinedNode(SystemContext, empty.Root);
@@ -6425,6 +6501,12 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                     "latest"u8.ToArray(), _ => "logical", _ => "current", "application/octet-stream");
                 layout.AddRetainedVersion(RegistryPath.Parse("/teams/A%3AB/schemas/same/versions/old"),
                     revision with { Name = "Original", Labels = Labels("old") }, "original"u8.ToArray(), _ => "old", "text/plain");
+                layout.AddExternalDocumentResource(RegistryPath.Parse("/teams/A%3AB/schemas/external/versions/v1"),
+                    versionedResourceType, resourceVersionsType, revision, revision, false,
+                    "https://documents.invalid/plant%2Fv1", _ => "logical", _ => "v1", "application/schema+json");
+                layout.AddRetainedExternalVersion(RegistryPath.Parse("/teams/A%3AB/schemas/external/versions/v0"),
+                    revision, _ => MetadataView, externalReference: new ExpandedNodeId(new NodeId("file-v0", 0),
+                        "urn:fixture:documents", server.ServerUris.GetIndexOrAppend("urn:fixture:provider")));
                 var raw = Encoding.UTF8.GetBytes(LayoutMetadata);
                 layout.AddMetadataResource(RegistryPath.Parse("/teams/A%3AB/metadata/same/versions/only"),
                     metadataResourceType, revision, raw, _ => MetadataView);
