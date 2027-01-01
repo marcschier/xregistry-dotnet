@@ -2761,7 +2761,29 @@ public class MediaEndpointDefinitionTests
     }
 
     [Test]
-    public async Task RtspPublisherSendsAudioDecodableByAnIndependentFfmpegListener()
+    public async Task RtspTransportStreamRecordingUsesOnlyWholePacketsAndStaticPayload33()
+    {
+        var producer = EndpointDefinition.MaterializeMedia(Endpoint("RTSP/1.0", "producer",
+            """{"streamformat":"rtp-mpegts","audiocodec":"AAC","videocodec":"none"}"""));
+        var program = new byte[376];
+        program[0] = program[188] = 0x47;
+        var output = new byte[12 + 375];
+        var written = producer.WriteRtspMpegTsRtpPacket(program, output, 0x1234, 90000, 0x11223344, true);
+        await Assert.That(written).IsEqualTo(200);
+        await Assert.That(Convert.ToHexString(output.AsSpan(0, 12))).IsEqualTo("80A1123400015F9011223344");
+        await Assert.That(output.AsSpan(12, 188).SequenceEqual(program.AsSpan(0, 188))).IsTrue();
+        await Assert.That(() => producer.WriteRtspMpegTsRtpPacket(program.AsSpan(1), output, 1, 0, 1, false))
+            .Throws<ArgumentException>();
+        var elementary = EndpointDefinition.MaterializeMedia(ValidEndpoint("RTSP/1.0", "producer"));
+        await Assert.That(() => elementary.WriteRtspMpegTsRtpPacket(program, output, 1, 0, 1, false))
+            .Throws<RegistryException>();
+    }
+
+    [Test]
+    public async Task RtspPublisherSendsAudioDecodableByAnIndependentFfmpegListener() =>
+        await VerifyRtspRecordingAsync(null);
+
+    private static async Task VerifyRtspRecordingAsync(byte[]? program)
     {
         var executable = Environment.GetEnvironmentVariable("XREGISTRY_TEST_FFMPEG");
         if (string.IsNullOrEmpty(executable))
@@ -2774,8 +2796,12 @@ public class MediaEndpointDefinitionTests
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
         var target = FormattableString.Invariant($"rtsp://127.0.0.1:{port}/live/stream");
+        var carriage = program is null ? "rtp" : "rtp-mpegts";
+        var audio = program is null ? "PCMU" : "AAC";
         var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("RTSP/1.0", "producer",
-            "{\"endpoints\":[{\"uri\":\"" + target + "\"}],\"videocodec\":\"none\",\"audiocodec\":\"PCMU\"}"));
+            $$$"""{"endpoints":[{"uri":"{{{target}}}"}],"videocodec":"none","audiocodec":"{{{audio}}}","streamformat":"{{{carriage}}}"}"""));
+        _ = endpoint.ValidateMediaInput(carriage, [], [audio], static input => input is
+            { StreamFormat: "rtp", AudioCodec: "PCMU" } or { StreamFormat: "rtp-mpegts", AudioCodec: "AAC" });
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
@@ -2784,8 +2810,9 @@ public class MediaEndpointDefinitionTests
             CreateNoWindow = true
         };
         foreach (var argument in new[] { "-nostdin", "-hide_banner", "-loglevel", "error", "-rtsp_flags", "listen",
-            "-listen_timeout", "10", "-analyzeduration", "0", "-probesize", "32", "-i", target,
-            "-frames:a", "1", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1" })
+            "-listen_timeout", "10", "-analyzeduration", program is null ? "0" : "200000",
+            "-probesize", program is null ? "32" : "8192", "-i", target,
+            "-map", "0:a:0", "-frames:a", "1", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1" })
         {
             start.ArgumentList.Add(argument);
         }
@@ -2804,8 +2831,9 @@ public class MediaEndpointDefinitionTests
             await client.ConnectAsync(IPAddress.Loopback, port, deadline.Token);
             using var stream = client.GetStream();
             var track = new Uri(target + "/streamid=0");
+            var description = program is null ? "m=audio 0 RTP/AVP 0\r\n" : "m=video 0 RTP/AVP 33\r\na=rtpmap:33 MP2T/90000\r\n";
             var sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Fixture\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
-                $"m=audio 0 RTP/AVP 0\r\na=control:{track.AbsoluteUri}\r\n";
+                description + $"a=control:{track.AbsoluteUri}\r\n";
             using var reply = new StreamReader(stream, Encoding.ASCII);
             bool Authorized(Uri uri) => uri.OriginalString == target || uri == track;
             _ = await ExchangeAsync(MediaRtspSignaling.CreateAnnounceRequest(endpoint, 0, 1, Encoding.ASCII.GetBytes(sdp), Authorized), 1);
@@ -2816,28 +2844,43 @@ public class MediaEndpointDefinitionTests
             await Assert.That(selected.RtcpChannel).IsEqualTo((byte)1);
             _ = await ExchangeAsync(MediaRtspSignaling.CreatePublisherRecordRequest(endpoint, new Uri(target), 3,
                 selected.SessionId, Authorized), 3);
-            var samples = new byte[320];
+            var samples = new byte[program is null ? 320 : 2048];
             var read = peer.StandardOutput.BaseStream.ReadExactlyAsync(samples, deadline.Token).AsTask();
-            var packet = new byte[12 + 160];
+            var packet = new byte[12 + (program is null ? 160 : 7 * 188)];
             packet[0] = 0x80;
             BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(8), 0x11223344);
             packet.AsSpan(12).Fill(0x80);
             var frame = new byte[4 + packet.Length];
-            for (ushort sequence = 1; sequence <= 16 && !read.IsCompleted; sequence++)
+            var offset = 0;
+            for (ushort sequence = 1; !read.IsCompleted && (program is null ? sequence <= 16 : offset < program.Length); sequence++)
             {
-                BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2), sequence);
-                BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(4), (uint)(sequence - 1) * 160);
-                var count = MediaRtspSignaling.WriteInterleavedPacket(selected.RtpChannel, packet, frame);
+                var length = packet.Length;
+                if (program is null)
+                {
+                    BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2), sequence);
+                    BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(4), (uint)(sequence - 1) * 160);
+                }
+                else
+                {
+                    length = endpoint.WriteRtspMpegTsRtpPacket(program.AsSpan(offset), packet, sequence,
+                        (uint)(sequence - 1) * 1800, 0x11223344, false);
+                    offset += length - 12;
+                }
+                var count = MediaRtspSignaling.WriteInterleavedPacket(selected.RtpChannel, packet.AsSpan(0, length), frame);
                 await stream.WriteAsync(frame.AsMemory(0, count), deadline.Token);
                 await Task.WhenAny(read, Task.Delay(20, deadline.Token));
             }
             await read;
-            var matchedSamples = 0;
-            for (var offset = 0; offset < samples.Length; offset += 2)
+            if (program is null)
             {
-                if (BinaryPrimitives.ReadInt16LittleEndian(samples.AsSpan(offset)) == 32124) { matchedSamples++; }
+                var matchedSamples = 0;
+                for (var index = 0; index < samples.Length; index += 2)
+                {
+                    if (BinaryPrimitives.ReadInt16LittleEndian(samples.AsSpan(index)) == 32124) { matchedSamples++; }
+                }
+                await Assert.That(matchedSamples).IsEqualTo(160);
             }
-            await Assert.That(matchedSamples).IsEqualTo(160);
+            else { await Assert.That(samples.Any(static sample => sample != 0)).IsTrue(); }
             client.Close();
             await peer.WaitForExitAsync(deadline.Token);
             await Assert.That(peer.ExitCode).IsEqualTo(0);
@@ -5353,6 +5396,7 @@ public class MediaEndpointDefinitionTests
     [Test]
     [NotInParallel]
     [Arguments("MP2T")]
+    [Arguments("RTSP-MP2T")]
     [Arguments("H264")]
     [Arguments("opus")]
     [Arguments("AAC")]
@@ -5387,6 +5431,11 @@ public class MediaEndpointDefinitionTests
         await RunFfmpegAsync(encode, media);
         var encoded = media.ToArray();
         if (!h264 && !opus && !aac) { await VerifySingleAacProgramAsync(encoded); }
+        if (encoding == "RTSP-MP2T")
+        {
+            await VerifyRtspRecordingAsync(encoded);
+            return;
+        }
         var nalUnits = h264 ? SplitAnnexBNals(encoded) : [];
         var opusPackets = opus ? ReadOggOpusPackets(encoded) : [];
         if (h264)

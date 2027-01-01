@@ -326,9 +326,16 @@ For RTSP/1.0 publishing over interleaved RTP/AVP/TCP, the helpers prepare
 `SETUP` and `RECORD` requests and read the selected session and channel
 assignments. `WriteInterleavedPacket` wraps an existing RTP or RTCP packet
 for one of those channels without inspecting the packet. The caller owns
-the connection and track allocation. The opt-in FFmpeg fixture verifies
-`ANNOUNCE`, `SETUP`, and `RECORD`, then decodes PCMU audio sent over the
-selected RTP channel. It does not exercise RTCP or playback.
+the connection and track allocation. For elementary RTP, announce each
+supplied stream with its own payload mapping. For `rtp-mpegts`, announce
+one `MP2T/90000` track with static payload type 33 and configure the receiver
+to demultiplex the program. `WriteRtspMpegTsRtpPacket` wraps whole 188-byte
+packets in clear RFC 2250 RTP. The muxer supplies PAT, PMT and codec framing;
+the packet writer does not generate or validate those tables.
+The opt-in FFmpeg recording fixture verifies `ANNOUNCE`, `SETUP` and `RECORD`,
+then decodes elementary PCMU or demultiplexes and decodes an AAC program.
+It checks the PAT, PMT and AAC stream type before transmission. It does not
+exercise RTCP or playback.
 For playback over the same interleaved transport, RTSP/1.0 and RTSP/2.0
 helpers prepare `SETUP` and `PLAY` and read the selected session and channel
 assignments. `TryReadInterleavedPacket` returns one complete packet without

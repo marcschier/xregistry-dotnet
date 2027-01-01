@@ -411,6 +411,28 @@ public sealed class EndpointDefinition
         {
             throw new ArgumentException("The receiver must advertise an active, clear RTP mapping for MPEG-TS.", nameof(mapping));
         }
+        return WriteTransportStreamPacket(mapping.PayloadType, packets, destination, sequenceNumber, timestamp,
+            synchronizationSource, timestampDiscontinuity);
+    }
+
+    /// <summary>Writes clear RFC 2250 RTP for a recording track announced as static MP2T payload 33.</summary>
+    /// <remarks>Use after RTSP/1.0 SETUP and RECORD. The caller supplies a muxed program including PAT and
+    /// PMT, the 90 kHz timestamp of the first payload byte, and a receiver configured for the program.</remarks>
+    public int WriteRtspMpegTsRtpPacket(ReadOnlySpan<byte> packets, Span<byte> destination, ushort sequenceNumber,
+        uint timestamp, uint synchronizationSource, bool timestampDiscontinuity)
+    {
+        if (Protocol != "RTSP/1.0" || !MediaEndpointSemantics.IsProducer(Resolved.RootElement) ||
+            !GetProtocolOption("streamformat").ValueEquals("rtp-mpegts"))
+        {
+            throw Error("invalid_attribute", "/protocoloptions/streamformat", "This operation requires an RTSP/1.0 MPEG-TS producer.");
+        }
+        return WriteTransportStreamPacket(33, packets, destination, sequenceNumber, timestamp,
+            synchronizationSource, timestampDiscontinuity);
+    }
+
+    private static int WriteTransportStreamPacket(int payloadType, ReadOnlySpan<byte> packets, Span<byte> destination,
+        ushort sequenceNumber, uint timestamp, uint synchronizationSource, bool timestampDiscontinuity)
+    {
         const int headerBytes = 12;
         if (destination.Length < headerBytes + 188)
         {
@@ -419,7 +441,7 @@ public sealed class EndpointDefinition
 
         var payload = SelectMpegTsPackets(packets, destination.Length - headerBytes, int.MaxValue);
         payload.CopyTo(destination[headerBytes..]);
-        WriteRtpHeader(destination, mapping.PayloadType, sequenceNumber, timestamp, synchronizationSource, timestampDiscontinuity);
+        WriteRtpHeader(destination, payloadType, sequenceNumber, timestamp, synchronizationSource, timestampDiscontinuity);
         return headerBytes + payload.Length;
     }
 
