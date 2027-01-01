@@ -143,6 +143,7 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
         Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping,
         string? modelSourceProperty,
         Func<NodeId, string, NodeId?>? collectionReference = null,
+        Func<NodeId, RegistryJson?>? resolvedModelSource = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -200,7 +201,8 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
             }
             var reader = new OpcUaRegistryReader(adapter, resourceUrlMapping: resourceUrlMapping,
                 wildcardPropertyMapping: wildcardPropertyMapping, bindingNameDomainMapping: bindingNameDomainMapping,
-                modelSourceProperty: modelSourceProperty, collectionReference: collectionReference);
+                modelSourceProperty: modelSourceProperty, collectionReference: collectionReference,
+                resolvedModelSource: resolvedModelSource);
             var root = await reader.VerifyRootAsync(target, cancellationToken).ConfigureAwait(false);
             var specVersion = await reader.ReadSpecVersionAsync(root, isSupportedSpecVersion, cancellationToken)
                 .ConfigureAwait(false);

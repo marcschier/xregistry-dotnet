@@ -1148,6 +1148,84 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         }
     }
 
+    private const string DomainModel = """
+        {"groups":{"teams":{"singular":"team","resources":{"schemas":{"singular":"schema"}}},
+        "partners":{"singular":"partner","ximportresources":["/teams/schemas"]}}}
+        """;
+
+    [Test]
+    [Arguments("matched")]
+    [Arguments("absent")]
+    [Arguments("wrong")]
+    public async Task LocalDocumentAliasesExposeOneHopUnderTheirOwnQualifiedIdentity(string evidence)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var root = new NodeId("DomainLayout", server.GroupType.NamespaceIndex);
+        var client = await OpenEventClientAsync(server, token, resolvedModelSource: selected =>
+            selected != root || evidence == "absent" ? null : RegistryJson.Parse(evidence == "matched" ? DomainModel : "{}"));
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var reader = connection.Reader;
+        var companion = server.GroupCreatedEventType.NamespaceIndex;
+        if (evidence == "wrong")
+        {
+            var conflict = await Assert.ThrowsAsync<FederationException>(async () =>
+                await reader.ReadModelDefinitionAsync(root, cancellationToken: token));
+            await Assert.That(conflict!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            return;
+        }
+        _ = await reader.ReadModelDefinitionAsync(root, cancellationToken: token);
+        var group = await reader.ResolveGroupNodeAsync(root, "partners", "view", server.GroupType,
+            new NodeId("GroupCollectionType", companion), token);
+        const string owner = "/partners/view";
+        var folder = await reader.ResolveResourceCollectionNodeAsync(group, owner, "schemas",
+            new NodeId("ResourceCollectionType", companion), token);
+        var type = server.VersionedResourceType;
+        if (evidence == "absent")
+        {
+            var unproven = await Assert.ThrowsAsync<FederationException>(async () =>
+                await reader.ReadResourceMetaPropertiesAsync(folder, owner, "schemas", "alias", type, token));
+            await Assert.That(unproven!.Diagnostic).IsEqualTo("malformed_xref");
+            return;
+        }
+        var meta = await reader.ReadResourceMetaPropertiesAsync(folder, owner, "schemas", "alias", type, token);
+        await Assert.That(meta.GetProperty("xref").GetString()).IsEqualTo("/teams/visible/schemas/Target");
+        await Assert.That(meta.GetProperty("xid").GetString()).IsEqualTo("/partners/view/schemas/alias/meta");
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("current");
+        await Assert.That(meta.GetProperty("readonly").GetBoolean()).IsTrue();
+        foreach (var version in new string?[] { null, "current", "old" })
+        {
+            var fields = await reader.ReadResourcePropertiesAsync(folder, owner, "schemas", "alias", type,
+                version, server.ResourceVersionsType, token);
+            await Assert.That(fields.GetProperty("schemaid").GetString()).IsEqualTo("alias");
+            await Assert.That(fields.GetProperty("xid").GetString()).IsEqualTo("/partners/view/schemas/alias" +
+                (version is null ? "" : "/versions/" + version));
+            await Assert.That(fields.GetProperty("versionid").GetString()).IsEqualTo(version ?? "current");
+            var content = await reader.ReadResourceDocumentAsync(folder, owner, "schemas", "alias", type,
+                version, server.ResourceVersionsType, token);
+            await Assert.That(Encoding.UTF8.GetString(content)).IsEqualTo(version == "old" ? "original" : "latest");
+        }
+        foreach (var (id, target) in new[] { ("hidden", "/teams/visible/schemas/Target"),
+            ("missing", "/teams/visible/schemas/target"), ("chain", "/partners/view/schemas/alias") })
+        {
+            var minimal = await reader.ReadResourceMetaPropertiesAsync(folder, owner, "schemas", id, type, token);
+            await Assert.That(minimal.GetProperty("schemaid").GetString()).IsEqualTo(id);
+            await Assert.That(minimal.GetProperty("xref").GetString()).IsEqualTo(target);
+            await Assert.That(minimal.TryGetProperty("readonly", out _)).IsFalse();
+            await Assert.That(minimal.TryGetProperty("defaultversionid", out _)).IsFalse();
+            var node = await reader.ResolveResourceNodeAsync(folder, owner, "schemas", id, type, cancellationToken: token);
+            var children = await reader.BrowseAllAsync(node, token);
+            await Assert.That(children.Any(item => item.BrowseName.Name is "ExternalReference" or "VersionId" or
+                "Versions" or "Open" or "Name" or "Epoch")).IsFalse();
+        }
+        server.SetMetadataView(null);
+        var denied = await Assert.ThrowsAsync<FederationException>(async () =>
+            await reader.ReadResourceDocumentAsync(folder, owner, "schemas", "alias", type, cancellationToken: token));
+        await Assert.That(denied!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+    }
+
     [Test]
     public async Task DomainCollectionReferencePreservesAnAuthorizedPathWithoutShortcuts()
     {
@@ -1319,7 +1397,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         };
         var model = RegistryModel.Compile(RegistryJson.Parse("""
             {"groups":{"teams":{"singular":"team","resources":{"docs":{"singular":"doc","maxversions":2},
-            "notes":{"singular":"note","hasdocument":false,"maxversions":1}}},"empty":{"singular":"item","resources":{}}}}
+            "notes":{"singular":"note","hasdocument":false,"maxversions":1}}},"empty":{"singular":"item",
+            "resources":{"docs":{"singular":"doc","maxversions":2}}}}}
             """));
         var now = DateTime.UtcNow;
         var revision = new OpcUaEntityRevision(1, now, now);
@@ -1400,6 +1479,12 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             .Throws<ArgumentException>();
         var doc = layout.AddDocumentResource(path, Type("Doc"), Type("Versions"), revision, revision, false,
             ReadOnlyMemory<byte>.Empty, _ => null, _ => null);
+        var source = RegistryPath.Parse("/teams/a/docs/alias");
+        foreach (var target in new[] { "/empty/a/docs/b", "/teams/a/notes/b", "/teams/a/docs/b/versions/v1", "/teams/a/docs/b$details" })
+        {
+            await Assert.That(() => layout.AddDocumentAlias(source, RegistryPath.Parse(target), Type("Doc"), true, _ => "view"))
+                .Throws<ArgumentException>();
+        }
         await Assert.That(() => layout.AddRetainedVersion(RegistryPath.Parse("/teams/a/docs/b/versions/V1"),
             revision, ReadOnlyMemory<byte>.Empty, _ => null)).Throws<ArgumentException>();
         var old = layout.AddRetainedVersion(RegistryPath.Parse("/teams/a/docs/b/versions/v0"), revision with { Name = "Old" },
@@ -2289,6 +2374,31 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         return new OpcUaRegistryLayout(context, model, new NodeId("Registry", 1), RegistryId.Parse("registry-a"),
             "1.0", LifecycleRevision, LifecycleType("Registry"), LifecycleType("Groups"), LifecycleType("Resources"),
             groupBase, versionsBase, LifecycleType("Attributes"), RegistryJson.Parse("{}"), _ => "view", _ => "view");
+    }
+
+    [Test]
+    public async Task AliasProjectionFreezesTargetInventoryAndKeepsDanglingDeletionMinimal()
+    {
+        var layout = LifecycleLayout();
+        layout.AddGroup("teams", RegistryId.Parse("g"), LifecycleType("Team"), LifecycleRevision);
+        const string collection = "/teams/g/versioned/";
+        var type = LifecycleType("Artifact");
+        var target = RegistryPath.Parse(collection + "source");
+        layout.AddDocumentResource(RegistryPath.Parse(collection + "source/versions/current"), type,
+            LifecycleType("Versions"), LifecycleRevision, LifecycleRevision, false, ExpectedVersionDocument,
+            _ => "target", _ => "target");
+        layout.AddDocumentAlias(RegistryPath.Parse(collection + "copy"), target, type, true, _ => "alias");
+        layout.AddDocumentAlias(RegistryPath.Parse(collection + "dangling"), RegistryPath.Parse(collection + "absent"),
+            type, true, _ => "alias");
+        await Assert.That(() => layout.AddRetainedVersion(RegistryPath.Parse(collection + "source/versions/late"),
+            LifecycleRevision, ExpectedVersionDocument, _ => "target")).Throws<InvalidOperationException>();
+        await Assert.That(() => layout.AddDocumentResource(RegistryPath.Parse(collection + "absent/versions/late"),
+            type, LifecycleType("Versions"), LifecycleRevision, LifecycleRevision, false, ExpectedVersionDocument,
+            _ => "target", _ => "target")).Throws<InvalidOperationException>();
+        var batch = layout.PrepareRegistryDeletion(new Uri(EventSourceUrl), EventCorrelationId, FixedEventTime);
+        await Assert.That(batch.Events.RootElement.EnumerateArray().Select(e => e.GetProperty("subject").GetString()!).ToArray())
+            .IsEquivalentTo(["/", "/teams/g", collection + "source", collection + "source/versions/current",
+                collection + "copy", collection + "copy/versions/current", collection + "dangling"], StringComparer.Ordinal);
     }
 
     [Test]
@@ -4395,7 +4505,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping = null,
             Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping = null,
             IUserIdentity? deploymentIdentity = null, bool requireEncryption = false, string? modelSourceProperty = null,
-            Action<StatusCode>? onRejected = null, Func<NodeId, string, NodeId?>? collectionReference = null)
+            Action<StatusCode>? onRejected = null, Func<NodeId, string, NodeId?>? collectionReference = null,
+            Func<NodeId, RegistryJson?>? resolvedModelSource = null)
     {
         var telemetry = DefaultTelemetry.Create(static _ => { });
         var application = new ApplicationInstance(telemetry)
@@ -4438,7 +4549,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                     : endpoint.SecurityMode == MessageSecurityMode.None && endpoint.SecurityPolicyUri == SecurityPolicies.None,
                 static profile => profile == Profiles.UaTcpTransport,
                 static version => version == "1.0", maxRememberedIds, resourceUrlMapping, wildcardPropertyMapping,
-                bindingNameDomainMapping, modelSourceProperty, collectionReference,
+                bindingNameDomainMapping, modelSourceProperty, collectionReference, resolvedModelSource,
                 cancellationToken);
             return (application, connection);
         }
@@ -6550,8 +6661,21 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 var empty = Layout("EmptyLayout", "{}");
                 _layouts.Add(empty);
                 AddPredefinedNode(SystemContext, empty.Root);
-                var domain = Layout("DomainLayout", """{"groups":{"teams":{"singular":"team"}}}""");
+                var domain = Layout("DomainLayout", DomainModel);
                 domain.AddGroup("teams", RegistryId.Parse("visible"), groupType, revision);
+                domain.AddGroup("partners", RegistryId.Parse("view"), groupType, revision);
+                const string target = "/teams/visible/schemas/Target";
+                const string aliases = "/partners/view/schemas/";
+                domain.AddDocumentResource(RegistryPath.Parse(target + "/versions/current"), versionedResourceType,
+                    resourceVersionsType, revision, revision, true, "latest"u8.ToArray(), _ => MetadataView, _ => MetadataView);
+                domain.AddRetainedVersion(RegistryPath.Parse(target + "/versions/old"), revision, "original"u8.ToArray(),
+                    _ => MetadataView);
+                foreach (var (id, destination) in new[] { ("alias", target), ("hidden", target),
+                    ("missing", "/teams/visible/schemas/target"), ("chain", aliases + "alias") })
+                {
+                    domain.AddDocumentAlias(RegistryPath.Parse(aliases + id), RegistryPath.Parse(destination),
+                        versionedResourceType, id != "hidden", _ => "alias");
+                }
                 _layouts.Add(domain);
                 AddPredefinedNode(SystemContext, domain.Root);
                 var layout = Layout("Layout", ModelJson);

@@ -106,6 +106,7 @@ public sealed class OpcUaRegistryReader
     private readonly Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping;
     private readonly string? modelSourceProperty;
     private readonly Func<NodeId, string, NodeId?>? collectionReference;
+    private readonly Func<NodeId, RegistryJson?>? resolvedModelSource;
     private RegistryModel? registryModel;
     private bool specVersionValidated;
     private string? acceptedSpecVersion;
@@ -118,13 +119,16 @@ public sealed class OpcUaRegistryReader
     /// An optional ModelSource Property mapping names a domain String Property carrying JSON object text.
     /// The collection reference mapping can declare one additional forward hierarchical ReferenceType
     /// for an owner and exact collection key. Entries always require Organizes.
+    /// The optional resolved source must independently establish the selected root's current import
+    /// relationships. Its compiled effective model must agree with the complete Model file.
     /// </summary>
     public OpcUaRegistryReader(IOpcUaRegistrySession session, int maxBytes = 64 * 1024 * 1024,
         int chunkSize = 64 * 1024, int maxReferences = 1_000_000, int maxBrowsePages = 10_000,
         Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping = null,
         Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping = null,
         Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping = null,
-        string? modelSourceProperty = null, Func<NodeId, string, NodeId?>? collectionReference = null)
+        string? modelSourceProperty = null, Func<NodeId, string, NodeId?>? collectionReference = null,
+        Func<NodeId, RegistryJson?>? resolvedModelSource = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
@@ -145,6 +149,7 @@ public sealed class OpcUaRegistryReader
         this.bindingNameDomainMapping = bindingNameDomainMapping;
         this.modelSourceProperty = modelSourceProperty;
         this.collectionReference = collectionReference;
+        this.resolvedModelSource = resolvedModelSource;
     }
 
     /// <summary>Maps the advertised root and confirms it is a Registry; never selects another Registry.</summary>
@@ -910,12 +915,11 @@ public sealed class OpcUaRegistryReader
             entity["deprecated"] = ReadDeprecationValue(deprecated, cancellationToken);
         }
 
-        if (properties.ContainsKey("MetaXref") && properties.ContainsKey("VersionId"))
+        if (properties.TryGetValue("MetaXref", out var xref))
         {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "An xref Resource cannot also select a default Version.");
+            _ = ValidateXref(registryModel!, definition, xref.Value.GetString()!);
         }
-        else if (properties.TryGetValue("VersionId", out var defaultVersion))
+        if (properties.TryGetValue("VersionId", out var defaultVersion))
         {
             if (defaultVersion.BuiltInType != BuiltInType.String ||
                 defaultVersion.Value.ValueKind != JsonValueKind.String ||
@@ -932,6 +936,26 @@ public sealed class OpcUaRegistryReader
             "Resource Meta", cancellationToken).ConfigureAwait(false);
 
         return RegistryJson.Parse(entity.ToJsonString()).RootElement;
+    }
+
+    internal static string[] ValidateXref(RegistryModel model, RegistryResourceDefinition source, string xref)
+    {
+        const string message = "MetaXref must name a same-typed Resource in the selected Registry.";
+        string[] parts;
+        try
+        {
+            parts = new FederationReadRequest(FederationOperation.Entity, xref).Parts;
+        }
+        catch (FederationException exception) when (exception.Code == FederationErrorCode.InvalidPackage)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage, message, "malformed_xref", exception);
+        }
+        if (parts.Length != 4 || !model.Groups.TryGetValue(parts[0], out var group) ||
+            !group.Resources.TryGetValue(parts[2], out var target) || !ReferenceEquals(source, target))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage, message, "malformed_xref");
+        }
+        return parts;
     }
 
     private static JsonObject ReadDeprecationValue(OpcUaJsonValue value, CancellationToken cancellationToken)
@@ -2436,18 +2460,32 @@ public sealed class OpcUaRegistryReader
     {
         EnsureSpecVersionValidated();
         using var document = await ReadModelAsync(root, cancellationToken).ConfigureAwait(false);
-        return CompileModelDefinition(document.RootElement, options, cancellationToken);
+        return CompileModelDefinition(root, document.RootElement, options, cancellationToken);
     }
 
-    internal RegistryModel CompileModelDefinition(JsonElement document,
+    internal RegistryModel CompileModelDefinition(NodeId root, JsonElement document,
         RegistryModelCompilationOptions? options = null, CancellationToken cancellationToken = default)
     {
         EnsureSpecVersionValidated();
+        registryModel = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var compiled = RegistryModel.CompileWithCancellation(RegistryJson.FromElement(document, options?.JsonLimits),
-                options, cancellationToken);
+            var source = resolvedModelSource?.Invoke(root);
+            if (source is not null && options is not null) { options = options with { Resolver = null }; }
+            var compiled = RegistryModel.CompileWithCancellation(
+                RegistryJson.FromElement(source?.RootElement ?? document, options?.JsonLimits), options, cancellationToken);
+            if (source is not null)
+            {
+                var budget = new FederationReadBudget();
+                var matches = FederationJson.EqualBounded(document, compiled.EffectiveModel.RootElement, budget, cancellationToken);
+                options?.ChargeWork?.Invoke(budget.Work);
+                if (!matches)
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The supplied resolved source does not describe the selected Registry Model.");
+                }
+            }
             cancellationToken.ThrowIfCancellationRequested();
             registryModel = compiled;
             return registryModel;

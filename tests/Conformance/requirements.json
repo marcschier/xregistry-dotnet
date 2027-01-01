@@ -152515,11 +152515,13 @@
           "client",
           "server"
         ],
-        "note": "The resolver preserves source identity and MetaXref, checks shared model identity and stops after one hop. A production UA server exposing the accessible target view under the source identity, including dangling-target fallback, remains unverified."
+        "note": "The authorized snapshot projects one local target's Meta and Versions under the alias XID, sharing document bytes but enforcing both file grants. A hidden, absent, wrong-case or second-hop target supplies no delegated fields. Imported definitions require independent resolved source evidence matching the effective Model. Structural similarity alone fails. Core document views stay unexpanded."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LocalDocumentAliasesExposeOneHopUnderTheirOwnQualifiedIdentity",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.AliasProjectionFreezesTargetInventoryAndKeepsDanglingDeletionMinimal",
           "OpcUaRegistryReaderTests.FederationDocumentViewKeepsAliasesUnexpanded",
           "OpcUaRegistryReaderTests.FederationAliasRejectsDistinctModelsSharingAnOpcUaType",
           "OpcUaRegistryReaderTests.FederationAliasDocumentSelectsTheOneHopTargetVersion",
@@ -153746,11 +153748,12 @@
           "client",
           "server"
         ],
-        "note": "The static layout exposes the local document hierarchy with qualified identities and separate Meta and Version attributes. Accessible local aliases and dangling views under MetaXref still require server evidence."
+        "note": "The layout uses collection-qualified identities, logical VersionId, separate Meta counters and exact Version files without separate ID Properties. The alias view exposes the target's MetaReadonly, default and retained Versions under source identity, or only Xid and MetaXref when the target is unavailable."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LocalDocumentAliasesExposeOneHopUnderTheirOwnQualifiedIdentity",
           "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
           "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication"
         ],

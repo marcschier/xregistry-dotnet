@@ -1537,7 +1537,7 @@ advertise a companion profile URI or certify a host's NodeSet.
 |---|---|
 | `XREG-Registry`, `XREG-Group`, `XREG-Identity` | The root has the effective `Model` and raw `Capabilities` files, `SpecVersion`, identity and revision Properties. Groups have collection-scoped identities. `Name`, `Description`, `Documentation` and `Labels` are optional. |
 | `XREG-Collections` | The owning path uses typed folders with exact `CollectionName` values, even for single and empty collections. |
-| `XREG-Resource` | `AddDocumentResource` builds the local logical file and exact Versions. Check delegated default and Meta fields separately. This does not establish alias support. |
+| `XREG-Resource` | `AddDocumentResource` builds the local logical file and exact Versions. `AddDocumentAlias` projects a same-typed target or exposes only the alias identity and `MetaXref`. |
 | `XREG-MetadataResource` | `AddMetadataResource` builds a sole-Version Object with `ResourceId` and a read-only `Metadata` file. It has no domain file, `Versions` folder or model-constant Properties. Do not count it as `XREG-Resource`. |
 | `XREG-Capabilities` | The raw file alone is insufficient. Supply the companion codec and verify the canonical typed `CapabilitiesSnapshot` for the same revision. |
 | `XREG-Registration`, `XREG-Attributes`, `XREG-Events`, `XREG-Federation` | Check each bound Method, permitted operation, declaration and provider mapping independently. Writable and Full are not inferred from a successful read or a single writable file. |
@@ -1604,7 +1604,29 @@ Reserve the root's `/` and `#` suffixes for the generated hierarchy and
 Properties. `AddGroup` creates all declared Resource folders, even empty
 ones. Pass the default Version's exact path to `AddDocumentResource` and
 use `AddRetainedVersion` for other retained Versions. The logical file shares
-the default Version's bytes. `AddMetadataResource` takes admitted raw JSON,
+the default Version's bytes.
+
+Call `AddDocumentAlias` after adding the target and all its Versions. Use
+Resource paths without view suffixes. The compiled model must share the
+Resource definition, including across `ximportresources`. The target XID
+is case sensitive. The effective `Model` file expands imports and cannot by
+itself establish that two collections share a type. For imported types,
+supply `resolvedModelSource` on the reader or Session connection. Return the
+independently verified, include-resolved source for the requested root and
+current revision. The reader compiles it without external acquisition and
+compares its effective model to the complete file. A mismatch fails with
+`inconsistent_snapshot`; equal structures alone never establish a shared type.
+
+The alias keeps its own qualified identity and `MetaXref`.
+An accessible local target supplies the default, Meta, retained Versions
+and bytes under source-relative XIDs. Projected files require both grants.
+Missing targets, a second alias hop and `exposeTarget: false` produce
+only the source identity and `MetaXref`. No `ExternalReference` is inferred.
+Set `exposeTarget` only for a snapshot whose audience may see the target
+metadata. Publish separate layouts for different visibility policies and
+rebuild on changes. The Core document view remains unexpanded.
+
+`AddMetadataResource` takes admitted raw JSON,
 checks the assigned identity and preserves the original bytes in `Metadata`.
 An exact read checks the raw Resource XID before projecting the Version XID.
 Given an exact document Version NodeId and its `OpcUaResourceTypeBinding`,

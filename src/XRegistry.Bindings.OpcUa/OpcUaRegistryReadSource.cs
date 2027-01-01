@@ -231,7 +231,7 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
         try
         {
             using var document = await reader.ReadModelAsync(registryRoot, cancellationToken).ConfigureAwait(false);
-            return (reader.CompileModelDefinition(document.RootElement, cancellationToken: cancellationToken),
+            return (reader.CompileModelDefinition(registryRoot, document.RootElement, cancellationToken: cancellationToken),
                 document.RootElement.Clone());
         }
         catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound ||
@@ -1861,29 +1861,8 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
     private static FederationException MalformedXref() => new(FederationErrorCode.InvalidPackage,
         "MetaXref must name a same-typed Resource in the selected Registry.", "malformed_xref");
 
-    private string[] ValidateXref(string[] source, string xref)
-    {
-        string[] parts;
-        try
-        {
-            var target = new FederationReadRequest(FederationOperation.Entity, xref);
-            parts = ParseParts(target.Target);
-        }
-        catch (FederationException exception) when (exception.Code == FederationErrorCode.InvalidPackage)
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "MetaXref must name a same-typed Resource in the selected Registry.", "malformed_xref", exception);
-        }
-        if (parts.Length != 4 ||
-            !Model.Groups.TryGetValue(parts[0], out var group) ||
-            !group.Resources.TryGetValue(parts[2], out var definition) ||
-            !ReferenceEquals(ResourceDefinition(source[0], source[2]), definition))
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "MetaXref must name a same-typed Resource in the selected Registry.", "malformed_xref");
-        }
-        return parts;
-    }
+    private string[] ValidateXref(string[] source, string xref) =>
+        OpcUaRegistryReader.ValidateXref(Model, ResourceDefinition(source[0], source[2]), xref);
 
     private async ValueTask<(NodeId Collection, OpcUaResourceTypeBinding Binding)> ResolveResourceParentAsync(
         string[] parts, CancellationToken cancellationToken)

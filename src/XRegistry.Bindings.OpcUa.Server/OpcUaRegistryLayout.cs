@@ -36,6 +36,10 @@ public sealed class OpcUaRegistryLayout
 
     private readonly bool _locatorOnly;
     private sealed record DocumentLocator(string Name, Variant Value, NodeId DataType);
+    private sealed record VersionSnapshot(RegistryId Id, OpcUaEntityRevision Revision, byte[] Bytes,
+        Func<ISystemContext, string?> Authorize, string? ContentType, DocumentLocator? Locator);
+    private sealed record DocumentSnapshot(BaseObjectState Versions, NodeId Type, OpcUaEntityRevision Meta,
+        bool ReadOnly, Func<ISystemContext, string?> Authorize, List<VersionSnapshot> Entries);
     private readonly RegistryModel _model;
     private readonly uint _registryEpoch;
     private readonly ISystemContext _context;
@@ -52,8 +56,9 @@ public sealed class OpcUaRegistryLayout
     private readonly NodeId _attributesType;
     private readonly Dictionary<string, BaseObjectState> _folders = new(StringComparer.Ordinal);
     private readonly HashSet<string> _entries = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (BaseObjectState Versions, NodeId Type, int Count)> _documents =
-        new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DocumentSnapshot> _documents = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _aliases = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _projectedTargets = new(StringComparer.Ordinal);
 
     /// <summary>Creates the Registry and a folder for every Group collection, including empty ones.</summary>
     public OpcUaRegistryLayout(ISystemContext context, RegistryModel model, NodeId rootId, RegistryId registryId,
@@ -169,7 +174,7 @@ public sealed class OpcUaRegistryLayout
             var entity = RegistryPath.Parse(xid).Kind switch
             {
                 RegistryPathKind.Group => RegistryEventEntity.Group,
-                RegistryPathKind.Resource when _documents.ContainsKey(xid) => RegistryEventEntity.Resource,
+                RegistryPathKind.Resource when _documents.ContainsKey(xid) || _aliases.Contains(xid) => RegistryEventEntity.Resource,
                 RegistryPathKind.Version => RegistryEventEntity.Version,
                 _ => throw new NotSupportedException("Metadata-only deletion requires a domain event mapping.")
             };
@@ -308,6 +313,7 @@ public sealed class OpcUaRegistryLayout
         ArgumentNullException.ThrowIfNull(authorizeVersion);
         var (folder, definition, owner) = ResourceParent(version);
         CheckDuplicate(owner);
+        RequireUnprojected(owner);
         if (!definition.HasDocument) { throw new ArgumentException("The Resource has no domain document.", nameof(version)); }
         var type = Concrete(resourceType);
         var resource = new FileState(folder);
@@ -318,12 +324,91 @@ public sealed class OpcUaRegistryLayout
         var versions = Child(resource, owner + "/versions", new QualifiedName("Versions", _companion),
             ConcreteSubtype(versionsType, _versionsBaseType), ReferenceTypeIds.HasComponent);
         var bytes = document.ToArray();
-        var exact = AddVersion(versions, owner, version.VersionId, type, revision, bytes, authorizeVersion, contentType, locator);
+        var first = new VersionSnapshot(version.VersionId, Capture(revision), bytes, authorizeVersion, contentType, locator);
+        var exact = AddVersion(versions, owner, type, first);
         BindDocument(resource, bytes, authorizeLogical, contentType, locator);
         folder.AddChild(resource);
         _entries.Add(owner);
-        _documents.Add(owner, (versions, type, 1));
+        _documents.Add(owner, new(versions, type, Capture(meta), readOnly, authorizeLogical, [first]));
         return (resource, versions, exact);
+    }
+
+    private static OpcUaEntityRevision Capture(OpcUaEntityRevision revision)
+    {
+        ArgumentNullException.ThrowIfNull(revision);
+        return revision.Labels is null ? revision :
+            revision with { Labels = new Dictionary<string, string>(revision.Labels, StringComparer.Ordinal) };
+    }
+
+    private void RequireUnprojected(string owner)
+    {
+        if (_projectedTargets.Contains(owner))
+        {
+            throw new InvalidOperationException("Complete the target and all retained Versions before adding its aliases.");
+        }
+    }
+
+    /// <summary>Projects a one-hop local document alias in an already authorized snapshot.</summary>
+    /// <remarks>Complete local targets first. Set exposeTarget only when this view can disclose the
+    /// target's metadata. Rebuild the layout on visibility changes. File access requires both grants.</remarks>
+    public FileState AddDocumentAlias(RegistryPath source, RegistryPath target, BaseObjectTypeState resourceType,
+        bool exposeTarget, Func<ISystemContext, string?> authorize)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(authorize);
+        if (source.Kind != RegistryPathKind.Resource || target.Kind != RegistryPathKind.Resource ||
+            source.HasView || target.HasView ||
+            !_model.Groups.TryGetValue(source.GroupType!, out var sourceGroup) ||
+            !sourceGroup.Resources.TryGetValue(source.ResourceType!, out var definition) || !definition.HasDocument ||
+            !_model.Groups.TryGetValue(target.GroupType!, out var targetGroup) ||
+            !targetGroup.Resources.TryGetValue(target.ResourceType!, out var targetDefinition) ||
+            !ReferenceEquals(definition, targetDefinition))
+        {
+            throw new ArgumentException("A local alias requires two document Resources of the same model type.");
+        }
+        var owner = RegistryPath.ForResource(source.GroupType!, source.GroupId!, source.ResourceType!, source.ResourceId!).ToXid();
+        var destination = RegistryPath.ForResource(target.GroupType!, target.GroupId!, target.ResourceType!, target.ResourceId!).ToXid();
+        CheckDuplicate(owner);
+        var folder = RequireFolder(RegistryPath.ForGroup(source.GroupType!, source.GroupId!).ToXid() + "/" + source.ResourceType);
+        var type = Concrete(resourceType);
+        var alias = new FileState(folder);
+        var id = source.ResourceId!.Value;
+        if (exposeTarget && _documents.TryGetValue(destination, out var document))
+        {
+            var first = document.Entries[0];
+            Entry(alias, owner, id, type, first.Revision);
+            Text(alias, "VersionId", first.Id.Value);
+            RevisionProperties(alias, owner, document.Meta, "Meta");
+            Property(alias, "MetaReadonly", new Variant(document.ReadOnly), DataTypeIds.Boolean);
+            var versions = Child(alias, owner + "/versions", new QualifiedName("Versions", _companion),
+                document.Versions.TypeDefinitionId, ReferenceTypeIds.HasComponent);
+            foreach (var version in document.Entries)
+            {
+                AddVersion(versions, owner, type, version with { Authorize = Both(version.Authorize) });
+            }
+            BindDocument(alias, first.Bytes, Both(document.Authorize), first.ContentType, first.Locator);
+        }
+        else
+        {
+            EntryIdentity(alias, owner, id, type);
+            alias.DisplayName = new LocalizedText(id);
+            Text(alias, "Xid", owner);
+        }
+        Text(alias, "MetaXref", target.ToXid());
+        folder.AddChild(alias);
+        _entries.Add(owner);
+        _aliases.Add(owner);
+        if (exposeTarget) { _projectedTargets.Add(destination); }
+        return alias;
+
+        Func<ISystemContext, string?> Both(Func<ISystemContext, string?> targetAccess) => context =>
+        {
+            var view = authorize(context);
+            if (string.IsNullOrEmpty(view)) { return null; }
+            var other = targetAccess(context);
+            return string.IsNullOrEmpty(other) ? null : FormattableString.Invariant($"{view.Length}:{view}{other}");
+        };
     }
 
     /// <summary>Adds a retained non-default Version without changing the logical file or selected VersionId.</summary>
@@ -348,25 +433,25 @@ public sealed class OpcUaRegistryLayout
         {
             throw new ArgumentException("Create the logical document Resource first.", nameof(version));
         }
-        if (definition.MaxVersions > 0 && document.Count >= definition.MaxVersions)
+        RequireUnprojected(owner);
+        if (definition.MaxVersions > 0 && document.Entries.Count >= definition.MaxVersions)
         {
             throw new ArgumentException("The snapshot exceeds the model's Version limit.", nameof(version));
         }
-        var exact = AddVersion(document.Versions, owner, version.VersionId!, document.Type, revision,
-            documentBytes.ToArray(), authorize, contentType, locator);
-        _documents[owner] = (document.Versions, document.Type, document.Count + 1);
+        var snapshot = new VersionSnapshot(version.VersionId!, Capture(revision), documentBytes.ToArray(),
+            authorize, contentType, locator);
+        var exact = AddVersion(document.Versions, owner, document.Type, snapshot);
+        document.Entries.Add(snapshot);
         return exact;
     }
 
-    private FileState AddVersion(BaseObjectState versions, string owner, RegistryId id, NodeId type,
-        OpcUaEntityRevision revision, byte[] bytes, Func<ISystemContext, string?> authorize, string? contentType,
-        DocumentLocator? locator)
+    private FileState AddVersion(BaseObjectState versions, string owner, NodeId type, VersionSnapshot snapshot)
     {
-        var xid = owner + "/versions/" + Uri.EscapeDataString(id.Value);
+        var xid = owner + "/versions/" + Uri.EscapeDataString(snapshot.Id.Value);
         CheckDuplicate(xid);
         var exact = new FileState(versions);
-        Entry(exact, xid, id.Value, type, revision);
-        BindDocument(exact, bytes, authorize, contentType, locator);
+        Entry(exact, xid, snapshot.Id.Value, type, snapshot.Revision);
+        BindDocument(exact, snapshot.Bytes, snapshot.Authorize, snapshot.ContentType, snapshot.Locator);
         versions.AddChild(exact);
         _entries.Add(xid);
         return exact;
@@ -506,12 +591,17 @@ public sealed class OpcUaRegistryLayout
 
     private void Entry(BaseObjectState entry, string xid, string id, NodeId type, OpcUaEntityRevision revision)
     {
+        EntryIdentity(entry, xid, id, type);
+        Entity(entry, xid, id, revision);
+    }
+
+    private void EntryIdentity(BaseObjectState entry, string xid, string id, NodeId type)
+    {
         entry.NodeId = Id(xid);
         entry.BrowseName = new QualifiedName(id, _companion);
         entry.ReferenceTypeId = ReferenceTypeIds.Organizes;
         entry.TypeDefinitionId = type;
         entry.AddReference(ReferenceTypeIds.HasTypeDefinition, false, type);
-        Entity(entry, xid, id, revision);
     }
 
     private void Entity(BaseObjectState entry, string xid, string id, OpcUaEntityRevision revision)
