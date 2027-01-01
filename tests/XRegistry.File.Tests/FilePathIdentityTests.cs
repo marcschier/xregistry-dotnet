@@ -90,13 +90,6 @@ public class FilePathIdentityTests
             const string decomposed = "cafe\u0301.bin";
             var original = Path.Combine(root.FullName, composed);
             System.IO.File.WriteAllBytes(original, [42]);
-            using var handle = System.IO.File.OpenHandle(original);
-            await FileIntegrationFixture.Error(() =>
-            {
-                FileDocumentTreeReader.VerifyLinuxName(handle, decomposed);
-                return Task.CompletedTask;
-            }, FederationErrorCode.InvalidPackage);
-
             using var link = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ln")
             {
                 UseShellExecute = false,
@@ -110,6 +103,45 @@ public class FilePathIdentityTests
                 using var stream = await reader.OpenReadAsync(name);
                 await Assert.That(stream!.ReadByte()).IsEqualTo(42);
             }
+            if (Environment.GetEnvironmentVariable("XREGISTRY_TEST_NFC") is { } mount)
+            {
+                await Assert.That(Directory.GetFiles(mount).Single()).IsEqualTo(Path.Combine(mount, composed));
+                await Assert.That(System.IO.File.ReadAllBytes(Path.Combine(mount, decomposed)).Single()).IsEqualTo((byte)42);
+                using var normalized = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(mount));
+                using var canonical = await normalized.OpenReadAsync(composed);
+                await Assert.That(canonical!.ReadByte()).IsEqualTo(42);
+                await FileIntegrationFixture.Error(async () =>
+                {
+                    using var unexpected = await normalized.OpenReadAsync(decomposed);
+                }, FederationErrorCode.InvalidPackage);
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    public async Task OpenedEntryRejectsEquivalentButDifferentlySpelledUnicodeName()
+    {
+        var root = FileIntegrationFixture.CreateDirectory();
+        try
+        {
+            var original = Path.Combine(root.FullName, "caf\u00e9.bin");
+            System.IO.File.WriteAllBytes(original, [42]);
+            using var handle = System.IO.File.OpenHandle(original);
+            void Verify(string name)
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    FileDocumentTreeReader.VerifyWindowsName(handle, Path.Combine(root.FullName, name));
+                }
+                else { FileDocumentTreeReader.VerifyLinuxName(handle, name); }
+            }
+            Verify("caf\u00e9.bin");
+            await FileIntegrationFixture.Error(() =>
+            {
+                Verify("cafe\u0301.bin");
+                return Task.CompletedTask;
+            }, FederationErrorCode.InvalidPackage);
         }
         finally { root.Delete(recursive: true); }
     }

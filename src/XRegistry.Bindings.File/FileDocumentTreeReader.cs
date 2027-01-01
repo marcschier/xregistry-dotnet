@@ -132,7 +132,7 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
                     }
                     else
                     {
-                        file = OpenLinuxAt(parent, parts[index], directory);
+                        file = OpenLinuxAt(parent, parts[index], directory, cancellationToken);
                     }
 
                     if (directory)
@@ -272,7 +272,8 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
         }
     }
 
-    private static SafeFileHandle OpenLinuxAt(SafeFileHandle parent, string name, bool directory)
+    private static SafeFileHandle OpenLinuxAt(SafeFileHandle parent, string name, bool directory,
+        CancellationToken cancellationToken = default)
     {
         // O_PATH pins a leaf without opening a device, socket or FIFO for I/O.
         var descriptor = OpenAt(parent, name, LinuxOpenFlags(directory) | (directory ? 0 : 0x200000));
@@ -303,7 +304,11 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
             {
                 throw Denied("The root-relative object is not the required regular file or directory.");
             }
-            if (name != ".") { VerifyLinuxName(handle, name); }
+            if (name != ".")
+            {
+                VerifyLinuxName(handle, name);
+                VerifyLinuxEntry(parent, name, cancellationToken);
+            }
 
             if (directory) { return handle; }
             // Reopen the verified regular file, never its potentially replaced directory entry.
@@ -323,6 +328,39 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
     }
 
     private static FederationException Denied(string message) => new(FederationErrorCode.PolicyDenied, message);
+
+    private static void VerifyLinuxEntry(SafeFileHandle parent, string name, CancellationToken cancellationToken)
+    {
+        // A normalizing mount can echo the lookup spelling in /proc/self/fd, even for an alias.
+        var directory = $"/proc/self/fd/{parent.DangerousGetHandle()}";
+        try
+        {
+            var inspected = 0;
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (++inspected > 65_536)
+                {
+                    throw new FederationException(FederationErrorCode.LimitExceeded,
+                        "The File directory exceeds the entry spelling check budget.");
+                }
+                if (Path.GetFileName(entry).Equals(name, StringComparison.Ordinal)) { return; }
+            }
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new FederationException(FederationErrorCode.PolicyDenied,
+                "The File directory cannot be inspected for the stored spelling.", innerException: exception);
+        }
+        catch (IOException exception)
+        {
+            throw new FederationException(FederationErrorCode.Unavailable,
+                "The File directory could not be inspected for the stored spelling.", innerException: exception);
+        }
+        finally { GC.KeepAlive(parent); }
+        throw new FederationException(FederationErrorCode.InvalidPackage,
+            "The opened File object's spelling is absent from its parent directory.");
+    }
 
     internal static void VerifyLinuxName(SafeFileHandle handle, string expected)
     {

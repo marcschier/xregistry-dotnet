@@ -74465,14 +74465,15 @@
       "text": "The resolver MUST preserve stored path spellings. If two distinct stored paths checked during an operation resolve to the same directory entry because the selected filesystem treats their Unicode spellings as equal, the resolver MUST reject the package as `invalid_package`. Equal file bytes or distinct directory entries that are hard links do not establish a name collision. This check applies to filesystem lookup, not to the spelling or comparison of paths in the layout itself.",
       "review": {
         "status": "reviewed",
-        "note": "Check the exact opened directory entry rather than inode equality. Linux compares descriptor link names and permits distinct hard links. Windows rejects case and short-name substitutions. Verification on a filesystem with Unicode normalization enabled remains outstanding.",
+        "note": "Linux verifies the descriptor spelling against the pinned parent listing before reading bytes. The NFC FUSE peer in eng/test-file-normalization.py accepts a decomposed alias that the reader rejects as invalid_package. Distinct hard links with those names remain valid. Windows checks canonical handle names and distinguishes Unicode equivalence from case and short-name aliases.",
         "roles": [
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "FilePathIdentityTests.OpenedEntryRejectsEquivalentButDifferentlySpelledUnicodeName",
           "FilePathIdentityTests.LinuxChecksTheOpenedEntrySpellingButAllowsDistinctHardLinks",
           "FilePathIdentityTests.InternalCaseAliasesNeverSelectADifferentCanonicalFileSpelling",
           "FilePathIdentityTests.RootAndIntermediateDirectoryCaseAliasesCannotRedirectReads"

@@ -37,11 +37,25 @@ supplement reparse and boundary tests.
 
 The portable mapping limit counts 4,096 Unicode scalar values, not UTF-16
 code units. Native file systems can impose shorter component or byte limits.
-Linux also checks each opened entry's exact spelling through `/proc/self/fd`
-before reading it. The reader rejects a different Unicode spelling as
-`invalid_package`. It compares names rather than inode numbers, so distinct
-hard links remain valid. Linux deployments must provide access to the
-process's descriptor links.
+Linux checks the opened descriptor name and verifies that the pinned parent
+directory lists the exact spelling. A normalizing mount can echo the requested
+name through `/proc/self/fd` even though the directory lists only another
+Unicode spelling. The reader rejects that alias as `invalid_package` before
+reading the file. It compares names rather than inode numbers, so distinct
+hard links remain valid. Each component check inspects at most 65,536 entries
+before reporting `limit_exceeded`. Linux deployments must provide access to
+the process's descriptor links and directory listings.
+
+To exercise real NFC lookup on Linux, install FUSE 3, `pyfuse3` and `trio`
+and run the built File suite in an isolated mount namespace:
+
+```sh
+unshare -Urm python3 eng/test-file-normalization.py -- dotnet test --no-build \
+  -c Release --project tests/XRegistry.File.Tests/XRegistry.File.Tests.csproj --max-parallel-test-modules 1
+```
+
+The fixture lists one composed name but accepts both composed and decomposed
+lookups. The ordinary filesystem control creates two distinct hard links.
 
 The reader checks file size on the opened handle and verifies size/mtime again
 on stream disposal. A non-empty read that reaches end of file before the
