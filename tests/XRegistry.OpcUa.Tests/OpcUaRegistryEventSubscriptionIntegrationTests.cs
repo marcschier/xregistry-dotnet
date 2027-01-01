@@ -462,9 +462,25 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         var now = DateTime.UtcNow;
         var revision = new OpcUaEntityRevision(1, now, now);
         static BaseObjectTypeState Type(string name) => new() { NodeId = new NodeId(name, 2), IsAbstract = false };
+        var types = new TypeTable(context.NamespaceUris);
+        context.TypeTable = types;
+        var groupBase = Type("GroupType").NodeId;
+        var versionsBase = Type("ResourceVersionsType").NodeId;
+        types.AddSubtype(ObjectTypeIds.FolderType, NodeId.Null);
+        types.AddSubtype(groupBase, ObjectTypeIds.FolderType);
+        types.AddSubtype(versionsBase, NodeId.Null);
+        types.AddSubtype(Type("Department").NodeId, groupBase);
+        types.AddSubtype(Type("Team").NodeId, Type("Department").NodeId);
+        types.AddSubtype(Type("Versions").NodeId, versionsBase);
         var layout = new OpcUaRegistryLayout(context, model, new NodeId("root", 1), RegistryId.Parse("catalog"),
             "1.0", revision, Type("Registry"), Type("Groups"), Type("Resources"),
+            groupBase, versionsBase,
             RegistryJson.Parse("{}"), _ => null, _ => null);
+        foreach (var wrong in new[] { Type("Versions"), Type("GroupType"), Type("Unregistered") })
+        {
+            await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("a"), wrong, revision))
+                .Throws<ArgumentException>();
+        }
         var type = Type("Team");
         type.IsAbstract = true;
         await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("a"), type, revision)).Throws<ArgumentException>();
@@ -480,6 +496,13 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         var group = layout.AddGroup("teams", RegistryId.Parse("a"), type, revision with { ModifiedAt = earliest });
         await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("A"), type, revision)).Throws<ArgumentException>();
         var path = RegistryPath.Parse("/teams/a/docs/b/versions/v1");
+        var abstractVersions = Type("Versions");
+        abstractVersions.IsAbstract = true;
+        foreach (var wrong in new[] { abstractVersions, type, Type("ResourceVersionsType"), Type("Unregistered") })
+        {
+            await Assert.That(() => layout.AddDocumentResource(path, Type("Doc"), wrong, revision, revision, false,
+                ReadOnlyMemory<byte>.Empty, _ => null, _ => null)).Throws<ArgumentException>();
+        }
         await Assert.That(() => layout.AddMetadataResource(path, type, revision, "{}"u8.ToArray(), _ => null))
             .Throws<ArgumentException>();
         await Assert.That(() => layout.AddDocumentResource(path, Type("Doc"), Type("Versions"), revision,
@@ -4693,14 +4716,29 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             foreignGroupCreatedEventType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseEventType);
             registryType.AddReference(ReferenceTypeIds.GeneratesEvent, false, foreignGroupCreatedEventType.NodeId);
 
+            NodeId CompanionBase(string name, NodeId parent)
+            {
+                var declaration = new BaseObjectTypeState
+                {
+                    NodeId = new NodeId(name, EventNamespaceIndex),
+                    BrowseName = new QualifiedName(name, EventNamespaceIndex),
+                    DisplayName = new LocalizedText(name),
+                    SuperTypeId = parent,
+                    IsAbstract = true
+                };
+                declaration.AddReference(ReferenceTypeIds.HasSubtype, true, declaration.SuperTypeId);
+                AddPredefinedNode(SystemContext, declaration);
+                return declaration.NodeId;
+            }
             var groupType = new BaseObjectTypeState()
             {
                 NodeId = GroupType,
+                SuperTypeId = CompanionBase("GroupType", ObjectTypeIds.FolderType),
                 BrowseName = new QualifiedName(GroupType.IdentifierAsString, NamespaceIndex),
                 DisplayName = new LocalizedText(GroupType.IdentifierAsString),
                 IsAbstract = false,
             };
-            groupType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseObjectType);
+            groupType.AddReference(ReferenceTypeIds.HasSubtype, true, groupType.SuperTypeId);
             var groupCollectionType = new BaseObjectTypeState()
             {
                 NodeId = GroupCollectionType,
@@ -4744,11 +4782,12 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             var resourceVersionsType = new BaseObjectTypeState()
             {
                 NodeId = ResourceVersionsType,
+                SuperTypeId = CompanionBase("ResourceVersionsType", ObjectTypeIds.BaseObjectType),
                 BrowseName = new QualifiedName(ResourceVersionsType.IdentifierAsString, NamespaceIndex),
                 DisplayName = new LocalizedText(ResourceVersionsType.IdentifierAsString),
                 IsAbstract = false,
             };
-            resourceVersionsType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseObjectType);
+            resourceVersionsType.AddReference(ReferenceTypeIds.HasSubtype, true, resourceVersionsType.SuperTypeId);
 
             var root = new BaseObjectState(null)
             {
@@ -5187,6 +5226,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 OpcUaRegistryLayout Layout(string id, string model) => new(SystemContext,
                     RegistryModel.Compile(RegistryJson.Parse(model)), new NodeId(id, NamespaceIndex),
                     RegistryId.Parse("catalog"), "1.0", revision, registryType, groupsType, resourcesType,
+                    groupType.SuperTypeId, resourceVersionsType.SuperTypeId,
                     RegistryJson.Parse("""{"flags":["inline"]}"""), _ => "model", _ => "capabilities");
                 var empty = Layout("EmptyLayout", "{}");
                 _layouts.Add(empty);

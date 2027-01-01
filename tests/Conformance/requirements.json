@@ -146145,11 +146145,13 @@
           "client",
           "server"
         ],
-        "note": "The client rejects an abstract Group subtype and verifies the actual declaration on a live named collection. The fixture is not a production Server implementing the RC2 GroupType hierarchy."
+        "note": "The snapshot Server requires a concrete registered descendant of the host's companion GroupType before attaching a Group. Direct and transitive subtypes succeed; unrelated, unregistered, abstract and base declarations fail. The Client checks the actual declaration. Exact RC2 NodeSet verification remains separate."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
           "OpcUaRegistryReaderTests.AbstractActualTypesCannotSupplyRegistryEntries",
           "OpcUaRegistryEventSubscriptionIntegrationTests.NamedGroupCollectionIsReadThroughTheOpcUaSessionAdapter"
         ],
@@ -146220,11 +146222,13 @@
           "client",
           "server"
         ],
-        "note": "The reader checks the unique Versions HasComponent, its declared ancestry and its actual nonabstract ObjectType before browsing Versions. Production Server ownership and RC2 subtype declarations remain open."
+        "note": "The snapshot Server attaches a qualified Versions component by HasComponent only for a registered concrete descendant of the supplied ResourceVersionsType. The Client checks uniqueness, ancestry and the actual nonabstract ObjectType. Exact RC2 NodeSet verification remains separate."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
           "OpcUaRegistryReaderTests.AbstractActualTypesCannotSupplyRegistryEntries",
           "OpcUaRegistryReaderTests.ReaderExplicitVersionRejectsInvalidVersionsContainer"
         ],

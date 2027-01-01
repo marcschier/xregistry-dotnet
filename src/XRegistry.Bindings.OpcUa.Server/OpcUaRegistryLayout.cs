@@ -23,6 +23,8 @@ public sealed class OpcUaRegistryLayout
     private readonly ushort _companion;
     private readonly string _prefix;
     private readonly NodeId _resourceCollectionType;
+    private readonly NodeId _groupBaseType;
+    private readonly NodeId _versionsBaseType;
     private readonly Dictionary<string, BaseObjectState> _folders = new(StringComparer.Ordinal);
     private readonly HashSet<string> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (BaseObjectState Versions, NodeId Type, int Count)> _documents =
@@ -32,6 +34,7 @@ public sealed class OpcUaRegistryLayout
     public OpcUaRegistryLayout(ISystemContext context, RegistryModel model, NodeId rootId, RegistryId registryId,
         string specVersion, OpcUaEntityRevision revision, BaseObjectTypeState registryType,
         BaseObjectTypeState groupCollectionType, BaseObjectTypeState resourceCollectionType,
+        NodeId groupBaseType, NodeId versionsBaseType,
         RegistryJson enabledCapabilities, Func<ISystemContext, string?> authorizeModel,
         Func<ISystemContext, string?> authorizeCapabilities)
     {
@@ -52,6 +55,13 @@ public sealed class OpcUaRegistryLayout
             throw new ArgumentException("Register the xRegistry companion namespace first.", nameof(context));
         }
         _companion = (ushort)index;
+        if (groupBaseType.IsNull || versionsBaseType.IsNull || groupBaseType == versionsBaseType ||
+            groupBaseType.NamespaceIndex != _companion || versionsBaseType.NamespaceIndex != _companion)
+        {
+            throw new ArgumentException("Supply distinct GroupType and ResourceVersionsType NodeIds in the xRegistry namespace.");
+        }
+        _groupBaseType = groupBaseType;
+        _versionsBaseType = versionsBaseType;
         _domain = rootId.NamespaceIndex;
         if (_domain == 0 || string.IsNullOrEmpty(namespaces.GetString(_domain)) ||
             !rootId.TryGetValue(out string? prefix) || string.IsNullOrEmpty(prefix) || prefix.Length > 1024)
@@ -94,7 +104,7 @@ public sealed class OpcUaRegistryLayout
         var folder = RequireFolder("/" + collection);
         CheckDuplicate(xid);
         var group = new BaseObjectState(folder);
-        Entry(group, xid, id.Value, Concrete(type), revision);
+        Entry(group, xid, id.Value, ConcreteSubtype(type, _groupBaseType), revision);
         foreach (var key in _model.Groups[collection].Resources.Keys)
         {
             Folder(group, xid, key, _resourceCollectionType);
@@ -125,7 +135,7 @@ public sealed class OpcUaRegistryLayout
         Counters(resource, meta, "Meta");
         Property(resource, "MetaReadonly", new Variant(readOnly), DataTypeIds.Boolean);
         var versions = Child(resource, owner + "/versions", new QualifiedName("Versions", _companion),
-            Concrete(versionsType), ReferenceTypeIds.HasComponent);
+            ConcreteSubtype(versionsType, _versionsBaseType), ReferenceTypeIds.HasComponent);
         var bytes = document.ToArray();
         var exact = AddVersion(versions, owner, version.VersionId, type, revision, bytes, authorizeVersion, contentType);
         BindDocument(resource, bytes, authorizeLogical, contentType);
@@ -324,6 +334,13 @@ public sealed class OpcUaRegistryLayout
         });
 
     private NodeId Id(string path) => new(_prefix + path, _domain);
+
+    private NodeId ConcreteSubtype(BaseObjectTypeState type, NodeId baseType)
+    {
+        var id = Concrete(type);
+        return id != baseType && _context.TypeTable?.IsTypeOf(id, baseType) == true ? id :
+            throw new ArgumentException($"The ObjectType must be a registered subtype of {baseType}.", nameof(type));
+    }
 
     private static NodeId Concrete(BaseObjectTypeState type)
     {

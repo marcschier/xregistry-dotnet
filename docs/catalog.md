@@ -1323,7 +1323,12 @@ mappings or a document/metadata-only mapping that contradicts the Model report
 is requested. An empty Model requires no collection mappings.
 For a Server snapshot, construct `OpcUaRegistryLayout` with the compiled
 Model, enabled capabilities, registered concrete ObjectTypes and a server-owned
-String NodeId. The root exposes the effective `Model` and enabled `Capabilities`
+String NodeId. Pass the `GroupType` and `ResourceVersionsType` NodeIds from
+the host's xRegistry namespace. Register their domain subtypes in the
+Server's type table before building the layout. `AddGroup` and
+`AddDocumentResource` reject abstract, unrelated and unregistered Group
+and Versions types before attaching the entry.
+The root exposes the effective `Model` and enabled `Capabilities`
 as read-only files even when there are no Groups.
 Supply `OpcUaEntityRevision` timestamps in UTC at 100-nanosecond precision.
 The layout rejects values at or before 1601-01-01T00:00:00Z, `DateTime.MaxValue`
