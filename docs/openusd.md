@@ -314,12 +314,32 @@ Whole-Group deletion has no remaining graph to inspect.
 
 Schema Plugin Groups reject RootLayer artifacts, enforce the manifest/generated
 schema role/format pairs, and compare bounded local `Plugins[0].Name` with the
-Group's name and symbolic ID. Producer digest syntax and algorithm are checked;
+Group's name and symbolic ID. A manifest alone can be stored while a Group
+is being populated. Do not register an incomplete Group. Pass both captured
+default Versions to `OpenUsdDeclaredClosure.PrepareSchemaPlugin` with the
+resolved Group and a native format validator. It requires the exact manifest
+and generated schema roles and identifiers, checks both digests when present
+and verifies the codeless declaration. The host owns native registration.
+
+Producer digest syntax and algorithm are checked;
 local digest declarations are verified against exact stored Document bytes.
 Unverified delegated digests and delegated plugin manifests whose required
 identity cannot be inspected are rejected without fetching the remote URI.
 Ordinary delegated artifacts without a digest remain subject to the existing
 explicit Document-reference policy.
+
+A package digest covers the archive. A separately published member digest
+covers the extracted bytes. Use `OpenUsdPackageMembers.VerifyPublicationAsync`
+before publishing both forms. The check rejects different bytes even if each
+document matches its own declared digest. For delegated artifacts, supply
+the independently authorized bytes retrieved from the selected URL.
+
+Digests do not establish authorship. This library does not require a
+signature by default. Deployments requiring provenance can set
+`DescriptorOpenUsdContainer.VerifyProvenance` before composing a Descriptor
+asset. Verify each exact Version against an independently trusted publisher
+and its out-of-band signature. Reject missing evidence. A single rejection
+prevents composition of the entire closure.
 
 When no media type is supplied or retained, local `USDZ/1.0` creations use
 `model/vnd.usdz+zip`. Local `OpenUSD/1.0` writes use `model/vnd.usda` for

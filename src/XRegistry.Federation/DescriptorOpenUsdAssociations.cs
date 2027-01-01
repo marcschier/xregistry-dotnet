@@ -34,6 +34,9 @@ public sealed record DescriptorOpenUsdContainer(IFederationReadSource Source, st
 {
     /// <summary>Gets the authorized delegated reader, if the selected source declares external documents.</summary>
     public OpenUsdExternalArtifactReader? ResolveExternal { get; init; }
+    /// <summary>Optional independent publisher check for every acquired Version. When supplied,
+    /// each artifact must pass before composition. A document digest alone is not provenance.</summary>
+    public Func<OpenUsdAcquiredArtifact, CancellationToken, ValueTask<bool>>? VerifyProvenance { get; init; }
 }
 
 /// <summary>Composes a stage from a matched Descriptor asset and verified declared closure.</summary>
@@ -91,6 +94,23 @@ public static class DescriptorOpenUsdAssociations
                 "The Descriptor asset disagrees with the captured OpenUSD root bytes, base, or media type.");
         }
         cancellationToken.ThrowIfCancellationRequested();
+        if (container.VerifyProvenance is { } verify)
+        {
+            foreach (var artifact in closure)
+            {
+                budget.ChargeWork(artifact.Document.Length + 1);
+                var pending = verify(artifact, cancellationToken);
+                var accepted = pending.IsCompletedSuccessfully ? pending.Result :
+                    await pending.AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!accepted)
+                {
+                    throw new FederationException(FederationErrorCode.PolicyDenied,
+                        "An OpenUSD artifact failed the configured publisher policy.");
+                }
+            }
+            OpenUsdDeclaredClosure.RecheckRetainedArtifactPolicies(container.Source, closure, budget, cancellationToken);
+        }
         var stage = await composeStage(asset, closure, cancellationToken).ConfigureAwait(false);
         return await ResolveStageAsync(data, entry, stage, budget, cancellationToken,
             () => OpenUsdDeclaredClosure.RecheckRetainedArtifactPolicies(container.Source, closure, budget, cancellationToken))

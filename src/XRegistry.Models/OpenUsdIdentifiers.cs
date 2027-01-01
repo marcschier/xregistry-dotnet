@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace XRegistry.Models;
 
@@ -135,6 +136,31 @@ public static class OpenUsdIdentifiers
         "GeneratedSchema" => "USD-GeneratedSchema/1.0",
         _ => null
     };
+
+    internal static string? CodelessPluginName(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) { return null; }
+        var declaration = root;
+        if (root.TryGetProperty("Plugins", out var plugins))
+        {
+            if (plugins.ValueKind != JsonValueKind.Array || plugins.GetArrayLength() != 1 ||
+                root.TryGetProperty("Includes", out var includes) &&
+                    (includes.ValueKind != JsonValueKind.Array || includes.GetArrayLength() != 0))
+            {
+                return null;
+            }
+            declaration = plugins[0];
+        }
+        if (declaration.ValueKind != JsonValueKind.Object ||
+            declaration.TryGetProperty("Plugins", out _) || declaration.TryGetProperty("Includes", out _) ||
+            declaration.TryGetProperty("Type", out var type) &&
+                (type.ValueKind != JsonValueKind.String || !type.ValueEquals("resource")) ||
+            !declaration.TryGetProperty("Name", out var name) || name.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+        return name.GetString() is { Length: > 0 } value ? value : null;
+    }
 
     internal static RegistryPath? ParseVersionReference(string identifier)
     {

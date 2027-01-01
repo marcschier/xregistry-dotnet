@@ -90724,11 +90724,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Local digest declarations are verified; delegated declarations are refused by the host without acquired bytes. Consumer checks selected bytes. No producer comparison between a separately published member and its extracted package bytes located. Open check: Verify a dual publication with distinct package and member digests and an inconsistent extracted member; document delegated publication constraints."
+        "note": "Publisher preflight verifies each selected Version against its own declared digest, extracts the named USDZ entry and compares its exact bytes with the separately published document. A package digest substituted for a member digest or inconsistent bytes with individually valid digests fail. Delegated reads require separate authorization and integrity verification."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpenUsdDeclaredClosureTests.DelegatedAcquisitionRequiresExplicitPolicyAndChecksTheCapturedReferenceAndIntegrity",
+          "OpenUsdDeclaredClosureTests.DualPublicationChecksEachDigestAndTheActualExtractedMember",
+          "OpenUsdHostIntegrationTests.PublishedDigestDeclarationsMustMatchTheStoredDocument"
+        ],
         "nativeEvidence": []
       }
     },
@@ -90874,11 +90878,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): The recommended pair is exercised, but the host requires a manifest, not a generated schema. No two-document registration consumer located. Open check: Document support for incomplete plugin Groups and prove registration requires both documents."
+        "note": "The Server permits staged manifest-only publication. Registration admission requires the selected default manifest and generated schema from distinct Resources of that Group. It checks roles, formats, digests, the codeless declaration and host format validation. A missing or invalid document prevents admission; native registration belongs to the host."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpenUsdDeclaredClosureTests.RegistrationRequiresBothDefaultDocumentsFromTheSelectedPlugin",
+          "OpenUsdHostIntegrationTests.AValidPluginRetainsExactManifestIdentityAndBothArtifactRoles",
+          "OpenUsdHostIntegrationTests.ManifestOnlyPluginCanBeStagedBeforeAddingItsGeneratedSchema"
+        ],
         "nativeEvidence": []
       }
     },
@@ -92069,11 +92077,13 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Digest checks establish byte agreement only. No out-of-band author signature evidence identified. Open check: State whether provenance is required and, if so, document independent signature verification."
+        "note": "Provenance is opt-in and independent of integrity. A configured host verifies out-of-band signatures for the root and each captured dependency before composition. A dependency with a valid digest and a signature from another publisher rejects the entire composition."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpenUsdDeclaredClosureTests.ComposesOnlyWhenTheDescriptorRootMatchesTheVerifiedContainer"
+        ],
         "nativeEvidence": []
       }
     },

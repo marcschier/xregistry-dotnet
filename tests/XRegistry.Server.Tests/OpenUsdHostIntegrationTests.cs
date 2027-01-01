@@ -798,6 +798,23 @@ public class OpenUsdHostIntegrationTests
     }
 
     [Test]
+    public async Task ManifestOnlyPluginCanBeStagedBeforeAddingItsGeneratedSchema()
+    {
+        var engine = CreateOpenUsd();
+        const string group = "/usdschemaplugingroups/Vendor";
+        var plugin = Plugin();
+        var artifacts = plugin["usdassets"]!.AsObject();
+        var schema = artifacts["generatedSchema.usda"]!.ToJsonString();
+        artifacts.Remove("generatedSchema.usda");
+        await Send(engine, RegistryAction.Replace, group, plugin.ToJsonString());
+        var staged = await Send(engine, RegistryAction.Read, group);
+        await Assert.That(staged.Metadata!.RootElement.GetProperty("usdassetscount").GetInt32()).IsEqualTo(1);
+        await Send(engine, RegistryAction.Replace, group + "/usdassets/generatedSchema.usda$details", schema);
+        var completed = await Send(engine, RegistryAction.Read, group);
+        await Assert.That(completed.Metadata!.RootElement.GetProperty("usdassetscount").GetInt32()).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task AValidPluginRetainsExactManifestIdentityAndBothArtifactRoles()
     {
         var engine = CreateOpenUsd();

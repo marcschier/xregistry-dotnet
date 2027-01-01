@@ -357,6 +357,80 @@ public sealed class OpenUsdDeclaredClosureTests
     }
 
     [Test]
+    [Arguments("valid")]
+    [Arguments("package-digest")]
+    [Arguments("member-digest")]
+    [Arguments("different-bytes")]
+    public async Task DualPublicationChecksEachDigestAndTheActualExtractedMember(string scenario)
+    {
+        var package = Package(("tex/a.png", [1, 2, 3]));
+        using var archive = package.Document.OpenRead();
+        var outer = Hex(SHA256.HashData(archive));
+        byte[] published = scenario == "different-bytes" ? [1, 2, 4] : [1, 2, 3];
+        var inner = Hex(SHA256.HashData(published));
+        package = package with { Version = package.Version with { Digest = scenario == "package-digest" ? inner : outer } };
+        var member = new OpenUsdAcquiredArtifact(Version("pkg.usdz[tex/a.png]", "image", "Texture") with
+        {
+            Digest = scenario == "member-digest" ? outer : inner
+        }, new FederationDocument(published));
+        if (scenario == "valid")
+        {
+            await OpenUsdPackageMembers.VerifyPublicationAsync(package, member);
+            var resolved = await OpenUsdDeclaredClosure.ResolveAssetAsync(member.Version.AssetIdentifier, [member, package]);
+            await Assert.That(resolved.Source.Version.Digest).IsEqualTo(outer);
+            using var extracted = resolved.Document.OpenRead();
+            await Assert.That(Hex(SHA256.HashData(extracted))).IsEqualTo(inner);
+            return;
+        }
+        var failure = await Assert.That(async () => await OpenUsdPackageMembers.VerifyPublicationAsync(package, member))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+    }
+
+    [Test]
+    [Arguments("valid")]
+    [Arguments("missing")]
+    [Arguments("group")]
+    [Arguments("manifest")]
+    [Arguments("format")]
+    [Arguments("native")]
+    public async Task RegistrationRequiresBothDefaultDocumentsFromTheSelectedPlugin(string scenario)
+    {
+        var group = await OpenUsdGroupResolution.ResolveAsync("Vendor", OpenUsdGroupKind.SchemaPlugin,
+            (_, _, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                """{"usdschemaplugingroupid":"Vendor","name":"Vendor"}"""u8.ToArray()), new(128, 512));
+        const string prefix = "/usdschemaplugingroups/Vendor/usdassets/";
+        var manifest = new OpenUsdAcquiredArtifact(new("plugInfo.json", prefix + "plugInfo.json/versions/1",
+            "SchemaPlugin", []) { Format = "USD-PlugInfo/1.0" },
+            new FederationDocument(scenario == "manifest" ? """{"Name":"Other"}"""u8 :
+                """{"Plugins":[{"Name":"Vendor","Type":"resource"}]}"""u8));
+        var schema = new OpenUsdAcquiredArtifact(new("generatedSchema.usda",
+            (scenario == "group" ? "/usdschemaplugingroups/Other/usdassets/" : prefix) + "generatedSchema.usda/versions/2",
+            "GeneratedSchema", []) { Format = scenario == "format" ? "OpenUSD/1.0" : "USD-GeneratedSchema/1.0" },
+            new FederationDocument("#usda 1.0\n"u8));
+        var checkedKinds = new List<string>();
+        OpenUsdSchemaPlugin Prepare() => OpenUsdDeclaredClosure.PrepareSchemaPlugin(group,
+            scenario == "missing" ? [manifest] : [schema, manifest], artifact =>
+            {
+                checkedKinds.Add(artifact.Version.AssetKind);
+                return scenario != "native" || artifact.Version.AssetKind != "GeneratedSchema";
+            });
+        if (scenario == "valid")
+        {
+            var pair = Prepare();
+            await Assert.That(pair.Manifest).IsEqualTo(manifest);
+            await Assert.That(pair.GeneratedSchema).IsEqualTo(schema);
+        }
+        else
+        {
+            var error = await Assert.That(Prepare).Throws<FederationException>();
+            await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(string.Join(',', checkedKinds)).IsEqualTo(scenario is "valid" or "native"
+            ? "SchemaPlugin,GeneratedSchema" : "");
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ResolvesAnExactMemberFromItsPackageUnlessThePackageIsAbsent(bool hasPackage)
@@ -647,10 +721,12 @@ public sealed class OpenUsdDeclaredClosureTests
     [Arguments("base")]
     [Arguments("media-match")]
     [Arguments("media-conflict")]
+    [Arguments("trusted")]
+    [Arguments("untrusted-child")]
     public async Task ComposesOnlyWhenTheDescriptorRootMatchesTheVerifiedContainer(string scenario)
     {
         var useDefault = scenario is "default-matched" or "default-missing";
-        var matched = scenario is "matched" or "default-matched" or "media-match";
+        var matched = scenario is "matched" or "default-matched" or "media-match" or "trusted";
         var source = new OpenUsdSource(false, rootBase: "https://assets.example/container/root.usda",
             defaultVersion: scenario == "default-matched" ? "3" : null,
             rootContentType: scenario.StartsWith("media-", StringComparison.Ordinal) ? "model/vnd.usda" : null);
@@ -661,6 +737,21 @@ public sealed class OpenUsdDeclaredClosureTests
             """);
         var stage = new RootStage();
         var composed = 0;
+        using var publisher = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var checkedVersions = new List<string>();
+        var signatures = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            [OpenUsdSource.Root] = publisher.SignData("root"u8.ToArray(), HashAlgorithmName.SHA256),
+            [OpenUsdSource.Child] = (scenario == "untrusted-child" ? other : publisher)
+                .SignData("child"u8.ToArray(), HashAlgorithmName.SHA256)
+        };
+        ValueTask<bool> Verify(OpenUsdAcquiredArtifact artifact, CancellationToken token)
+        {
+            checkedVersions.Add(artifact.Version.VersionXid);
+            using var stream = artifact.Document.OpenRead();
+            return ValueTask.FromResult(publisher.VerifyData(stream, signatures[artifact.Version.VersionXid], HashAlgorithmName.SHA256));
+        }
         ValueTask<DescriptorOpenUsdAssociationResult> Resolve() => DescriptorOpenUsdAssociations.ResolveFromContainerAsync(
             descriptor, RegistryJson.Parse("{}"),
             (_, _) => ValueTask.FromResult<FederationDocument?>(new FederationDocument(scenario == "bytes" ? "bad!"u8 :
@@ -672,7 +763,10 @@ public sealed class OpenUsdDeclaredClosureTests
                     _ => null
                 },
                 documentBase: scenario == "base" ? "https://assets.example/other/root.usda" : null)),
-            new(source, "root.usda", [useDefault ? OpenUsdSource.RootResource : OpenUsdSource.Root, OpenUsdSource.Child]),
+            new(source, "root.usda", [useDefault ? OpenUsdSource.RootResource : OpenUsdSource.Root, OpenUsdSource.Child])
+            {
+                VerifyProvenance = scenario is "trusted" or "untrusted-child" ? Verify : null
+            },
             async (root, closure, _) =>
             {
                 composed++;
@@ -691,8 +785,16 @@ public sealed class OpenUsdDeclaredClosureTests
         else
         {
             var failure = await Assert.That(async () => await Resolve()).Throws<FederationException>();
-            await Assert.That(failure!.Code).IsEqualTo(scenario == "default-missing"
-                ? FederationErrorCode.InvalidPackage : FederationErrorCode.IntegrityError);
+            await Assert.That(failure!.Code).IsEqualTo(scenario switch
+            {
+                "default-missing" => FederationErrorCode.InvalidPackage,
+                "untrusted-child" => FederationErrorCode.PolicyDenied,
+                _ => FederationErrorCode.IntegrityError
+            });
+        }
+        if (scenario is "trusted" or "untrusted-child")
+        {
+            await Assert.That(checkedVersions.SequenceEqual([OpenUsdSource.Root, OpenUsdSource.Child])).IsTrue();
         }
         await Assert.That(composed).IsEqualTo(matched ? 1 : 0);
     }

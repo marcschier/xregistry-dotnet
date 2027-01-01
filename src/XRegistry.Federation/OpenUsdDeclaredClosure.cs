@@ -37,6 +37,9 @@ public delegate ValueTask<FederationDocument?> OpenUsdExternalArtifactReader(str
 /// <summary>The selected Version and its owned bytes, checked against any declared digest.</summary>
 public sealed record OpenUsdAcquiredArtifact(OpenUsdArtifactVersion Version, FederationDocument Document);
 
+/// <summary>A checked codeless plugin pair. Registration remains the native host's responsibility.</summary>
+public sealed record OpenUsdSchemaPlugin(OpenUsdAcquiredArtifact Manifest, OpenUsdAcquiredArtifact GeneratedSchema);
+
 /// <summary>Bytes resolved from an acquired closure, and the Version from which they came.</summary>
 /// <param name="AssetIdentifier">The normalized identifier the caller requested.</param>
 /// <param name="Source">The exact artifact supplying the bytes, which may be the containing package.</param>
@@ -48,6 +51,62 @@ public sealed record OpenUsdResolvedClosureAsset(string AssetIdentifier, OpenUsd
 public static class OpenUsdDeclaredClosure
 {
     private const string OpenUsdModelUri = OpenUsdIdentifiers.ModelUri;
+
+    /// <summary>Admits the complete default pair from a single authorized Schema Plugin Group for registration.</summary>
+    /// <remarks>The caller supplies the captured default Versions and a native format validator.
+    /// No plugin code is loaded and no include is followed.</remarks>
+    public static OpenUsdSchemaPlugin PrepareSchemaPlugin(OpenUsdGroupResolution group,
+        IReadOnlyList<OpenUsdAcquiredArtifact> defaults, Func<OpenUsdAcquiredArtifact, bool> validateFormat,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        ArgumentNullException.ThrowIfNull(defaults);
+        ArgumentNullException.ThrowIfNull(validateFormat);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (group.Kind != OpenUsdGroupKind.SchemaPlugin || defaults.Count != 2)
+        {
+            throw FederationJson.Invalid("Registration requires one manifest and one generated schema.");
+        }
+        budget ??= new();
+        var manifest = defaults[0];
+        var schema = defaults[1];
+        if (schema.Version.AssetKind == "SchemaPlugin") { (manifest, schema) = (schema, manifest); }
+        var manifestId = Check(manifest, "SchemaPlugin", "plugInfo.json");
+        var schemaId = Check(schema, "GeneratedSchema", "generatedSchema.usda");
+        if (string.Equals(manifestId, schemaId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw FederationJson.Invalid("Schema plugin documents require distinct Resources.");
+        }
+        budget.CheckResultBytes(manifest.Document.Length + schema.Document.Length);
+        var json = FederationJson.ParseSpan(manifest.Document.ExactBytes, budget, cancellationToken);
+        if (OpenUsdIdentifiers.CodelessPluginName(json) != group.Name)
+        {
+            throw FederationJson.Invalid("The codeless manifest must declare the selected plugin name.");
+        }
+        foreach (var artifact in new[] { manifest, schema })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var valid = validateFormat(artifact);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!valid) { throw FederationJson.Invalid("A schema plugin document failed native validation."); }
+        }
+        return new(manifest, schema);
+
+        string Check(OpenUsdAcquiredArtifact artifact, string kind, string identifier)
+        {
+            budget.ChargeObject();
+            budget.ChargeWork(artifact.Version.VersionXid.Length + 1L);
+            var path = RegistryPath.Parse(artifact.Version.VersionXid);
+            if (path.Kind != RegistryPathKind.Version || path.HasView || path.GroupType != "usdschemaplugingroups" ||
+                path.GroupId!.Value != group.GroupId || path.ResourceType != "usdassets" ||
+                artifact.Version.AssetKind != kind || artifact.Version.AssetIdentifier != identifier)
+            {
+                throw FederationJson.Invalid("A schema plugin artifact has the wrong Group, identifier or role.");
+            }
+            ChargeAndVerifySuppliedArtifact(artifact, budget, cancellationToken);
+            return path.ResourceId!.Value;
+        }
+    }
 
     /// <summary>Resolves an identifier from acquired bytes without re-reading any Version or URL.</summary>
     /// <remarks>The outer package takes precedence. Only its absence permits an individually published

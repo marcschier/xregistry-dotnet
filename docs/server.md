@@ -240,8 +240,13 @@ Nested selectors such as
 intermediate package checked under the same budget. The reader does not
 validate the embedded content against its named format or compose a stage.
 `OpenUsdDeclaredClosure.ResolveAssetAsync` resolves from acquired bytes
-only. It prefers an exact published artifact, otherwise reads the member
-from its acquired package and reports which Version supplied the bytes.
+only. For a member selector it checks the acquired outer package first.
+Only confirmed absence of that package allows a separately published
+member to supply the bytes. A bad package or missing entry is not absence.
+Before publishing both forms, call `OpenUsdPackageMembers.VerifyPublicationAsync`
+with the exact package and member Versions. It checks each document's own
+digest and compares the member bytes with the extracted entry. It does
+not fetch delegated bytes or automatically inspect every stored package.
 Asset and member lookup reject invalid identifiers or identifiers over the
 UTF-8 byte limit before charging any payload bytes.
 `AcquireFromSourceAsync` reads the dependency and digest metadata from

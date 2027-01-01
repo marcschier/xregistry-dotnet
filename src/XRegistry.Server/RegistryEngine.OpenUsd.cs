@@ -409,24 +409,7 @@ public sealed partial class RegistryEngine
             {
                 throw OpenUsdError(version.Key, "format", exception.Diagnostic.Message);
             }
-            var root = document.RootElement;
-            var declaration = root;
-            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("Plugins", out var plugins))
-            {
-                if (plugins.ValueKind != JsonValueKind.Array || plugins.GetArrayLength() != 1 ||
-                    root.TryGetProperty("Includes", out var includes) &&
-                        (includes.ValueKind != JsonValueKind.Array || includes.GetArrayLength() != 0))
-                {
-                    throw OpenUsdError(version.Key, "format", "The manifest must declare one plugin without external includes.");
-                }
-                declaration = plugins[0];
-            }
-            if (declaration.ValueKind != JsonValueKind.Object ||
-                declaration.TryGetProperty("Plugins", out _) || declaration.TryGetProperty("Includes", out _) ||
-                declaration.TryGetProperty("Type", out var type) &&
-                    (type.ValueKind != JsonValueKind.String || !type.ValueEquals("resource")) ||
-                !declaration.TryGetProperty("Name", out var name) || name.ValueKind != JsonValueKind.String ||
-                name.GetString() != OpenUsdText(group, "name"))
+            if (OpenUsdIdentifiers.CodelessPluginName(document.RootElement) != OpenUsdText(group, "name"))
             {
                 throw OpenUsdError(version.Key, "name", "A single codeless plugin must declare the Group's exact name.");
             }
