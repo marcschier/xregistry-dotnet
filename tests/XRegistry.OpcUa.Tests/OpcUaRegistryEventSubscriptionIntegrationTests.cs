@@ -387,6 +387,117 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CapabilityCloseCommitsOnlyCompleteAuthorizedReplacementsAndRefreshesBothViews(bool loseReceipt)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "deployer")], "test"));
+        var context = new RegistryOperationContext(caller);
+        var store = new OpcUaDeploymentMethodHandlerTests.ReceiptLossPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "catalog",
+            PublicRoot = new("https://registry.example.test"),
+            Model = RegistryModel.Compile(RegistryJson.Parse("{}")),
+            AllowCapabilityUpdates = true
+        }, store, new PermitAllPolicy());
+        var path = RegistryPath.Parse("/capabilities");
+        async Task<RegistryJson> Current() => (await engine.ExecuteAsync(new(RegistryAction.Read, path), context, token)).Metadata!;
+        var initial = await Current();
+        var password = RandomNumberGenerator.GetBytes(24);
+        var writer = new OpcUaCapabilitiesWriter(engine, identity => identity.DisplayName == "deployer" ? caller : null);
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true,
+            deployment: new(null, password, RandomNumberGenerator.GetBytes(24), new(false),
+                Capabilities: (initial, writer)));
+        var client = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var adapter = connection.Adapter;
+        var root = new NodeId("WritableLayout", server.GroupType.NamespaceIndex);
+        var file = new NodeId("WritableLayout#Capabilities", root.NamespaceIndex);
+        var ns = (ushort)(await adapter.ReadNamespaceArrayAsync(token)).GetIndex(CompanionNamespaceUri);
+        var type = new NodeId("CapabilitiesSnapshotDataType", ns);
+        async Task<bool> Pagination()
+        {
+            var observation = await connection.Reader.ReadCapabilityAsync(root, "pagination", type, value =>
+            {
+                var messages = ServiceMessageContext.CreateEmpty(DefaultTelemetry.Create(static _ => { }));
+                if (!value.TryGetAsBinary(out var bytes, messages)) { throw new InvalidOperationException(); }
+                return RegistryJson.Parse(bytes.ToArray());
+            }, token);
+            await Assert.That(observation.FromSnapshot).IsTrue();
+            return observation.Value!.Value.GetBoolean();
+        }
+        async Task ExpectStatus(Func<Task> call, StatusCode expected)
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(call);
+            await Assert.That(((ServiceResultException)failure!.InnerException!).StatusCode).IsEqualTo(expected);
+        }
+        using var before = await store.ReadSnapshotAsync(token);
+        await Assert.That(await adapter.CanWriteAsync(file, OpcUaWriteOperation.Capabilities,
+            initial.RootElement, connection.VerifiedSessionId, token)).IsTrue();
+        var abandoned = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
+        await using (abandoned.Application)
+        await using (abandoned.Connection)
+        {
+            var other = abandoned.Connection.Adapter;
+            var incomplete = await other.OpenAsync(file, 6, token);
+            await other.WriteAsync(file, incomplete, """{"pagination":true}"""u8.ToArray(), token);
+        }
+        var read = await adapter.OpenAsync(file, 1, token);
+        await ExpectStatus(async () => { await adapter.OpenAsync(file, 6, token); }, StatusCodes.BadNotWritable);
+        await adapter.CloseAsync(file, read, token);
+        var interrupted = await adapter.OpenAsync(file, 6, token);
+        await adapter.WriteAsync(file, interrupted, """{"pagination":true}"""u8.ToArray(), token);
+        server.SetMetadataView(null);
+        await ExpectStatus(async () => await adapter.WriteAsync(file, interrupted, [32], token), StatusCodes.BadUserAccessDenied);
+        server.SetMetadataView("full");
+        await ExpectStatus(async () => await adapter.CloseAsync(file, interrupted, token), StatusCodes.BadInvalidState);
+        var handle = await adapter.OpenAsync(file, 6, token);
+        await adapter.WriteAsync(file, handle, """{"pagination":"""u8.ToArray(), token);
+        await ExpectStatus(async () => { await adapter.OpenAsync(file, 1, token); }, StatusCodes.BadNotReadable);
+        await ExpectStatus(async () => { await adapter.OpenAsync(file, 6, token); }, StatusCodes.BadNotWritable);
+        await adapter.WriteAsync(file, handle, "true}"u8.ToArray(), token);
+        await Assert.That(await Pagination()).IsFalse();
+        await Assert.That((await Current()).RootElement.GetProperty("pagination").GetBoolean()).IsFalse();
+        server.SetMetadataView("changed");
+        await ExpectStatus(async () => await adapter.CloseAsync(file, handle, token), StatusCodes.BadUserAccessDenied);
+        server.SetMetadataView("full");
+        var transfer = new OpcUaRegistryWriter(connection.Reader);
+        foreach (var json in new[] { "{", """{"unknown":true}""", """{"pagination":"true"}""" })
+        {
+            await ExpectStatus(async () => await transfer.ReplaceFileDocumentAsync(file, Encoding.UTF8.GetBytes(json),
+                cancellationToken: token), StatusCodes.BadInvalidArgument);
+        }
+        using var rejected = await store.ReadSnapshotAsync(token);
+        await Assert.That(rejected.Generation).IsEqualTo(before.Generation);
+        await Assert.That(await Pagination()).IsFalse();
+        if (loseReceipt)
+        {
+            store.LoseNextReceipt = true;
+            await Assert.ThrowsAsync<FederationException>(async () => await transfer.ReplaceFileDocumentAsync(
+                file, """{"pagination":true}"""u8.ToArray(), cancellationToken: token));
+            await Assert.That((await Current()).RootElement.GetProperty("pagination").GetBoolean()).IsTrue();
+            await ExpectStatus(async () => { await adapter.OpenAsync(file, 1, token); }, StatusCodes.BadNoData);
+            await ExpectStatus(async () => { await adapter.OpenAsync(file, 6, token); }, StatusCodes.BadNoData);
+            var unavailable = await adapter.ReadCapabilitiesSnapshotAsync(
+                new NodeId("WritableLayout#CapabilitiesSnapshot", root.NamespaceIndex), type, token);
+            await Assert.That(unavailable.HasValue).IsFalse();
+            return;
+        }
+        await transfer.ReplaceFileDocumentAsync(file, """{"pagination":true}"""u8.ToArray(), cancellationToken: token);
+        using var after = await store.ReadSnapshotAsync(token);
+        await Assert.That(after.Generation).IsEqualTo(before.Generation + 1);
+        await Assert.That(await Pagination()).IsTrue();
+        using var raw = await connection.Reader.ReadCapabilitiesAsync(root, token);
+        await Assert.That(raw.RootElement.GetRawText()).IsEqualTo((await Current()).RootElement.GetRawText());
+        await Assert.That(raw.RootElement.GetProperty("flags").EnumerateArray().Single().GetString()).IsEqualTo("limit");
+        await ExpectStatus(async () => { await adapter.OpenAsync(file, 6, token); }, StatusCodes.BadNotWritable);
+    }
+
+    [Test]
     public async Task EmptySnapshotExposesEffectiveModelAndEnabledCapabilitiesWithCompleteFileServices()
     {
         await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
@@ -3998,7 +4109,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     private sealed record DeploymentFixture(OpcUaDeploymentMethodHandler? Handler, byte[] Password, byte[] OtherPassword,
-        DeploymentCommitReplyGate CommitReply, OpcUaEntityMethodHandler? Entities = null, OpcUaMetadataWriter? Metadata = null);
+        DeploymentCommitReplyGate CommitReply, OpcUaEntityMethodHandler? Entities = null, OpcUaMetadataWriter? Metadata = null,
+        (RegistryJson Initial, OpcUaCapabilitiesWriter Writer)? Capabilities = null);
 
     private sealed class DeploymentCommitReplyGate(bool holdReply)
     {
@@ -5474,6 +5586,18 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 snapshotType.AddReference(ReferenceTypeIds.HasEncoding, false, encoding.NodeId);
                 AddPredefinedNode(SystemContext, snapshotType);
                 AddPredefinedNode(SystemContext, encoding);
+                if (deployment?.Capabilities is { } writable)
+                {
+                    var writableLayout = new OpcUaRegistryLayout(SystemContext, RegistryModel.Compile(RegistryJson.Parse("{}")),
+                        new NodeId("WritableLayout", NamespaceIndex), RegistryId.Parse("catalog"), "1.0", revision,
+                        registryType, groupsType, resourcesType, groupType.SuperTypeId, resourceVersionsType.SuperTypeId,
+                        attributesType, writable.Initial, _ => "model", _ => MetadataView,
+                        new(snapshotType.NodeId, encoding.NodeId, 20, fields =>
+                            Encoding.UTF8.GetBytes("""{"pagination":""" + fields["pagination"].GetRawText() + "}")),
+                        writable.Writer);
+                    _layouts.Add(writableLayout);
+                    AddPredefinedNode(SystemContext, writableLayout.Root);
+                }
                 foreach (var key in new[] { "SnapshotLayout", "OversizeLayout", "UnavailableLayout" })
                 {
                     var capabilities = RegistryJson.Parse("""{"pagination":false,"federation":{"resolution":"producer"}}""");

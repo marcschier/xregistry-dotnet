@@ -1417,8 +1417,8 @@ the host's xRegistry namespace. Register their domain subtypes in the
 Server's type table before building the layout. `AddGroup` and
 `AddDocumentResource` reject abstract, unrelated and unregistered Group
 and Versions types before attaching the entry.
-The root exposes the effective `Model` and enabled `Capabilities`
-as read-only files even when there are no Groups.
+The root exposes the effective `Model` and enabled `Capabilities` as files
+even when there are no Groups. Both are read-only by default.
 To expose `CapabilitiesSnapshot`, pass `OpcUaCapabilitiesBinding` with
 the registered companion DataType and binary encoding IDs, a body size
 limit and a host codec. The codec receives only the standard fields present
@@ -1426,8 +1426,21 @@ in the same committed capabilities as the raw file. Encode them without coercion
 The layout copies the result and checks the same access policy on each
 read. A null encoding reports `Bad_NoData`; an oversized body reports
 `Bad_EncodingLimitsExceeded` without truncation. Neither disables raw reads.
-Retain the layout while handles are open. Publish a new layout when the
-revision or its authorized representation changes.
+Retain the layout while handles are open. Publish a new layout for changes
+made outside the layout or when the authorized representation changes.
+
+To accept full capability replacements, pass an `OpcUaCapabilitiesWriter`
+for the same engine, initialized with its current enabled capabilities.
+Use a single writable layout. The host maps an authenticated, encrypted
+Session to an authorized caller. Core rechecks the write at commit.
+`Open(6)` reserves the file exclusively and stages truncation. `Write`
+only changes staged bytes. `Close` replaces `/capabilities` in one Core
+transaction. The server prepares both views from the normalized response
+before committing. A failed write invalidates the stage. Forward Session
+closure to `CloseSession` to discard abandoned writes. If the commit outcome
+is unknown, the layout disables capability reads and writes until the host
+rebuilds it from confirmed state. Refresh other Registry Properties after
+commit. This file does not accept patches or combined entity updates.
 Supply `OpcUaEntityRevision` timestamps in UTC at 100-nanosecond precision.
 The layout rejects values at or before 1601-01-01T00:00:00Z, `DateTime.MaxValue`
 and any value that cannot round-trip through the SDK's `DateTimeUtc`.

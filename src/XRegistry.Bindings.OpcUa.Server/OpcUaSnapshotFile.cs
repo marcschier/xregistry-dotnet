@@ -3,10 +3,11 @@
 
 using Opc.Ua;
 using Opc.Ua.Server;
+using XRegistry.Server;
 
 namespace XRegistry.Bindings.OpcUa.Server;
 
-/// <summary>Read-only FileType services over a single committed revision.</summary>
+/// <summary>FileType services over committed bytes, with optional exclusive capability replacement.</summary>
 internal sealed class OpcUaSnapshotFile
 {
     private sealed class Cursor(NodeId session, string view)
@@ -14,11 +15,16 @@ internal sealed class OpcUaSnapshotFile
         internal NodeId Session { get; } = session;
         internal string View { get; } = view;
         internal int Position { get; set; }
+        internal MemoryStream? Staged { get; init; }
+        internal bool Failed { get; set; }
     }
 
     private readonly Dictionary<uint, Cursor> _handles = [];
     private readonly FileState _file;
-    private readonly byte[] _bytes;
+    private byte[] _bytes;
+    private OpcUaCapabilitiesWriter? _writer;
+    private bool _committing;
+    private bool _unavailable;
     private readonly Func<ISystemContext, string?> _authorize;
     private uint _lastHandle;
 
@@ -90,6 +96,109 @@ internal sealed class OpcUaSnapshotFile
         Method(file.SetPosition, BrowseNames.SetPosition, MethodIds.FileType_SetPosition);
     }
 
+    internal void EnableReplacement(RegistryJson initial, OpcUaCapabilitiesWriter writer,
+        Func<RegistryJson, Action> prepareSnapshot, Action invalidateSnapshot)
+    {
+        _writer = writer;
+        _file.Writable!.Value = OpcUaCapabilitiesWriter.Writable(initial);
+        _file.UserWritable!.OnSimpleReadValue = (ISystemContext context, NodeState _, ref Variant value) =>
+        {
+            value = new Variant(_file.Writable.Value && writer.Caller(context) is not null &&
+                !string.IsNullOrEmpty(_authorize(context)));
+            return ServiceResult.Good;
+        };
+        _file.Write!.OnCall = Write;
+        _file.Close!.OnCall = null;
+        _file.Close.OnCallMethod2Async = async (context, _, owner, inputs, outputs, token) =>
+        {
+            outputs.Clear();
+            if (inputs.Count != 1 || !inputs[0].TryGetValue(out uint handle)) { return StatusCodes.BadInvalidArgument; }
+            Cursor cursor;
+            lock (_handles)
+            {
+                if (Find(context, owner, handle) is not { } found) { return StatusCodes.BadInvalidArgument; }
+                if (found.Staged is null) { return Close(context, _file.Close, owner, handle); }
+                cursor = found;
+                _handles.Remove(handle);
+                _committing = true;
+            }
+            using var staged = cursor.Staged;
+            try
+            {
+                if (cursor.Failed) { return StatusCodes.BadInvalidState; }
+                if (cursor.View != _authorize(context) || writer.Caller(context) is not { } caller)
+                {
+                    return StatusCodes.BadUserAccessDenied;
+                }
+                return await writer.CommitAsync(caller, staged.GetBuffer().AsMemory(0, (int)staged.Length),
+                    Prepare, token).ConfigureAwait(false);
+            }
+            catch (RegistryCommitOutcomeUnknownException)
+            {
+                lock (_handles)
+                {
+                    _unavailable = true;
+                    _file.Writable.Value = false;
+                    invalidateSnapshot();
+                }
+                throw;
+            }
+            finally
+            {
+                lock (_handles)
+                {
+                    _committing = false;
+                    PublishCount(context);
+                }
+            }
+
+            Action Prepare(RegistryJson metadata)
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(metadata.RootElement.GetRawText());
+                var writable = OpcUaCapabilitiesWriter.Writable(metadata);
+                var publish = prepareSnapshot(metadata);
+                return () =>
+                {
+                    lock (_handles)
+                    {
+                        _bytes = bytes;
+                        _file.Size!.Value = (ulong)bytes.Length;
+                        _file.Writable.Value = writable;
+                        publish();
+                        _file.Size.ClearChangeMasks(context, false);
+                        _file.Writable.ClearChangeMasks(context, false);
+                    }
+                };
+            }
+        };
+    }
+
+    private ServiceResult Write(ISystemContext context, MethodState method, NodeId owner, uint handle, ByteString data)
+    {
+        var view = _authorize(context);
+        var caller = _writer!.Caller(context);
+        lock (_handles)
+        {
+            if (Find(context, owner, handle) is not { } cursor) { return StatusCodes.BadInvalidArgument; }
+            if (cursor.Staged is not { } staged) { return StatusCodes.BadNotWritable; }
+            if (cursor.Failed) { return StatusCodes.BadInvalidState; }
+            if (caller is null || cursor.View != view)
+            {
+                cursor.Failed = true;
+                return StatusCodes.BadUserAccessDenied;
+            }
+            if (data.Length > _writer.MaxBytes - cursor.Position)
+            {
+                cursor.Failed = true;
+                return StatusCodes.BadEncodingLimitsExceeded;
+            }
+            staged.Position = cursor.Position;
+            staged.Write(data.Span);
+            cursor.Position = (int)staged.Position;
+            return ServiceResult.Good;
+        }
+    }
+
     /// <summary>Release abandoned handles from the host's Session close notification.</summary>
     public void CloseSession(ISystemContext context, NodeId sessionId)
     {
@@ -98,7 +207,11 @@ internal sealed class OpcUaSnapshotFile
         {
             foreach (var pair in _handles)
             {
-                if (pair.Value.Session == sessionId) { _handles.Remove(pair.Key); }
+                if (pair.Value.Session == sessionId)
+                {
+                    pair.Value.Staged?.Dispose();
+                    _handles.Remove(pair.Key);
+                }
             }
             PublishCount(context);
         }
@@ -106,7 +219,7 @@ internal sealed class OpcUaSnapshotFile
 
     private void PublishCount(ISystemContext context)
     {
-        _file.OpenCount!.Value = (ushort)_handles.Count;
+        _file.OpenCount!.Value = (ushort)(_handles.Count + (_committing ? 1 : 0));
         _file.OpenCount.ClearChangeMasks(context, false);
     }
 
@@ -114,19 +227,32 @@ internal sealed class OpcUaSnapshotFile
     {
         handle = 0;
         if (owner != _file.NodeId) { return StatusCodes.BadMethodInvalid; }
-        if (mode != 1) { return StatusCodes.BadNotWritable; }
+        var writing = mode == 6 && _writer is not null;
+        if (mode != 1 && !writing) { return StatusCodes.BadNotWritable; }
         if (context is not ServerSystemContext { OperationContext: { Session: not null } operation } ||
             operation.SessionId.IsNull) { return StatusCodes.BadSessionIdInvalid; }
         var view = _authorize(context);
-        if (string.IsNullOrEmpty(view)) { return StatusCodes.BadUserAccessDenied; }
+        if (string.IsNullOrEmpty(view) || writing && _writer!.Caller(context) is null)
+        {
+            return StatusCodes.BadUserAccessDenied;
+        }
         lock (_handles)
         {
+            if (_unavailable) { return StatusCodes.BadNoData; }
+            if (writing && (!_file.Writable!.Value || _committing || _handles.Count != 0))
+            {
+                return StatusCodes.BadNotWritable;
+            }
+            if (_committing || _handles.Count == 1 && _handles.Values.First().Staged is not null)
+            {
+                return StatusCodes.BadNotReadable;
+            }
             if (_handles.Count == ushort.MaxValue || _lastHandle == uint.MaxValue)
             {
                 return StatusCodes.BadTooManyOperations;
             }
             handle = ++_lastHandle;
-            _handles.Add(handle, new Cursor(operation.SessionId, view));
+            _handles.Add(handle, new Cursor(operation.SessionId, view) { Staged = writing ? new MemoryStream() : null });
             PublishCount(context);
             return ServiceResult.Good;
         }
@@ -159,6 +285,7 @@ internal sealed class OpcUaSnapshotFile
         {
             var cursor = Find(context, owner, handle);
             if (cursor is null) { return StatusCodes.BadInvalidArgument; }
+            if (cursor.Staged is not null) { return StatusCodes.BadNotReadable; }
             if (cursor.View != view) { return StatusCodes.BadUserAccessDenied; }
             var count = Math.Min(length, _bytes.Length - cursor.Position);
             data = ByteString.From(_bytes.AsSpan(cursor.Position, count).ToArray());
@@ -185,7 +312,7 @@ internal sealed class OpcUaSnapshotFile
         {
             var cursor = Find(context, owner, handle);
             if (cursor is null) { return StatusCodes.BadInvalidArgument; }
-            cursor.Position = (int)Math.Min(position, (ulong)_bytes.Length);
+            cursor.Position = (int)Math.Min(position, (ulong)(cursor.Staged?.Length ?? _bytes.Length));
             return ServiceResult.Good;
         }
     }

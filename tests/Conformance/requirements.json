@@ -147773,11 +147773,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Required base metadata and raw Model and Capabilities are read even with empty model. CapabilitiesInfo and Snapshot are not treated as ordinary projected attributes. Typed pairing and writable capability Server behavior are not demonstrated. Open check: Verify mandatory file children, canonical typed view, pinned revision and authorization, typed oversize failure with readable raw file, staging and pre-request settings."
+        "note": "Core uses prior permissions for capability and model-source processing. A writable Capabilities layout prepares raw and typed representations from the same normalized Core result, checks the opening view again at Close and publishes only after confirmed commit. A self-disabling replacement succeeds under prior permission and rejects the next writer. An unknown outcome disables both observations pending host reconciliation."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.CapabilityCloseCommitsOnlyCompleteAuthorizedReplacementsAndRefreshesBothViews",
+          "RegistryCapabilityTests.NewCapabilityValuesControlNestedDataButModelWritePermissionUsesPreviousState",
+          "RegistryCapabilityTests.RootWriteUsesPreviousIgnorePermissionAndNewFormatsForNestedDocuments"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148068,11 +148072,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Required base metadata and raw Model and Capabilities are read even with empty model. CapabilitiesInfo and Snapshot are not treated as ordinary projected attributes. Typed pairing and writable capability Server behavior are not demonstrated. Open check: Verify mandatory file children, canonical typed view, pinned revision and authorization, typed oversize failure with readable raw file, staging and pre-request settings."
+        "note": "The encrypted authenticated FileType path stages mode-6 writes exclusively until Close. Malformed, unknown or wrong-kind fields yield Bad_InvalidArgument. Abandoned handles, failed Writes and authorization changes do not commit. A valid complete replacement advances one generation. Combined updates use the Core root transaction rather than a file patch."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.CapabilityCloseCommitsOnlyCompleteAuthorizedReplacementsAndRefreshesBothViews",
+          "RegistryCapabilityTests.RootCapabilityAndNestedEntityChangesRollBackTogetherAndEmitOneInteraction",
+          "RegistryCapabilityTests.RootWriteAppliesCapabilitiesThenModelBeforeRootAttributesAndNewGroups"
+        ],
         "nativeEvidence": []
       }
     },

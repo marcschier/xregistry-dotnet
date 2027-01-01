@@ -27,12 +27,14 @@ public sealed record OpcUaEntityRevision(uint Epoch, DateTime CreatedAt, DateTim
 /// <summary>Builds a detached, collection-qualified AddressSpace from one effective Registry model.</summary>
 /// <remarks>Supply registered concrete subtypes of the corresponding companion types. The host binds
 /// domain Properties, access policy and optional notifiers before registering the
-/// completed subtree. Build a new layout for a new snapshot; this is not a mutation service.</remarks>
+/// completed subtree. Rebuild the layout for changes outside its optional Capabilities writer.</remarks>
 public sealed class OpcUaRegistryLayout
 {
     private readonly RegistryModel _model;
     private readonly ISystemContext _context;
     private readonly List<OpcUaSnapshotFile> _files = [];
+    private sealed record TypedCapabilities(StatusCode Status, Variant Value);
+    private volatile TypedCapabilities? _typedCapabilities;
     private readonly ushort _domain;
     private readonly ushort _companion;
     private readonly string _prefix;
@@ -51,7 +53,8 @@ public sealed class OpcUaRegistryLayout
         BaseObjectTypeState groupCollectionType, BaseObjectTypeState resourceCollectionType,
         NodeId groupBaseType, NodeId versionsBaseType, BaseObjectTypeState attributesType,
         RegistryJson enabledCapabilities, Func<ISystemContext, string?> authorizeModel,
-        Func<ISystemContext, string?> authorizeCapabilities, OpcUaCapabilitiesBinding? capabilitiesBinding = null)
+        Func<ISystemContext, string?> authorizeCapabilities, OpcUaCapabilitiesBinding? capabilitiesBinding = null,
+        OpcUaCapabilitiesWriter? capabilitiesWriter = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context;
@@ -98,11 +101,23 @@ public sealed class OpcUaRegistryLayout
         Text(Root, "RegistryId", registryId.Value);
         Text(Root, "SpecVersion", specVersion);
         Snapshot(Root, "Model", Encoding.UTF8.GetBytes(model.EffectiveModel.RootElement.GetRawText()), authorizeModel);
-        Snapshot(Root, "Capabilities", Encoding.UTF8.GetBytes(enabledCapabilities.RootElement.GetRawText()),
-            authorizeCapabilities);
+        var file = CreateFile(Root, "Capabilities");
+        var capabilities = new OpcUaSnapshotFile(context, file,
+            Encoding.UTF8.GetBytes(enabledCapabilities.RootElement.GetRawText()), authorizeCapabilities);
+        _files.Add(capabilities);
+        Root.AddChild(file);
         if (capabilitiesBinding is not null)
         {
             AddCapabilitiesSnapshot(enabledCapabilities, authorizeCapabilities, capabilitiesBinding);
+        }
+        if (capabilitiesWriter is not null)
+        {
+            capabilities.EnableReplacement(enabledCapabilities, capabilitiesWriter, metadata =>
+            {
+                if (capabilitiesBinding is null) { return static () => { }; }
+                var prepared = EncodeCapabilities(metadata, capabilitiesBinding);
+                return () => _typedCapabilities = prepared;
+            }, () => _typedCapabilities = null);
         }
         foreach (var key in model.Groups.Keys) { Folder(Root, "", key, groupFolderType); }
     }
@@ -119,15 +134,7 @@ public sealed class OpcUaRegistryLayout
             throw new ArgumentException("Supply distinct companion DataType and encoding identifiers, a positive limit and a codec.",
                 nameof(binding));
         }
-        var fields = capabilities.RootElement.EnumerateObject()
-            .Where(property => FederationCapabilities.IsStandardField(property.Name))
-            .ToDictionary(property => property.Name, property => property.Value, StringComparer.Ordinal);
-        var encoded = binding.Encode(fields);
-        var status = encoded is null ? StatusCodes.BadNoData :
-            encoded.Value.Length > binding.MaxBodyBytes ? StatusCodes.BadEncodingLimitsExceeded : StatusCodes.Good;
-        var snapshot = encoded is { } bytes && status == StatusCodes.Good
-            ? Variant.From(new ExtensionObject(new ExpandedNodeId(binding.BinaryEncoding), ByteString.From(bytes.ToArray())))
-            : default;
+        _typedCapabilities = EncodeCapabilities(capabilities, binding);
         const string name = "CapabilitiesSnapshot";
         Root.AddChild(new BaseDataVariableState(Root)
         {
@@ -145,11 +152,24 @@ public sealed class OpcUaRegistryLayout
             {
                 value = default;
                 if (string.IsNullOrEmpty(authorize(context))) { return StatusCodes.BadUserAccessDenied; }
-                if (status != StatusCodes.Good) { return new ServiceResult(status); }
-                value = snapshot;
+                var snapshot = _typedCapabilities;
+                if (snapshot is null) { return StatusCodes.BadNoData; }
+                if (snapshot.Status != StatusCodes.Good) { return new ServiceResult(snapshot.Status); }
+                value = snapshot.Value;
                 return ServiceResult.Good;
             }
         });
+    }
+
+    private static TypedCapabilities EncodeCapabilities(RegistryJson capabilities, OpcUaCapabilitiesBinding binding)
+    {
+        var fields = capabilities.RootElement.EnumerateObject()
+            .Where(property => FederationCapabilities.IsStandardField(property.Name))
+            .ToDictionary(property => property.Name, property => property.Value, StringComparer.Ordinal);
+        if (binding.Encode(fields) is not { } bytes) { return new(StatusCodes.BadNoData, default); }
+        if (bytes.Length > binding.MaxBodyBytes) { return new(StatusCodes.BadEncodingLimitsExceeded, default); }
+        return new(StatusCodes.Good, Variant.From(new ExtensionObject(new ExpandedNodeId(binding.BinaryEncoding),
+            ByteString.From(bytes.ToArray()))));
     }
 
     /// <summary>Forward Session closure to all files in this snapshot.</summary>
@@ -281,6 +301,14 @@ public sealed class OpcUaRegistryLayout
 
     private FileState Snapshot(BaseObjectState owner, string name, byte[] bytes, Func<ISystemContext, string?> authorize)
     {
+        var file = CreateFile(owner, name);
+        _files.Add(new OpcUaSnapshotFile(_context, file, bytes, authorize));
+        owner.AddChild(file);
+        return file;
+    }
+
+    private FileState CreateFile(BaseObjectState owner, string name)
+    {
         var file = new FileState(owner)
         {
             NodeId = new NodeId(owner.NodeId.IdentifierAsString + "#" + name, _domain),
@@ -290,8 +318,6 @@ public sealed class OpcUaRegistryLayout
             TypeDefinitionId = ObjectTypeIds.FileType
         };
         file.AddReference(ReferenceTypeIds.HasTypeDefinition, false, ObjectTypeIds.FileType);
-        _files.Add(new OpcUaSnapshotFile(_context, file, bytes, authorize));
-        owner.AddChild(file);
         return file;
     }
 

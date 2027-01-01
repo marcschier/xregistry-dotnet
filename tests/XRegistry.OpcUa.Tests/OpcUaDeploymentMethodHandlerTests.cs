@@ -201,7 +201,7 @@ public sealed class OpcUaDeploymentMethodHandlerTests
         }
     }
 
-    private sealed class ReceiptLossPersistence : IRegistryPersistence
+    internal sealed class ReceiptLossPersistence : IRegistryPersistence
     {
         private readonly InMemoryRegistryPersistence _store = new();
         public bool LoseNextReceipt { get; set; }
