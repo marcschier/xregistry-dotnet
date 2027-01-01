@@ -248,6 +248,38 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
             }
 
             CheckAvailability(operation.Path, operation.Action, capabilities);
+            if (operation.ResourceCreation is { } creation)
+            {
+                var path = operation.Path;
+                var collections = model.Groups[path.GroupType!].Resources;
+                if (!collections[path.ResourceType!].HasDocument ||
+                    !creation.CollectionQualified && collections.Values.Count(static resource => resource.HasDocument) != 1)
+                {
+                    throw ServerErrors.Create("bad_request", path.EscapedPath, "A unique document collection is required.");
+                }
+                var group = RegistryPath.ForGroup(path.GroupType!, path.GroupId!);
+                var owner = RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!);
+                await AuthorizeAsync(context, path, RegistryAccess.Read, cancellationToken).ConfigureAwait(false);
+                if (snapshot.Find(ServerJson.Key(group)) is null)
+                {
+                    throw ServerErrors.Create("not_found", group.EscapedPath, "The owning Group does not exist.");
+                }
+                if (creation.AllocateId(owner) != path.ResourceId)
+                {
+                    throw ServerErrors.Create("bad_request", owner.EscapedPath, "The domain Resource identity does not match.");
+                }
+                if (snapshot.Find(ServerJson.Key(path)) is not null)
+                {
+                    if (creation.GetOrCreate)
+                    {
+                        operation = new(RegistryAction.Read, path) { CaptureLocalDocument = true };
+                    }
+                    else if (path.Kind == RegistryPathKind.Version)
+                    {
+                        throw ServerErrors.Create("already_exists", path.EscapedPath, "The exact Version already exists.");
+                    }
+                }
+            }
             if (operation.DeploymentCommit is { } stage)
             {
                 CheckDeploymentTarget(snapshot, operation.Path, stage, model);

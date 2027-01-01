@@ -377,7 +377,10 @@ public sealed partial class RegistryEngine
                 ["createdat"] = _now,
                 ["modifiedat"] = _now
             }, true, false)
-            { Dirty = true };
+            {
+                Dirty = true,
+                VersionIncarnation = RegistryPath.Parse(key).Kind == RegistryPathKind.Version ? Guid.NewGuid().ToString("N") : null
+            };
             _entities.Add(key, entity);
             AddMember(collection, key);
             return entity;
@@ -945,9 +948,9 @@ public sealed partial class RegistryEngine
                     {
                         envelope["groupincarnation"] = entity.GroupIncarnation ?? Guid.NewGuid().ToString("N");
                     }
-                    if (kind == RegistryPathKind.Version && (entity.VersionIncarnation is not null || entity.IsNew))
+                    if (kind == RegistryPathKind.Version && entity.VersionIncarnation is not null)
                     {
-                        envelope["versionincarnation"] = entity.VersionIncarnation ?? Guid.NewGuid().ToString("N");
+                        envelope["versionincarnation"] = entity.VersionIncarnation;
                     }
                     var ownership = entity.DeploymentOwnership;
                     if (deployment is not null && entity.IsNew && kind is RegistryPathKind.Resource or RegistryPathKind.Version)

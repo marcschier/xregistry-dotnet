@@ -219,7 +219,7 @@ public sealed partial class RegistryEngine
 
         private async ValueTask ApplyAsync()
         {
-            if (_operation.OpcUaWriteEpoch is { } expected)
+            if (_operation.OpcUaWriteEpoch is { } expected && _operation.ResourceCreation is null)
             {
                 CheckOpcUaWrite(_operation.Path, expected);
             }

@@ -195,7 +195,7 @@ public sealed partial class RegistryEngine
                     var exact = RetainedVersion(path) ??
                         throw ServerErrors.Create("not_found", owner.Key, "No usable Version is selected.");
                     await _engine.AuthorizeAsync(_context, RegistryPath.Parse(exact.Key), RegistryAccess.Read, _ct).ConfigureAwait(false);
-                    if (exact.VersionIncarnation is null || !exact.HadDocument ||
+                    if (exact.VersionIncarnation is null || !exact.HadDocument && exact.DocumentAction != RegistryDocumentAction.Replace ||
                         exact.Attributes[resource!.Singular + "url"] is not null)
                     {
                         throw ServerErrors.Create("unsupported_operation", exact.Key, "A retained local document is required.");

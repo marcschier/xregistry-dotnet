@@ -14,7 +14,7 @@ public sealed record OpcUaDocumentAccess(ClaimsPrincipal Caller, string View);
 
 /// <summary>Session-bound FileType services for locally hosted document Resources and exact Versions.
 /// Share one instance across all mapped files of a Registry, including the logical and exact views.</summary>
-public sealed class OpcUaDocumentFiles
+public sealed partial class OpcUaDocumentFiles
 {
     private sealed class Handle(FileState file, NodeId session, string view, RegistryPath version,
         RegistryDocumentPin pin, string? contentType, MemoryStream stream, bool write, bool erase)
@@ -37,6 +37,7 @@ public sealed class OpcUaDocumentFiles
     private readonly Func<RegistryPath, RegistryDocument, RegistryJson>? _deriveMetadata;
     private readonly Func<RegistryPath, bool>? _isUsableDefault;
     private readonly Dictionary<uint, Handle> _handles = [];
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FileState, RegistryPath> _bindings = new();
     private uint _lastHandle;
 
     /// <summary>The mapper authorizes the entire file for the requested access (true for write).
@@ -63,6 +64,7 @@ public sealed class OpcUaDocumentFiles
             throw new ArgumentException("Supply a Resource or exact Version XID.", nameof(path));
         }
         OpcUaSnapshotFile.CreateMembers(context, file, 0, null);
+        _bindings.Add(file, path);
         file.Size!.OnSimpleReadValue = static (ISystemContext _, NodeState _, ref Variant _) => StatusCodes.BadNotSupported;
         file.Writable!.Value = writable && !_engine.IsReadOnly;
         file.UserWritable!.OnSimpleReadValue = (ISystemContext current, NodeState _, ref Variant value) =>
@@ -80,7 +82,6 @@ public sealed class OpcUaDocumentFiles
             var write = mode != 1;
             if (write && !file.Writable.Value) { return StatusCodes.BadNotWritable; }
             if (Access(current, path, write) is not { } access) { return StatusCodes.BadUserAccessDenied; }
-            var operation = ((ServerSystemContext)current).OperationContext!;
             try
             {
                 var caller = new RegistryOperationContext(access.Caller);
@@ -98,27 +99,10 @@ public sealed class OpcUaDocumentFiles
                     await _engine.AuthorizeRequestAsync(RegistryAction.Replace, version, caller, token).ConfigureAwait(false);
                 }
                 token.ThrowIfCancellationRequested();
-                lock (_handles)
-                {
-                    if (operation.Session!.IsClosing) { return StatusCodes.BadSessionIdInvalid; }
-                    foreach (var other in _handles.Values)
-                    {
-                        if (other.Pin.Incarnation != pin.Incarnation) { continue; }
-                        if (write) { return StatusCodes.BadNotWritable; }
-                        if (other.Write) { return StatusCodes.BadNotReadable; }
-                    }
-                    if (_handles.Count >= Math.Min(ushort.MaxValue, _engine.Limits.MaxConcurrentOperations) ||
-                        _lastHandle == uint.MaxValue) { return StatusCodes.BadTooManyOperations; }
-                    var stream = new MemoryStream();
-                    if (mode != 6) { stream.Write(document.Bytes.Span); }
-                    stream.Position = 0;
-                    var id = ++_lastHandle;
-                    _handles.Add(id, new(file, operation.SessionId, access.View, version, pin, result.ContentType,
-                        stream, write, mode == 6));
-                    outputs[0] = new Variant(id);
-                    PublishCount(current, file);
-                }
-                return ServiceResult.Good;
+                var status = Reserve(current, file, access.View, version, pin, document, result.ContentType, mode,
+                    pending: false, out var id);
+                if (ServiceResult.IsGood(status)) { outputs[0] = new Variant(id); }
+                return status;
             }
             catch (RegistryException error) { return Failure(error); }
         };
@@ -228,6 +212,34 @@ public sealed class OpcUaDocumentFiles
             operation.SessionId == handle.Session ? handle : null;
     }
 
+    private ServiceResult Reserve(ISystemContext context, FileState file, string view, RegistryPath version,
+        RegistryDocumentPin pin, RegistryDocument document, string? contentType, byte mode, bool pending, out uint id)
+    {
+        id = 0;
+        var operation = ((ServerSystemContext)context).OperationContext!;
+        var write = mode != 1;
+        lock (_handles)
+        {
+            if (operation.Session!.IsClosing) { return StatusCodes.BadSessionIdInvalid; }
+            foreach (var other in _handles.Values)
+            {
+                if (other.Pin.Incarnation != pin.Incarnation) { continue; }
+                if (write) { return StatusCodes.BadNotWritable; }
+                if (other.Write) { return StatusCodes.BadNotReadable; }
+            }
+            if (_handles.Count >= Math.Min(ushort.MaxValue, _engine.Limits.MaxConcurrentOperations) ||
+                _lastHandle == uint.MaxValue) { return StatusCodes.BadTooManyOperations; }
+            var stream = new MemoryStream();
+            if (mode != 6) { stream.Write(document.Bytes.Span); }
+            stream.Position = 0;
+            id = ++_lastHandle;
+            _handles.Add(id, new(file, operation.SessionId, view, version, pin, contentType,
+                stream, write, mode == 6) { Closing = pending });
+            if (!pending) { PublishCount(context, file); }
+            return ServiceResult.Good;
+        }
+    }
+
     /// <summary>Discard abandoned transfers. A Close already dispatched remains responsible for its own outcome.</summary>
     public void CloseSession(ISystemContext context, NodeId sessionId)
     {
@@ -269,6 +281,7 @@ public sealed class OpcUaDocumentFiles
     {
         "unauthorized" or "forbidden" or "policy_denied" => StatusCodes.BadUserAccessDenied,
         "not_found" => StatusCodes.BadNotFound,
+        "already_exists" => StatusCodes.BadNodeIdExists,
         "readonly" => StatusCodes.BadNotWritable,
         "unsupported_operation" or "cannot_doc_xref" => StatusCodes.BadNotSupported,
         "invalid_state" or "mismatched_epoch" => StatusCodes.BadInvalidState,

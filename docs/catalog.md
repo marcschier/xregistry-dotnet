@@ -1372,6 +1372,23 @@ attributes together, even if the final bytes match the original. A failed
 Write, abandoned handle or unmodified mode-2 Close publishes nothing.
 Reconcile an uncertain Close against the exact Version before retrying.
 
+Use `OpcUaDocumentFiles.BindCreation` to bind the Group's `CreateResource`
+and `GetOrCreateResource` Methods. Supply the Resource collection path, a
+side-effect-free domain ID allocator and a resolver for the bound exact
+Version file. The resolver must return the matching companion-qualified
+BrowseName, not the logical Resource. When multiple document collections
+exist, bind separately named domain Methods such as `CreateDocument` to
+each collection. The base Methods reject ambiguity before allocation.
+
+The engine checks existence and creates or selects the Version in one
+snapshot. An existing pair fails strict creation. An empty ID requests
+assignment on creation or the usable default on lookup. A requested write
+handle is reserved before publication and released on failure. Creation
+requires a valid empty initial Document; otherwise use a complete domain
+write. The host owns the `Versions` folder and node registration. Stage
+new nodes privately and publish them only after the Core commit. Closing
+the returned handle after a Write is a separate transaction.
+
 The production adapter requires `SignAndEncrypt` before Property Writes,
 named registry/domain Calls, writable file Opens, file Writes and committing
 Closes. A denied operation reports `policy_denied` before its native request.

@@ -116,6 +116,7 @@ public sealed record RegistryOperation
     internal bool OpcUaLabelUpdate { get; init; }
     internal bool CaptureLocalDocument { get; init; }
     internal RegistryDocumentPin? ExpectedDocument { get; init; }
+    internal RegistryResourceCreation? ResourceCreation { get; init; }
     internal Func<string, bool>? IsProjectedLabelKey { get; init; }
     internal Func<RegistryJson, RegistryJson>? ApplyNativeChanges { get; init; }
     internal Action<string>? ValidateNativeTimestamp { get; init; }
@@ -182,6 +183,9 @@ public enum RegistryResultKind
 }
 
 internal sealed record RegistryDocumentPin(string Incarnation, uint Epoch, bool ReadOnly);
+
+internal sealed record RegistryResourceCreation(bool GetOrCreate, bool CollectionQualified,
+    Func<RegistryPath, RegistryId?> AllocateId);
 
 /// <summary>An independently owned, bounded, immutable exact Document.</summary>
 public sealed class RegistryDocument

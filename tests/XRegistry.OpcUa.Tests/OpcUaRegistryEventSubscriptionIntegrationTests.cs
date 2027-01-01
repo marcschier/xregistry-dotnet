@@ -387,6 +387,205 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    [Arguments("strict")]
+    [Arguments("lookup")]
+    [Arguments("ambiguous")]
+    [Arguments("unusable")]
+    [Arguments("invalid-initial")]
+    [Arguments("default-close")]
+    [Arguments("receipt-loss")]
+    public async Task StructuralResourceCallsReserveTheExactFileBeforePublishing(string scenario)
+    {
+        const string owner = "/teams/g/docs/a";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var store = new OpcUaDeploymentMethodHandlerTests.ReceiptLossPersistence();
+        var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "deployer")], "test"));
+        var context = new RegistryOperationContext(caller);
+        var resources = scenario switch
+        {
+            "ambiguous" => """{"docs":{"singular":"doc"},"others":{"singular":"other"}}""",
+            "invalid-initial" => """{"docs":{"singular":"doc","attributes":{"title":{"type":"string","required":true}}}}""",
+            _ => """{"docs":{"singular":"doc"}}"""
+        };
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "catalog",
+            PublicRoot = new Uri(EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""{"groups":{"teams":{"singular":"team","resources":""" + resources + "}}}"))
+        }, store, new PermitAllPolicy());
+        await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/teams/g"))
+            { Metadata = RegistryJson.Parse("{}") }, context, token);
+        var files = new OpcUaDocumentFiles(engine, (user, _, _) => user.DisplayName == "deployer" ? new(caller, "full") : null,
+            isUsableDefault: _ => scenario != "unusable");
+        var password = RandomNumberGenerator.GetBytes(24);
+        await using var server = await InProcessRegistryServer.StartAsync(deployment:
+            new(null, password, RandomNumberGenerator.GetBytes(24), new(false), Documents: files));
+        var client = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var group = new NodeId("/teams/g", server.GroupType.NamespaceIndex);
+        var writer = new OpcUaRegistryWriter(connection.Reader);
+        var adapter = connection.Adapter;
+        async Task Expect(Func<Task> invoke, StatusCode code)
+        {
+            using var before = await store.ReadSnapshotAsync(token);
+            var error = await Assert.ThrowsAsync<FederationException>(invoke);
+            await Assert.That(((ServiceResultException)error!.InnerException!).StatusCode).IsEqualTo(code);
+            using var after = await store.ReadSnapshotAsync(token);
+            await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        }
+        if (scenario == "ambiguous")
+        {
+            await Expect(async () => await writer.CreateResourceAsync(group, "a", "v1", false, token), StatusCodes.BadInvalidArgument);
+            var outputs = await adapter.CallMethodAsync(group, "CreateDocument",
+                [new Variant("a"), new Variant("v1"), new Variant(false)], token);
+            await Assert.That(outputs[0].AsBoxedObject()).IsEqualTo(new NodeId(owner + "/versions/v1", group.NamespaceIndex));
+            return;
+        }
+        if (scenario == "invalid-initial")
+        {
+            await Expect(async () => await writer.GetOrCreateResourceAsync(group, "a", "v1", true, token), StatusCodes.BadInvalidArgument);
+            using var rejected = await store.ReadSnapshotAsync(token);
+            await Assert.That(rejected.Find(owner)).IsNull();
+            return;
+        }
+        await Expect(async () => await writer.CreateResourceAsync(group, "wrong", "v1", false, token), StatusCodes.BadInvalidArgument);
+        await Expect(async () => await writer.GetOrCreateResourceAsync(group, "unallocated", "v1", false, token), StatusCodes.BadInvalidArgument);
+        await Expect(async () => await writer.GetOrCreateResourceAsync(group, "a", "v3", true, token), StatusCodes.BadNotWritable);
+        await Expect(async () => await writer.CreateResourceAsync(group, "a", "mismatch", false, token), StatusCodes.BadInvalidArgument);
+        if (scenario == "receipt-loss")
+        {
+            store.LoseNextReceipt = true;
+            await Assert.ThrowsAsync<FederationException>(async () =>
+                await writer.CreateResourceAsync(group, "a", "v1", true, token));
+            var recovered = await writer.GetOrCreateResourceAsync(group, "a", "v1", true, token);
+            await Assert.That(recovered.Created).IsFalse();
+            await Assert.That(recovered.ResourceNode).IsEqualTo(new NodeId(owner + "/versions/v1", group.NamespaceIndex));
+            await adapter.CloseAsync(recovered.ResourceNode, recovered.FileHandle, token);
+            var count = (await engine.ReadEventBatchesAsync(context, cancellationToken: token))
+                .SelectMany(batch => batch.Events.RootElement.EnumerateArray())
+                .Count(item => item.GetProperty("type").ValueEquals("io.xregistry.version.created"));
+            await Assert.That(count).IsEqualTo(1);
+            return;
+        }
+        var strict = scenario == "strict";
+        var first = strict ? await writer.CreateResourceAsync(group, "a", "v1", true, token) : null;
+        var lookup = strict ? null : await writer.GetOrCreateResourceAsync(group, "a", null, true, token);
+        if (lookup is not null) { await Assert.That(lookup.Created).IsTrue(); }
+        var exact = first?.ResourceNode ?? lookup!.ResourceNode;
+        var assigned = first?.VersionId ?? lookup!.VersionId;
+        var handle = first?.FileHandle ?? lookup!.FileHandle;
+        await Assert.That(assigned).IsEqualTo(strict ? "v1" : "1");
+        await Assert.That(exact).IsEqualTo(new NodeId(owner + "/versions/" + assigned, group.NamespaceIndex));
+        await Assert.That(handle).IsGreaterThan(0u);
+        using var created = await store.ReadSnapshotAsync(token);
+        await Assert.That(created.Find(owner)).IsNotNull();
+        await Assert.That(created.Find(owner + "/versions/" + assigned)!.HasDocument).IsTrue();
+        var initialEvents = await engine.ReadEventBatchesAsync(context, cancellationToken: token);
+        var structural = initialEvents.Single(batch => batch.Events.RootElement.EnumerateArray().Any(item =>
+            item.GetProperty("type").ValueEquals("io.xregistry.resource.created")));
+        var sources = await server.CaptureEventsAsync(structural, new TestEventRouteResolver(server.RegistryRootState),
+            cancellationToken: token);
+        var resourceSource = sources.Single(item => item.SourceName!.Value == owner);
+        var versionSource = sources.Single(item => item.SourceName!.Value == exact.IdentifierAsString);
+        await Assert.That(versionSource.Time!.Value).IsEqualTo(resourceSource.Time!.Value);
+        await Assert.That(versionSource.SourceNode!.Value == resourceSource.SourceNode!.Value).IsFalse();
+        await Assert.That(server.ReadEventField(versionSource, "Epoch")).IsEqualTo(0u);
+        await Assert.That(server.ReadEventField(resourceSource, "MetaEpoch")).IsEqualTo(0u);
+        var inventory = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(owner + "/versions")), context, token);
+        var versionMetadata = inventory.Metadata!.RootElement.EnumerateObject().Single().Value;
+        await Assert.That(versionMetadata.GetProperty("xid").GetString()).IsEqualTo(exact.IdentifierAsString);
+        await Assert.That(versionMetadata.GetProperty("createdat").GetString())
+            .IsEqualTo(versionMetadata.GetProperty("modifiedat").GetString());
+        await Expect(async () => await writer.CreateResourceAsync(group, "a", assigned, false, token), StatusCodes.BadNodeIdExists);
+        await Expect(async () => await writer.GetOrCreateResourceAsync(group, "a", assigned, true, token), StatusCodes.BadNotWritable);
+        var existing = await writer.GetOrCreateResourceAsync(group, "a", assigned, false, token);
+        await Assert.That(existing.Created).IsFalse();
+        await Assert.That(existing.ResourceNode).IsEqualTo(exact);
+        await Assert.That(existing.FileHandle).IsZero();
+        using var unchanged = await store.ReadSnapshotAsync(token);
+        await Assert.That(unchanged.Generation).IsEqualTo(created.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(context, cancellationToken: token)).Count).IsEqualTo(initialEvents.Count);
+        if (scenario == "unusable")
+        {
+            await Expect(async () => await writer.GetOrCreateResourceAsync(group, "a", null, false, token), StatusCodes.BadNotFound);
+            await adapter.CloseAsync(exact, handle, token);
+            return;
+        }
+        if (scenario != "default-close")
+        {
+            var next = await writer.CreateResourceAsync(group, "a", "v2", false, token);
+            var selected = await writer.GetOrCreateResourceAsync(group, "a", null, false, token);
+            await Assert.That(selected.ResourceNode).IsEqualTo(next.ResourceNode);
+            await Assert.That(selected.Created).IsFalse();
+        }
+        await adapter.WriteAsync(exact, handle, "first"u8.ToArray(), token);
+        await adapter.CloseAsync(exact, handle, token);
+        await Assert.That(Encoding.UTF8.GetString(await connection.Reader.ReadFileAsync(exact, token))).IsEqualTo("first");
+        if (scenario != "default-close")
+        {
+            await Assert.That((await connection.Reader.ReadFileAsync(new NodeId(owner + "/versions/v2", group.NamespaceIndex), token)).Length).IsZero();
+        }
+        var batches = await engine.ReadEventBatchesAsync(context, cancellationToken: token);
+        var closing = batches.Single(batch => batch.Events.RootElement.EnumerateArray().Any(item =>
+            item.GetProperty("type").ValueEquals("io.xregistry.version.updated")));
+        var updated = await server.CaptureEventsAsync(closing, new TestEventRouteResolver(server.RegistryRootState),
+            cancellationToken: token);
+        await Assert.That(updated.Any(item => item.SourceName!.Value == owner)).IsEqualTo(scenario == "default-close");
+        await Assert.That(updated.All(item => item.EventType!.Value.IdentifierAsString.EndsWith(".updated", StringComparison.Ordinal))).IsTrue();
+        var changes = batches.SelectMany(batch => batch.Events.RootElement.EnumerateArray())
+            .Where(item => item.GetProperty("subject").GetString() == exact.IdentifierAsString).ToArray();
+        await Assert.That(changes.Select(item => item.GetProperty("type").GetString()!).ToArray())
+            .IsEquivalentTo(["io.xregistry.version.created", "io.xregistry.version.updated"], StringComparer.Ordinal);
+        await Assert.That(changes.Select(item => item.GetProperty("xregtxid").GetString()).Distinct().Count()).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task StartupProjectionEmitsNothingAndReconciliationReportsOnlyTheCommittedChange()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "registry-a",
+            PublicRoot = new Uri(EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"groups":{"teams":{"singular":"team","resources":{"versioned":{"singular":"artifact","maxversions":2}}}}}
+                """))
+        };
+        var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity("operator")));
+        var original = new RegistryEngine(options, store, new PermitAllPolicy());
+        foreach (var id in new[] { "a", "b" })
+        {
+            var result = await original.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/teams/" + id))
+            {
+                Metadata = RegistryJson.Parse("""{"name":"unchanged"}""")
+            }, context);
+            await original.AcknowledgeEventBatchAsync(result.CorrelationId!, context);
+        }
+        var engine = new RegistryEngine(options, store, new PermitAllPolicy());
+        var layout = LifecycleLayout();
+        var groups = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/teams")), context);
+        foreach (var entry in groups.Metadata!.RootElement.EnumerateObject())
+        {
+            var group = entry.Value;
+            layout.AddGroup("teams", RegistryId.Parse(entry.Name), LifecycleType("Team"),
+                new(group.GetProperty("epoch").GetUInt32(), group.GetProperty("createdat").GetDateTime(),
+                    group.GetProperty("modifiedat").GetDateTime(), group.GetProperty("name").GetString()));
+        }
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        await Assert.That(await server.DeliverEventBatchesAsync(engine, context, resolver)).IsZero();
+        var writer = new OpcUaMetadataWriter(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(context.Caller));
+        var request = new OpcUaMetadataWrite(RegistryPath.Parse("/teams/a"), RegistryJson.Parse("""{"name":"unchanged"}"""), 0);
+        await writer.ExecuteAsync(request, context.Caller, result => new Variant(result.StatusCode), default);
+        await Assert.That(await server.DeliverEventBatchesAsync(engine, context, resolver)).IsEqualTo(1);
+        await Assert.That(resolver.Requests.Single().Subject).IsEqualTo("/teams/a");
+        await Assert.That(resolver.Requests.Single().Type).IsEqualTo("io.xregistry.group.updated");
+        await Assert.That(resolver.Requests.Single().Epoch).IsEqualTo(1u);
+    }
+
+    [Test]
     [Arguments("replace")]
     [Arguments("switch")]
     [Arguments("recreate")]
@@ -6197,7 +6396,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             }
             if (deployment?.Documents is { } documents)
             {
-                foreach (var path in new[] { "/teams/g/docs/a", "/teams/g/docs/a/versions/v1", "/teams/g/docs/a/versions/v2" })
+                var mapped = new Dictionary<string, FileState>(StringComparer.Ordinal);
+                foreach (var path in new[] { "/teams/g/docs/a", "/teams/g/docs/a/versions/v1", "/teams/g/docs/a/versions/v2",
+                    "/teams/g/docs/a/versions/1", "/teams/g/docs/a/versions/v3" })
                 {
                     var file = new FileState(null)
                     {
@@ -6205,9 +6406,43 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                         BrowseName = new QualifiedName(path.Split('/')[^1], EventNamespaceIndex),
                         TypeDefinitionId = ObjectTypeIds.FileType
                     };
-                    documents.Bind(SystemContext, file, RegistryPath.Parse(path), writable: true);
+                    documents.Bind(SystemContext, file, RegistryPath.Parse(path), writable: !path.EndsWith("/v3", StringComparison.Ordinal));
+                    mapped.Add(path, file);
                     AddPredefinedNode(SystemContext, file);
                 }
+                var owner = new BaseObjectState(null)
+                {
+                    NodeId = new NodeId("/teams/g", NamespaceIndex),
+                    BrowseName = new QualifiedName("g", EventNamespaceIndex),
+                    TypeDefinitionId = groupType.NodeId
+                };
+                foreach (var name in new[] { "CreateResource", "GetOrCreateResource", "CreateDocument" })
+                {
+                    var get = name == "GetOrCreateResource";
+                    var method = new MethodState(owner)
+                    {
+                        NodeId = new NodeId("/teams/g#" + name, NamespaceIndex),
+                        BrowseName = new QualifiedName(name, name == "CreateDocument" ? NamespaceIndex : EventNamespaceIndex),
+                        DisplayName = new LocalizedText(name),
+                        ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                        Executable = true, UserExecutable = true
+                    };
+                    method.CreateOrReplaceInputArguments(SystemContext, null).Value =
+                        [CreateArgument("ResourceId", DataTypeIds.String), CreateArgument("VersionId", DataTypeIds.String),
+                            CreateArgument("RequestFileOpen", DataTypeIds.Boolean)];
+                    var args = new List<Argument>
+                    {
+                        CreateArgument("ResourceNodeId", DataTypeIds.NodeId), CreateArgument("AssignedVersionId", DataTypeIds.String),
+                        CreateArgument("FileHandle", DataTypeIds.UInt32)
+                    };
+                    if (get) { args.Add(CreateArgument("Created", DataTypeIds.Boolean)); }
+                    method.CreateOrReplaceOutputArguments(SystemContext, null).Value = args.ToArray();
+                    documents.BindCreation(owner.NodeId, RegistryPath.Parse("/teams/g/docs"), method, get,
+                        target => target.ResourceId!.Value == "unallocated" ? null : RegistryId.Parse("a"),
+                        target => mapped.GetValueOrDefault(target.ToXid(), mapped["/teams/g/docs/a/versions/v1"]));
+                    owner.AddChild(method);
+                }
+                AddPredefinedNode(SystemContext, owner);
             }
             ConfigureEvents?.Invoke(SystemContext, root, EventNamespaceIndex);
             AddPredefinedNode(SystemContext, root);

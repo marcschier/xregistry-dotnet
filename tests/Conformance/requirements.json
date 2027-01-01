@@ -148596,11 +148596,12 @@
           "client",
           "server"
         ],
-        "note": "Both client creation Calls require a zero placeholder unless a write handle was requested. Unsolicited handles are neither consumed nor closed. Verify server-side creation-time handle pinning through a concurrent default change."
+        "note": "Both native Methods validate exact identity and reserve requested writes before publication. Explicit and assigned Versions return the matching file, with Created distinguishing lookup and creation. The opening handle stays on its Version after the default moves. Both client Calls reject unsolicited nonzero handles."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StructuralResourceCallsReserveTheExactFileBeforePublishing",
           "OpcUaRegistryReaderTests.UnrequestedNonzeroCreationHandleIsRejectedWithoutClosingIt"
         ],
         "nativeEvidence": []
@@ -148633,11 +148634,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client uses base Calls with IDs only. The composed path checks the returned Version against a selected collection after acquisition. Open check: Verify precommit domain source ID allocation, mismatches and ambiguous multi-collection rejection; expose documented qualified Calls if needed."
+        "note": "The effective Group model determines the document collection count before ID allocation. The base creation Method rejects two applicable collections with Bad_InvalidArgument. A separately named domain Method bound to the selected collection succeeds on the same Group."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StructuralResourceCallsReserveTheExactFileBeforePublishing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148667,11 +148670,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client issues strict or get-or-create Calls and can fill an exact Version later. Structural creation is separate from the byte replacement. Open check: Demonstrate atomic first hierarchy, initialized counters, timestamps and required data before visibility, including refusal when an empty initial document is invalid."
+        "note": "One Core operation commits Resource, Versions membership and first exact Version with its initial document, timestamps and epochs. The native Method rejects invalid initialization or an unavailable requested write handle before publication. Strict duplicate creation returns Bad_NodeIdExists. The host owns node registration and must not expose provisional nodes before commit."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaMetadataWriterTests.InitialHierarchyRequiresCompleteMetadataAndPublishesAllRolesTogether",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StructuralResourceCallsReserveTheExactFileBeforePublishing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148702,11 +148708,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Empty Version argument and native Bad_NotFound mapping are available; missing default metadata fails resolver selection. Neither proves Server GetOrCreate or Open behavior. Open check: Assert Bad_NotFound without handle, alternate Version, or state change for no usable default, separate from inaccessible files."
+        "note": "GetOrCreateResource selects an existing default under the same snapshot when the Version input is empty. Rejection by the domain default rule returns Bad_NotFound with no creation, reservation or generation change. The same Version remains addressable explicitly. Contention on a requested handle is a distinct Bad_NotWritable failure."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StructuralResourceCallsReserveTheExactFileBeforePublishing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148774,11 +148782,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client uses base Calls with IDs only. The composed path checks the returned Version against a selected collection after acquisition. Open check: Verify precommit domain source ID allocation, mismatches and ambiguous multi-collection rejection; expose documented qualified Calls if needed."
+        "note": "A side-effect-free host allocator establishes the domain ID before publication. An absent allocation, differing ID or file bound to a different selection rejects the native Call with Bad_InvalidArgument without changing generation. The valid ID remains available for the subsequent creation."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StructuralResourceCallsReserveTheExactFileBeforePublishing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149414,11 +149424,12 @@
           "client",
           "server"
         ],
-        "note": "Client validates the assigned identifier and zero handle placeholder. The layout uses the VersionId for the companion-qualified BrowseName and the adapter verifies exact ownership. Complete server-side creation and lookup with a pinned write handle."
+        "note": "The layout and adapter verify exact Version ownership. The Server checks the bound file path and companion-qualified BrowseName against the assigned identifier before committing or returning a creation-time handle. Live Calls cover strict and lookup behavior, assigned and explicit IDs, and subsequent default selection."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StructuralResourceCallsReserveTheExactFileBeforePublishing",
           "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
           "OpcUaRegistryReaderTests.UnrequestedNonzeroCreationHandleIsRejectedWithoutClosingIt"
         ],
@@ -151250,11 +151261,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core outbox separates first Version and logical Resource changes. Native source identities come from a host route; the live create/write test verifies bytes, not the event boundaries. Open check: Capture one structural Call followed by a writing Close and verify separate interactions, equal creation Time, distinct source identities and no repeated creation."
+        "note": "Before a creation-time write, the committed Versions collection exposes the assigned XID and initial timestamps. The first native Resource and Version events share Time, have distinct sources and initial counters, and belong to the structural transaction. A later Version does not repeat Resource creation."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.FirstVersionAndResourceCreationRequireDistinctNativeSourcesBeforeAnyReport",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StructuralResourceCallsReserveTheExactFileBeforePublishing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151283,11 +151297,13 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core outbox separates first Version and logical Resource changes. Native source identities come from a host route; the live create/write test verifies bytes, not the event boundaries. Open check: Capture one structural Call followed by a writing Close and verify separate interactions, equal creation Time, distinct source identities and no repeated creation."
+        "note": "After a successful structural Call the Client writes using its returned exact file handle. Close produces only updates with a distinct transaction ID. The Resource update accompanies the Version update only if that Version remains the selected default."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StructuralResourceCallsReserveTheExactFileBeforePublishing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151317,11 +151333,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Sink consumes committed outbox events, not startup AddressSpace construction or individual FileType intentions. Open check: Test startup, reconciliation, failed operations, no-op lookup and abandoned versus unchanged successful update on an event-producing UA Server."
+        "note": "Reprojecting two persisted Groups after restart reports no new events. Reconciliation updates one Group to the same value and reports only its committed change. Failed creation, unchanged lookup, untouched Close and abandonment publish nothing. An equal-byte write emits the applicable updates."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LocalDocumentHandlesStayBoundToTheOpenedVersionUntilCommit",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StartupProjectionEmitsNothingAndReconciliationReportsOnlyTheCommittedChange",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.StructuralResourceCallsReserveTheExactFileBeforePublishing"
+        ],
         "nativeEvidence": []
       }
     },
