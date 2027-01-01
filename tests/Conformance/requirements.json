@@ -75469,11 +75469,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Exact XID traversal opens only necessary files; labels scan members using exact keys and literal values, defaults use Meta. The preceding whole-pack acquisition can transfer unrelated payloads, so network-level selectivity is not established. Open check: Separate pre-acquired object-store semantics from end-to-end acquisition. Record object transfer and logical open traces, or provide bounded target-aware acquisition if required."
+        "note": "The Git logical resolver operates on a previously pinned object store. Transfer inventories with and without an unrelated blob yield the same open trace after shutting down the acquisition peer: label reads open no payload, an explicit Version opens only its own blob and the Resource follows Meta rather than tag or tree order. The separate commit fetch has no XID and does not promise minimal network transfer."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "GitSmartHttpTests.PinnedReadsOpenOnlyTheSelectedPayloadAfterExplicitPackAcquisition",
+          "GitMappingCompletionTests.GitBackedLabelsInspectLaterMetadataAndKeepWildcardLookingValuesLiteral",
+          "GitMappingCompletionTests.GitBackedFullClosureFindsAnUnvisitedMissingDocumentAfterAValidSelectiveRead"
+        ],
         "nativeEvidence": []
       }
     },

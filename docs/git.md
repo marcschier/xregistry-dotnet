@@ -75,8 +75,14 @@ Commit acquisition precedes the XID request and may transfer other objects in a
 self-contained pack. The later XID traversal is selective and does not open
 unrelated domain Documents. This module does **not** claim target-aware minimal
 network transfer, blob filtering or implicit lazy fetching; those are different
-acquisition features. The source-boundary clarification is recorded in the
-current implementation scope and is not silently imposed on the specification.
+acquisition features. `PinnedReadsOpenOnlyTheSelectedPayloadAfterExplicitPackAcquisition`
+checks the transferred object inventory with and without an unrelated
+payload. After the peer stops, a label lookup opens no domain payload,
+the explicit Version opens only its own blob, and a Resource read opens
+the different blob selected by Meta. Both reads use the peeled commit.
+If the network transfer itself must exclude unrelated bytes, supply an
+independently acquired object set covering the requested operation rather
+than using the general commit fetch as a selective downloader.
 
 ### Repository HTTPS fixture
 

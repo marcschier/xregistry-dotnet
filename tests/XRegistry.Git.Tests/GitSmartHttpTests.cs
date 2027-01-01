@@ -14,11 +14,69 @@ using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.Git;
 using XRegistry.Bindings.Git.Objects;
+using XRegistry.Federation;
+using XRegistry.Federation.Tests;
 
 namespace XRegistry.Git.Tests;
 
 public class GitSmartHttpTests
 {
+    private sealed class TracedTree(GitDocumentTreeReader reader) : IDocumentTreeReader
+    {
+        public NativeRegistryContext Context => reader.Context;
+        internal List<string> Documents { get; } = [];
+
+        public ValueTask<Stream?> OpenReadAsync(string rootRelativePath, CancellationToken cancellationToken = default)
+        {
+            if (rootRelativePath.StartsWith("documents/", StringComparison.Ordinal)) { Documents.Add(rootRelativePath); }
+            return reader.OpenReadAsync(rootRelativePath, cancellationToken);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PinnedReadsOpenOnlyTheSelectedPayloadAfterExplicitPackAcquisition(bool complete)
+    {
+        const GitHashAlgorithm algorithm = GitHashAlgorithm.Sha256;
+        const string item = "/documents/main/assets/item";
+        var files = MappingUriFixture.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Mapping"));
+        var (objects, tag) = BinaryTestData.MappingObjects(algorithm, files, "xregistry", annotatedTag: true);
+        var unrelated = BinaryTestData.Id(algorithm, "blob", files["documents/n0.bin"]);
+        var transferred = objects.Objects.Where(value => complete || !value.Id.Equals(unrelated)).ToArray();
+        var pack = EncodePack(algorithm, transferred);
+        var requests = new List<string>();
+        GitSnapshot snapshot;
+        await using (var server = await StartAsync(
+            Packets("version 2\n", "ls-refs\n", "fetch\n", "object-format=sha256\n"), body =>
+            {
+                requests.Add(body);
+                return V2Pack(pack);
+            }))
+        {
+            snapshot = await GitSmartHttpClient.FetchAsync(new Uri(new Uri(server.Urls.Single()), "/repo.git"),
+                tag.ToString(), new() { AllowLoopbackHttp = true });
+        }
+        await Assert.That(requests.Single()).Contains("want " + tag + "\n");
+        await Assert.That(snapshot.CommitId.Equals(tag)).IsFalse();
+        using var received = new MemoryStream(pack);
+        var inventory = GitObjectReader.ReadPack(received, algorithm);
+        await Assert.That(inventory.Objects.Any(value => value.Id.Equals(unrelated))).IsEqualTo(complete);
+
+        var tree = new TracedTree(new GitDocumentTreeReader(snapshot, new Uri("https://git.example/repo.git")));
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var label = await mapping.ReadAsync(new(FederationOperation.Collection, item + "/versions", new("stage", "development")));
+        await Assert.That(label.SelectedXid).IsEqualTo(item + "/versions/v2");
+        await Assert.That(tree.Documents).IsEmpty();
+        var exact = await mapping.ReadAsync(new(FederationOperation.Document, item + "/versions/v2"));
+        await Assert.That(exact.Document!.Length).IsEqualTo(0L);
+        await Assert.That(tree.Documents.Single()).IsEqualTo("documents/n2.bin");
+        var current = await mapping.ReadAsync(new(FederationOperation.Document, item));
+        await Assert.That(current.SelectedXid).IsEqualTo(item + "/versions/v1");
+        await Assert.That(current.Context.Revision).IsEqualTo(snapshot.CommitId.ToString());
+        await Assert.That(tree.Documents.SequenceEqual(["documents/n2.bin", "documents/n1.bin"], StringComparer.Ordinal)).IsTrue();
+    }
+
     [Test]
     public async Task OwnedGitHttpsEnforcesAddressCertificateAndRepositoryPolicy()
     {
@@ -185,25 +243,10 @@ public class GitSmartHttpTests
         var objects = GitObjectReader.ReadPack(source, algorithm);
         var missing = Fixtures.Id(algorithm, missingName);
         var selected = Fixtures.Id(algorithm, selectedName);
-        var entries = new List<byte>();
-        uint count = 0;
-        foreach (var value in objects.Objects.Where(value => value.Id.ToString() != missing))
-        {
-            if (value.Length == 0)
-            {
-                entries.AddRange(BinaryTestData.ObjectHeader((int)value.Type, 0));
-                entries.AddRange(Convert.FromHexString("789C030000000001"));
-            }
-            else
-            {
-                entries.AddRange(BinaryTestData.Entry((int)value.Type, value.Content));
-            }
-            count++;
-        }
-
-        var partialPack = BinaryTestData.Pack(algorithm, entries.ToArray(), count);
+        var retained = objects.Objects.Where(value => value.Id.ToString() != missing).ToArray();
+        var partialPack = EncodePack(algorithm, retained);
         using var verified = new MemoryStream(partialPack);
-        await Assert.That(GitObjectReader.ReadPack(verified, algorithm).Count).IsEqualTo((int)count);
+        await Assert.That(GitObjectReader.ReadPack(verified, algorithm).Count).IsEqualTo(retained.Length);
         var requests = new List<string>();
         await using var server = await StartAsync(
             Packets("version 2\n", "ls-refs\n", "fetch\n",
@@ -323,6 +366,24 @@ public class GitSmartHttpTests
             ?? throw new InvalidOperationException("Expected pack failure.");
         await Assert.That(exception.Failure).IsEqualTo(corrupt ? GitFailure.IntegrityMismatch : GitFailure.RemoteFatal);
         await Assert.That(exception.Message.Contains("sensitive", StringComparison.Ordinal)).IsFalse();
+    }
+
+    private static byte[] EncodePack(GitHashAlgorithm algorithm, GitObject[] objects)
+    {
+        var entries = new List<byte>();
+        foreach (var value in objects)
+        {
+            if (value.Length == 0)
+            {
+                entries.AddRange(BinaryTestData.ObjectHeader((int)value.Type, 0));
+                entries.AddRange(Convert.FromHexString("789C030000000001"));
+            }
+            else
+            {
+                entries.AddRange(BinaryTestData.Entry((int)value.Type, value.Content));
+            }
+        }
+        return BinaryTestData.Pack(algorithm, entries.ToArray(), (uint)objects.Length);
     }
 
     private static byte[] Packets(params string[] lines)
