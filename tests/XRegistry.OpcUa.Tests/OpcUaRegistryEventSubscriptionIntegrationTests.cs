@@ -3093,13 +3093,36 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         }
     }
 
+    [Test]
+    public async Task MatchingCatalogApplicationUriDoesNotTrustAnUnknownServerCertificate()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var rejected = new TaskCompletionSource<StatusCode>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            var client = await OpenEventClientAsync(server, deadline.Token, requireEncryption: true,
+                onRejected: status =>
+                {
+                    rejected.TrySetResult(status);
+                    // ManagedSession retries failed connections until cancelled.
+                    deadline.Cancel();
+                });
+            await using var application = client.Application;
+            await using var connection = client.Connection;
+        });
+        await Assert.That(rejected.Task.IsCompletedSuccessfully).IsTrue();
+        await Assert.That((await rejected.Task).CodeBits).IsEqualTo(StatusCodes.BadCertificateUntrusted.CodeBits);
+    }
+
     private static async ValueTask<(ApplicationInstance Application, OpcUaSessionConnection Connection)>
         OpenEventClientAsync(InProcessRegistryServer server, CancellationToken cancellationToken,
             int maxRememberedIds = OpcUaSessionConnection.DefaultMaxRememberedEventSubscriptionIds,
             Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping = null,
             Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping = null,
             Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping = null,
-            IUserIdentity? deploymentIdentity = null, bool requireEncryption = false, string? modelSourceProperty = null)
+            IUserIdentity? deploymentIdentity = null, bool requireEncryption = false, string? modelSourceProperty = null,
+            Action<StatusCode>? onRejected = null)
     {
         var telemetry = DefaultTelemetry.Create(static _ => { });
         var application = new ApplicationInstance(telemetry)
@@ -3109,21 +3132,31 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         };
         try
         {
+            var pki = onRejected is null ? server.PkiRoot : Path.Combine(server.PkiRoot, "isolated-client");
             var certificates = ApplicationConfigurationBuilder.CreateDefaultApplicationCertificates(
                 "CN=XRegistry OPC UA Integration Client, O=xregistry-dotnet, DC=localhost",
                 CertificateStoreType.Directory,
-                server.PkiRoot);
+                pki);
             var configuration = await application
                 .Build("urn:xregistry:opcua:integration:client", "uri:xregistry.org:opcua:integration:client")
                 .AsClient()
-                .AddSecurityConfiguration(certificates, server.PkiRoot)
-                .SetAutoAcceptUntrustedCertificates(true)
+                .AddSecurityConfiguration(certificates, pki)
+                .SetAutoAcceptUntrustedCertificates(onRejected is null)
                 .CreateAsync(cancellationToken);
             if (!await application.CheckApplicationInstanceCertificatesAsync(true, ct: cancellationToken))
             {
                 throw new InvalidOperationException("The integration client certificate is invalid.");
             }
-            var target = CreateTarget(server.Endpoint, cancellationToken);
+            if (onRejected is not null)
+            {
+                configuration.CertificateManager!.AcceptError = (_, error) =>
+                {
+                    onRejected(error.StatusCode);
+                    return false;
+                };
+            }
+            var target = CreateTarget(server.Endpoint, onRejected is null ? null : server.ApplicationUri,
+                cancellationToken);
             var connection = await OpcUaSessionConnection.OpenAsync(
                 target, configuration, telemetry, deploymentIdentity ?? new UserIdentity(), server.RegistryType,
                 endpoint => deploymentIdentity is not null || requireEncryption
@@ -3675,7 +3708,11 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(Convert.ToHexString(readback)).IsEqualTo(Convert.ToHexString(document));
     }
 
-    private static OpcUaFederationTarget CreateTarget(string endpoint, CancellationToken cancellationToken = default)
+    private static OpcUaFederationTarget CreateTarget(string endpoint, CancellationToken cancellationToken = default) =>
+        CreateTarget(endpoint, null, cancellationToken);
+
+    private static OpcUaFederationTarget CreateTarget(string endpoint, string? applicationUri,
+        CancellationToken cancellationToken)
     {
         var profile = new JsonObject
         {
@@ -3686,6 +3723,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 ["registryroot"] = $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry",
             },
         };
+        if (applicationUri is not null) { profile["parameters"]!["applicationuri"] = applicationUri; }
         var catalog = new JsonObject { ["federationprofiles"] = new JsonArray(profile) };
         return OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(
             Encoding.UTF8.GetBytes(catalog.ToJsonString()), cancellationToken: cancellationToken)

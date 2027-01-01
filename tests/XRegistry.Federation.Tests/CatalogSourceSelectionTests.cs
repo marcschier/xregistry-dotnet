@@ -330,6 +330,42 @@ public class CatalogSourceSelectionTests
     }
 
     [Test]
+    [Arguments("git")]
+    [Arguments("oci")]
+    public async Task ImmutablePinDoesNotAuthorizeADisallowedPublisher(string binding)
+    {
+        var git = binding == "git";
+        var endpoint = git ? "https://publisher.example/repo" : "oci://publisher.example/repo";
+        var pin = git ? new string('a', 40) : "sha256:" + new string('b', 64);
+        var field = git ? "revision" : "reference";
+        var description = CatalogDescription.Parse(Encoding.UTF8.GetBytes($$$$"""
+            {"versionid":"catalog-v2","federationprofiles":[{"binding":"{{{{binding}}}}","endpoint":"{{{{endpoint}}}}",
+              "parameters":{"{{{{field}}}}":"{{{{pin}}}}"}}]}
+            """));
+        var opens = 0;
+        ValueTask<FederationSourceLease> Select(string allowedPublisher) =>
+            CatalogSourceSelection.OpenAsync(description, Catalog, DescriptionXid,
+                new([binding], accessPolicy: ad => new Uri(ad.Endpoint).Host == allowedPublisher
+                    ? AdvertisementAccess.Allow : AdvertisementAccess.Deny), (_, _, _) =>
+                {
+                    opens++;
+                    var source = new Source
+                    {
+                        Context = new(binding, endpoint, pin, true)
+                        { RequestedRevision = pin, RootPath = git ? "xregistry" : null }
+                    };
+                    return ValueTask.FromResult(new FederationSourceLease(source, static () => ValueTask.CompletedTask));
+                });
+
+        var denied = await Assert.That(async () => await Select("another.example")).Throws<FederationException>();
+        await Assert.That(denied!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(opens).IsEqualTo(0);
+        await using var allowed = await Select("publisher.example");
+        await Assert.That(allowed.Source.Context.Revision).IsEqualTo(pin);
+        await Assert.That(opens).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task APolicyDenialCannotOpenOrFallBackToAnotherAdvertisement()
     {
         var opened = 0;

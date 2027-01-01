@@ -182,7 +182,7 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
         return value;
     }
 
-    private JsonObject Common(string path, string idName, string id) => new()
+    internal JsonObject Common(string path, string idName, string id) => new()
     {
         ["xid"] = path,
         [idName] = id,

@@ -153754,11 +153754,14 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Generic composition merges authorized sources, and explicit catalog acquisition checks nested hop budgets. No fixture found composing two actual category and registry collections without acquiring their advertised contents. Open check: Exercise catalog-on-catalog composition, a cycle and a producer-owned catalog, proving descriptions alone never authorize target traversal."
+        "note": "Two authorized catalogs contribute Category Groups and Registry descriptions, including reciprocal advertisements and a producer-owned view. The composed descriptions keep their supplier origins without opening advertised contents. Explicit nested acquisitions enforce the shared source and hop limits."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ProducerModelCatalogOriginTests.ComposingCatalogsRetainsCyclicAdvertisementsAsDescriptionsOnly",
+          "CatalogSourceSelectionTests.SourceAndNestedCatalogHopLimitsAreInclusiveAndCheckedBeforeAcquisition"
+        ],
         "nativeEvidence": []
       }
     },
@@ -157749,11 +157752,13 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Endpoint policy, configured UA Session and object-integrity checks are separate. At least one UA integration setup auto-accepts untrusted certificates. The catalog factory owns publisher trust; neither a matching identity nor a digest proves it. Open check: Demonstrate rejection with matching application URI but untrusted certificate, and valid Git or OCI pins from a disallowed publisher, under production-like policy."
+        "note": "A matching advertised Application URI still requires the configured Session trust checks. With an isolated client trust store and SignAndEncrypt the SDK reports BadCertificateUntrusted for the matching server, and no Session is returned."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.MatchingCatalogApplicationUriDoesNotTrustAnUnknownServerCertificate"
+        ],
         "nativeEvidence": []
       }
     },
@@ -159338,11 +159343,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Endpoint policy, configured UA Session and object-integrity checks are separate. At least one UA integration setup auto-accepts untrusted certificates. The catalog factory owns publisher trust; neither a matching identity nor a digest proves it. Open check: Demonstrate rejection with matching application URI but untrusted certificate, and valid Git or OCI pins from a disallowed publisher, under production-like policy."
+        "note": "Host publisher policy can deny a Git or OCI locator before acquisition even for the same immutable pin accepted under an authorized policy. Acquired contexts must independently retain revision and path or digest. The matching OPC UA Application URI does not override Session certificate rejection."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.ImmutablePinDoesNotAuthorizeADisallowedPublisher",
+          "CatalogSourceSelectionTests.CatalogAcquisitionMustRetainSelectedOciIdentity",
+          "CatalogSourceSelectionTests.GitAcquisitionMustRetainSelectedPathRevisionAndImmutableCommit",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.MatchingCatalogApplicationUriDoesNotTrustAnUnknownServerCertificate"
+        ],
         "nativeEvidence": []
       }
     },
