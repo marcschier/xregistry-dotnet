@@ -70,7 +70,8 @@ public sealed partial class RegistryEngine
             }
 
             var validate = _engine._options.DescriptorPublicationValidator;
-            List<RegistryDescriptorPublicationCheck>? pending = validate is null ? null : [];
+            var retain = _engine._options.DescriptorRetention;
+            List<RegistryDescriptorPublicationCheck>? pending = validate is null && retain is null ? null : [];
             foreach (var entity in _entities.Values)
             {
                 if (entity.Deleted || (!entity.Dirty && !entity.StorageDirty))
@@ -161,14 +162,19 @@ public sealed partial class RegistryEngine
                     StageDescriptorHistory(versionKey, properties);
                 }
             }
-            if (pending is null || validate is null) { return; }
+            if (pending is null) { return; }
             foreach (var input in pending)
             {
-                if (!await _engine.ExternalCallAsync(ct => validate(input, ct), input.Version.EscapedPath, _ct)
+                if (validate is not null && !await _engine.ExternalCallAsync(ct => validate(input, ct), input.Version.EscapedPath, _ct)
                     .ConfigureAwait(false))
                 {
                     throw PublishedDescriptorChange(input.Version.EscapedPath, "descriptorid",
                         "A required Descriptor publication dependency is unavailable or invalid.");
+                }
+                if (retain is not null && await _engine.ExternalCallAsync(ct => retain(input, ct),
+                    input.Version.EscapedPath, _ct).ConfigureAwait(false) is { } policy)
+                {
+                    StageDescriptorRetention(input, policy);
                 }
             }
         }

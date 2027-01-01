@@ -31,9 +31,10 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         ArgumentNullException.ThrowIfNull(options.TimeProvider);
         ArgumentNullException.ThrowIfNull(options.Limits);
         ArgumentNullException.ThrowIfNull(options.QueryLimits);
-        if (options.DescriptorPublicationValidator is not null && !options.ProtectPublishedDescriptors)
+        if ((options.DescriptorPublicationValidator is not null || options.DescriptorRetention is not null) &&
+            !options.ProtectPublishedDescriptors)
         {
-            throw new ArgumentException("Descriptor publication validation requires protected publication history.", nameof(options));
+            throw new ArgumentException("Descriptor publication validation and retention require protected publication history.", nameof(options));
         }
         ValidatePublicRoot(options.PublicRoot, nameof(options));
         var discoveryRegistries = SnapshotDiscoveryRegistries(options.DiscoveryRegistries, nameof(options));

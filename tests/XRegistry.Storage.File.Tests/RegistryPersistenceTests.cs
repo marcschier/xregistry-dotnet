@@ -439,6 +439,72 @@ public class RegistryPersistenceTests
     }
 
     [Test]
+    public async Task DescriptorReplayWindowSurvivesDurableReopenWithoutGrantingAnonymousAccess()
+    {
+        using var directory = new TestDirectory();
+        var descriptor = RegistryPath.Parse("/descriptorgroups/assets/descriptors/pump/versions/1");
+        var td = RegistryPath.Parse("/thingdescriptiongroups/assets/thingdescriptions/pump/versions/1.0.0");
+        var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "publisher")], "fixture")));
+        var model = System.Text.Json.Nodes.JsonObject.Create(BuiltInRegistryModels.Compile(RegistryModelKind.Wot).Source.RootElement)!;
+        var descriptors = BuiltInRegistryModels.CompileForServer(RegistryModelKind.Descriptor);
+        model["groups"]!["descriptorgroups"] = System.Text.Json.Nodes.JsonObject.Create(
+            descriptors.Source.RootElement.GetProperty("groups").GetProperty("descriptorgroups"));
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "replay",
+            PublicRoot = new Uri("https://registry.example/root"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(model.ToJsonString())),
+            ProtectPublishedDescriptors = true,
+            DescriptorRetention = static (_, _) => ValueTask.FromResult<RegistryDescriptorRetention?>(
+                new(DateTimeOffset.MaxValue, []))
+        };
+        byte[] original;
+        using (var store = LocalFileStore.Initialize(directory.Path))
+        using (var persistence = new LocalRegistryPersistence(store))
+        {
+            var engine = new RegistryEngine(options, persistence, new Permit());
+            await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse("/"))
+            {
+                Metadata = RegistryJson.Parse("""
+                    {"descriptorgroups":{"assets":{"descriptors":{"pump":{"versions":{"1":{
+                      "thingdescription":{"view":{"url":"https://registry.example/root/thingdescriptiongroups/assets/thingdescriptions/pump/versions/1.0.0"}}
+                    }}}}}},"thingdescriptiongroups":{"assets":{"thingdescriptions":{"pump":{"versions":{"1.0.0":{
+                      "wotid":"urn:pump","contenttype":"application/td+json","thingdescription":{
+                        "id":"urn:pump","title":"Pump","version":{"instance":"1.0.0"}}
+                    }}}}}}}
+                    """)
+            }, context);
+            original = await ReadBytes(engine);
+        }
+
+        using var reopened = LocalFileStore.Open(directory.Path);
+        using var adapter = new LocalRegistryPersistence(reopened);
+        var restored = new RegistryEngine(options with { DescriptorRetention = null }, adapter, new Permit());
+        foreach (var target in new[] { descriptor, td })
+        {
+            var denied = await Assert.ThrowsAsync<RegistryException>(async () =>
+                await restored.ExecuteAsync(new(RegistryAction.Read, target), new(new ClaimsPrincipal())));
+            await Assert.That(denied!.Diagnostic.Code).IsEqualTo("unauthorized");
+            var blocked = await Assert.ThrowsAsync<RegistryException>(async () =>
+                await restored.ExecuteAsync(new(RegistryAction.Delete, target), context));
+            await Assert.That(blocked!.Diagnostic.Code).IsEqualTo("policy_denied");
+        }
+        await Assert.That((await ReadBytes(restored)).SequenceEqual(original)).IsTrue();
+        using var snapshot = await adapter.ReadSnapshotAsync();
+        await Assert.That(snapshot.Generation).IsEqualTo(1L);
+
+        async Task<byte[]> ReadBytes(RegistryEngine engine)
+        {
+            var result = await engine.ExecuteAsync(new(RegistryAction.Read, td), context);
+            using var stream = result.Document!.OpenRead();
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes);
+            return bytes.ToArray();
+        }
+    }
+
+    [Test]
     public async Task PublishedDescriptorIdentityCannotBeReassignedAfterDurableReopen()
     {
         using var directory = new TestDirectory();

@@ -199,6 +199,10 @@ public sealed partial class RegistryEngine
                 }
                 foreach (var entity in _entities.Values)
                 {
+                    if (entity.Stored && (entity.Dirty || entity.StorageDirty))
+                    {
+                        CheckDescriptorRetention(entity);
+                    }
                     if (_operation.ValidateNativeTimestamp is { } validate && entity.Dirty && !entity.Deleted)
                     {
                         validate(ServerJson.Text(entity.Attributes, "createdat")!);
@@ -221,7 +225,8 @@ public sealed partial class RegistryEngine
                          (!ServerJson.Equal(entity.Original["wotid"], entity.Attributes["wotid"]) ||
                           !ServerJson.Equal(entity.Original["contenttype"], entity.Attributes["contenttype"]) ||
                           !ServerJson.Equal(entity.Original["format"], entity.Attributes["format"]))) &&
-                        RegistryDeploymentProtection.IsRetainedWotView(_snapshot, entity.Key))
+                        (RegistryDeploymentProtection.IsRetainedWotView(_snapshot, entity.Key) ||
+                         HasDescriptorRetention(DescriptorPinKey + entity.Key)))
                     {
                         throw ServerErrors.Create("policy_denied", _operation.Path.EscapedPath,
                             "The operation would remove or change a retained WoT publication view, its identity, or its format.");

@@ -76,6 +76,28 @@ Use `DescriptorPublicationValidator` with that protection to check required
 dependencies before committing a new or restored local Version. The host
 selects the applicable profile and authorizes and validates its dependencies.
 A failed check commits neither the Version nor its publication history.
+
+For a replay period, configure `RegistryEngineOptions.DescriptorRetention`
+before publishing. The callback receives each newly published or restored
+Descriptor Version. Return `null` to skip it, or a `RegistryDescriptorRetention`
+with an exclusive UTC deadline and the complete list of direct and transitive
+Thing Model Version paths pinned by the publisher. The list is local to this
+Registry. The engine does not infer dependencies from authored documents.
+
+The engine records the Registry root and exact Version paths outside the
+documents, in the same commit as the Descriptor. It includes local WoT
+Version document URLs in `thingdescription`, `thingmodel` and classified
+`entries` maps. Resource URLs do not pin their defaults, even if sticky.
+Remote URLs are not fetched or protected. The publisher must separately
+ensure the availability of any required representations outside this scope.
+
+Until the deadline, ordinary operations cannot delete the Descriptor or
+replace or remove pinned bytes, including through a cascade or pruning.
+Shared pins use the latest deadline. Existing protection survives a restart
+without the enrollment callback. Expiry does not delete documents, grant
+access or override Publication snapshot or resolved-view protection.
+Use a trusted clock and keep the configured public root stable.
+
 For an event Descriptor, call `check.ValidateEventDocumentationAsync`
 from the validator. An absent link needs no check. For an absolute HTTP(S)
 link, the supplied callback must authorize retrieval and verify that one

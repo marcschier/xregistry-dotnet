@@ -1135,7 +1135,9 @@ public class DescriptorServerPresetTests
         """;
 
     private static RegistryEngine CompositeEngine(InMemoryRegistryPersistence store, StagedViews? views = null,
-        Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<bool>>? validate = null)
+        Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<bool>>? validate = null,
+        Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<RegistryDescriptorRetention?>>? retain = null,
+        TimeProvider? clock = null)
     {
         using var descriptors = BuiltInRegistryModels.LoadSource(RegistryModelKind.Descriptor);
         using var wot = BuiltInRegistryModels.LoadSource(RegistryModelKind.Wot);
@@ -1153,6 +1155,8 @@ public class DescriptorServerPresetTests
             Model = RegistryModel.Compile(RegistryJson.Parse(model.ToJsonString())),
             ProtectPublishedDescriptors = true,
             ResourceValidator = views,
+            DescriptorRetention = retain,
+            TimeProvider = clock ?? TimeProvider.System,
             DescriptorPublicationValidator = validate
         }, store, new PermitPolicy());
     }
@@ -1287,6 +1291,127 @@ public class DescriptorServerPresetTests
         var reading = RegistryDomainRules.SelectDescriptorAffordance(selected.Entry, td.RootElement);
         await Assert.That(reading!.Value.GetProperty("forms")[0].GetProperty("href").GetString())
             .IsEqualTo("https://assets.example/readings");
+    }
+
+    [Test]
+    public async Task EnrolledDescriptorProtectsExactLocalDocumentsAndPublisherPinsUntilExpiry()
+    {
+        var clock = new RegistryDeprecationLifecycleTests.RemovalClock();
+        var until = clock.Utc.AddDays(7);
+        var store = new InMemoryRegistryPersistence();
+        const string models = "/thingmodelgroups/assets/thingmodels";
+        static string ModelVersion(string id) => models + "/" + id + "/versions/1.0.0";
+        var dependencies = new[] { RegistryPath.Parse(ModelVersion("direct")), RegistryPath.Parse(ModelVersion("transitive")) };
+        var engine = CompositeEngine(store, clock: clock, retain: (check, _) =>
+            ValueTask.FromResult<RegistryDescriptorRetention?>(check.Version.ToXid() == SelectedVersion
+                ? new(until, dependencies) : null));
+        foreach (var id in new[] { "direct", "transitive", "listed", "unpinned" })
+        {
+            await Send(engine, RegistryAction.Replace, ModelVersion(id) + "$details", $$$"""
+                {"wotid":"urn:{{{id}}}","contenttype":"application/tm+json","thingmodel":{
+                 "@context":"https://www.w3.org/2022/wot/td/v1.1","@type":"tm:ThingModel",
+                 "id":"urn:{{{id}}}","version":{"model":"1.0.0"},"title":"Pump"}}
+                """);
+        }
+        await Send(engine, RegistryAction.Patch, models + "/unpinned/meta", """{"defaultversionid":"1.0.0"}""");
+        var metadata = System.Text.Json.Nodes.JsonNode.Parse(SelectedMetadata)!;
+        metadata["thingmodel"] = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"floating":{"url":"https://registry.example/thingmodelgroups/assets/thingmodels/unpinned"},
+             "remote":{"url":"https://remote.example/thingmodelgroups/assets/thingmodels/remote/versions/1.0.0"}}
+            """);
+        metadata["entries"]!["listed"] = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"class":"thingmodel","url":"https://REGISTRY.example:443/thingmodelgroups/assets/thingmodels/listed/versions/1.0.0"}
+            """);
+        await Send(engine, RegistryAction.Post, "/", Publication(metadata.ToJsonString(), ViewJson));
+        var bytes = (await Send(engine, RegistryAction.Read, ViewVersion)).Document!;
+        using var original = bytes.OpenRead();
+        using var baseline = new MemoryStream();
+        await original.CopyToAsync(baseline);
+        engine = CompositeEngine(store, clock: clock);
+        using var before = await store.ReadSnapshotAsync();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        foreach (var path in new[] { SelectedVersion, Descriptor, ViewVersion, "/thingdescriptiongroups/assets",
+            ModelVersion("direct"), ModelVersion("transitive"), ModelVersion("listed"), models + "/direct" })
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Delete, path), "policy_denied");
+        }
+        await ExpectCode(() => Send(engine, RegistryAction.Delete, models, """{"unpinned":{},"transitive":{}}"""), "policy_denied");
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, ViewVersion + "$details",
+            """{"thingdescription":{"id":"urn:pump","version":{"instance":"1.0.0"},"title":"Changed"}}"""), "policy_denied");
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, ViewVersion + "$details",
+            """{"contenttype":"application/td+json; charset=utf-8"}"""), "policy_denied");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        var inventory = after.Find("$descriptor-retention" + SelectedVersion)!.Metadata.RootElement;
+        await Assert.That(inventory.GetProperty("registry").GetString()).IsEqualTo("https://registry.example");
+        await Assert.That(inventory.GetProperty("versions").EnumerateArray().Select(item => item.GetString()!))
+            .IsEquivalentTo([ViewVersion, ModelVersion("direct"), ModelVersion("transitive"), ModelVersion("listed")], StringComparer.Ordinal);
+        await Send(engine, RegistryAction.Delete, models + "/unpinned");
+        clock.Utc = until.AddTicks(-1);
+        await ExpectCode(() => Send(engine, RegistryAction.Delete, ViewVersion), "policy_denied");
+        using var replay = (await Send(engine, RegistryAction.Read, ViewVersion)).Document!.OpenRead();
+        using var retained = new MemoryStream();
+        await replay.CopyToAsync(retained);
+        await Assert.That(retained.ToArray().SequenceEqual(baseline.ToArray())).IsTrue();
+        clock.Utc = until;
+        await Send(engine, RegistryAction.Delete, SelectedVersion);
+        await Send(engine, RegistryAction.Delete, ViewVersion);
+        await Send(engine, RegistryAction.Delete, models);
+    }
+
+    [Test]
+    [Arguments("missing")]
+    [Arguments("resource")]
+    [Arguments("wrong-kind")]
+    [Arguments("expired")]
+    [Arguments("missing-direct")]
+    public async Task InvalidRetentionInventoryAbortsBothDescriptorAndStagedThingDescription(string scenario)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var clock = new RegistryDeprecationLifecycleTests.RemovalClock();
+        RegistryPath[] dependencies = scenario switch
+        {
+            "missing" => [RegistryPath.Parse("/thingmodelgroups/assets/thingmodels/absent/versions/1.0.0")],
+            "resource" => [RegistryPath.Parse("/thingmodelgroups/assets/thingmodels/absent")],
+            "wrong-kind" => [RegistryPath.Parse(ViewVersion)],
+            _ => []
+        };
+        var engine = CompositeEngine(store, clock: clock, retain: (_, _) =>
+            ValueTask.FromResult<RegistryDescriptorRetention?>(new(
+                scenario == "expired" ? clock.Utc : clock.Utc.AddDays(1), dependencies)));
+        var metadata = scenario == "missing-direct"
+            ? SelectedMetadata.Replace("1.0.0", "2.0.0", StringComparison.Ordinal) : SelectedMetadata;
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Post, "/", Publication(metadata, ViewJson)), "invalid_attribute");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find(SelectedVersion)).IsNull();
+        await Assert.That(after.Find(ViewVersion)).IsNull();
+        await Assert.That(after.Find("$descriptor-pin" + ViewVersion)).IsNull();
+        await Assert.That(await engine.ReadEventBatchesAsync(Writer())).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task SharedPinUsesTheLatestDeadlineAndBlocksDescriptorPruning(bool shorterFirst)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var clock = new RegistryDeprecationLifecycleTests.RemovalClock();
+        var start = clock.Utc;
+        var engine = CompositeEngine(store, clock: clock, retain: (input, _) =>
+            ValueTask.FromResult<RegistryDescriptorRetention?>(new(start.AddDays(
+                (input.Version.ToXid() == SelectedVersion) == shorterFirst ? 1 : 2), [])));
+        await Send(engine, RegistryAction.Post, "/", Publication(SelectedMetadata, ViewJson));
+        await Send(engine, RegistryAction.Replace, Descriptor + "/versions/second", SelectedMetadata);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, Descriptor + "/versions/third", SelectedMetadata), "policy_denied");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, Descriptor + "/versions/third"), "not_found");
+        clock.Utc = start.AddDays(1);
+        await Send(engine, RegistryAction.Delete, shorterFirst ? SelectedVersion : Descriptor + "/versions/second");
+        await ExpectCode(() => Send(engine, RegistryAction.Delete, ViewVersion), "policy_denied");
+        clock.Utc = start.AddDays(2);
+        await Send(engine, RegistryAction.Delete, ViewVersion);
     }
 
     [Test]

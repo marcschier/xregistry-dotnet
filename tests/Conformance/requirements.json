@@ -87208,11 +87208,16 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Protection is keyed by explicitly published views. No Descriptor-based control scope, exact URL inventory or direct and transitive TM pin store was established for this optional policy. Open check: Declare this option unused or implement an out-of-document pin inventory scoped by retained Descriptor and controlled authoritative sequence."
+        "note": "DescriptorRetention is an opt-in publication policy with an exclusive deadline. The protected Descriptor and exact local WoT pins share the publication transaction. Existing guards survive file-store reopen without changing read authorization. Separate Publication channel and resolved-view protection is neither replaced nor released."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.EnrolledDescriptorProtectsExactLocalDocumentsAndPublisherPinsUntilExpiry",
+          "DescriptorServerPresetTests.SharedPinUsesTheLatestDeadlineAndBlocksDescriptorPruning",
+          "RegistryPersistenceTests.DescriptorReplayWindowSurvivesDurableReopenWithoutGrantingAnonymousAccess",
+          "PublicationChannelStoreTests.StoreReadBindingRetainsPinnedDocumentsAfterChannelMovementAndDeletion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -87241,11 +87246,15 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Protection is keyed by explicitly published views. No Descriptor-based control scope, exact URL inventory or direct and transitive TM pin store was established for this optional policy. Open check: Declare this option unused or implement an out-of-document pin inventory scoped by retained Descriptor and controlled authoritative sequence."
+        "note": "The publisher selects Descriptor Versions and supplies a flattened inventory of direct and transitive local TM pins. The engine adds local exact Version URLs from WoT and classified bundle entries, verifies stored or staged documents, and records the supplying Registry root and exact XIDs outside authored bytes. Remote links and Resource URLs, including sticky defaults, are not followed or pinned."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.EnrolledDescriptorProtectsExactLocalDocumentsAndPublisherPinsUntilExpiry",
+          "DescriptorServerPresetTests.InvalidRetentionInventoryAbortsBothDescriptorAndStagedThingDescription",
+          "DescriptorServerPresetTests.SharedPinUsesTheLatestDeadlineAndBlocksDescriptorPruning"
+        ],
         "nativeEvidence": []
       }
     },
@@ -87275,12 +87284,14 @@
         "roles": [
           "server"
         ],
-        "note": "Resolved views are protected from creation, including after Descriptor rollover. Direct Version, Resource, Group and mixed collection deletes fail atomically without generation or event changes. Document replacement and removal are separately rejected. This does not claim arbitrary transitive dependency retention."
+        "note": "Resolved views retain their independent protection. During the declared Descriptor replay period, ordinary deletion, cascade, pruning, document replacement and format changes cannot remove or substitute local direct or publisher-pinned transitive Versions. A mixed delete fails atomically with no generation or event changes."
       },
       "implementation": {
         "status": "implemented",
         "testIds": [
           "WotVersionAssignmentContractTests.DescriptorRolloverKeepsEachExactPublishedViewAndRejectsOrdinarySources",
+          "DescriptorServerPresetTests.EnrolledDescriptorProtectsExactLocalDocumentsAndPublisherPinsUntilExpiry",
+          "DescriptorServerPresetTests.SharedPinUsesTheLatestDeadlineAndBlocksDescriptorPruning",
           "WotVersionAssignmentContractTests.ResolvedDescriptionPublicationRetainsExactBytesAcrossSubsequentMutations"
         ],
         "nativeEvidence": []
@@ -166003,11 +166014,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Identity, type, TD entry and exact linked bytes survive default changes, older-version pruning, sibling deletion and engine reopen. Deleting the Descriptor makes the selected version unavailable despite protection against conflicting republication. No processing or replay lifetime is guaranteed."
+        "note": "For an event stream requiring a local exact TD, publication history protects processing properties and the opt-in replay deadline preserves the selected Descriptor and linked bytes. The deadline survives durable reopen and overlapping enrollments cannot shorten it. History alone does not guarantee availability; publishers must separately govern required external representations."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "DescriptorServerPresetTests.EnrolledDescriptorProtectsExactLocalDocumentsAndPublisherPinsUntilExpiry",
+          "DescriptorServerPresetTests.SharedPinUsesTheLatestDeadlineAndBlocksDescriptorPruning",
+          "RegistryPersistenceTests.DescriptorReplayWindowSurvivesDurableReopenWithoutGrantingAnonymousAccess",
           "DescriptorServerPresetTests.ReplayPreservesSelectedEvidenceAcrossLifecycle",
           "DescriptorBundleHttpTests.RequiredLinkAvailabilityAndByteStabilityAreIndependent"
         ],
@@ -166078,12 +166092,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Local TD bytes remain identical across sibling lifecycle changes. The same external URL can return different exact bytes and then Unavailable, with no fallback. These checks detect drift but do not ensure continuing availability or stability."
+        "note": "The local WoT replay policy preserves required exact linked bytes across restart, cascades and pruning until the latest applicable deadline. External links can still change or become unavailable. Evidence for required representations outside the controlled WoT scope remains open."
       },
       "implementation": {
         "status": "pending",
         "testIds": [
           "DescriptorBundleHttpTests.RequiredLinkAvailabilityAndByteStabilityAreIndependent",
+          "DescriptorServerPresetTests.EnrolledDescriptorProtectsExactLocalDocumentsAndPublisherPinsUntilExpiry",
+          "RegistryPersistenceTests.DescriptorReplayWindowSurvivesDurableReopenWithoutGrantingAnonymousAccess",
           "DescriptorServerPresetTests.ReplayPreservesSelectedEvidenceAcrossLifecycle"
         ],
         "nativeEvidence": []

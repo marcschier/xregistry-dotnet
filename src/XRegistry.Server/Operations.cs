@@ -307,6 +307,12 @@ public sealed record RegistryRouteDescription(
     RegistryPath Path, string ModelRevision, RegistryResourceDefinition? ResourceDefinition,
     IReadOnlyList<RegistryAction> AllowedActions);
 
+/// <summary>Retention for one published Descriptor and the local WoT documents it names.</summary>
+/// <param name="Until">Exclusive end of the processing and replay period.</param>
+/// <param name="PinnedThingModels">Complete direct and transitive publisher pins in this Registry.
+/// Supply exact Thing Model Version paths, never Resource defaults or remote locators.</param>
+public sealed record RegistryDescriptorRetention(DateTimeOffset Until, IReadOnlyList<RegistryPath> PinnedThingModels);
+
 /// <summary>An authorized, not-yet-published Descriptor Version and its completed portable metadata.</summary>
 /// <param name="Version">The exact Version path.</param>
 /// <param name="Metadata">Owned prospective Version metadata.</param>
@@ -380,6 +386,11 @@ public sealed record RegistryEngineOptions
     /// <remarks>Requires <see cref="ProtectPublishedDescriptors"/>. The host owns dependency selection,
     /// retrieval authorization, and validation; a false result prevents publication. No network access is implicit.</remarks>
     public Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<bool>>? DescriptorPublicationValidator { get; init; }
+    /// <summary>Selects protected Descriptor publications for time-limited retention. Null skips enrollment.</summary>
+    /// <remarks>Requires protected publication history. The scope is locally stored WoT Versions at
+    /// this Registry's public root. The trusted publisher supplies its full dependency pin inventory.
+    /// This callback does not grant read access or cause external retrieval.</remarks>
+    public Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<RegistryDescriptorRetention?>>? DescriptorRetention { get; init; }
     /// <summary>Identifies a trusted observation of the exact incoming Thing Description bytes, or returns null.</summary>
     /// <remarks>The host must establish the final URL, exclude credentials including signed query parameters,
     /// and match the bytes to the observation. No URL is fetched by the engine.</remarks>
